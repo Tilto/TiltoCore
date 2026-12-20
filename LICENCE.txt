@@ -1,4 +1,4 @@
-TiltoCore 1.3
+TiltoCore 1.4.1
 Copyright (c) 2026 Tilto / Pascal Duc - un projet https://tchiniss.net/
 
 Ce programme est mis a disposition selon les termes de la licence

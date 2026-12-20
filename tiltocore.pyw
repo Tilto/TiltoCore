@@ -79,7 +79,7 @@ DATA_DIR = APP_DIR
 LOG_DIR = os.path.join(APP_DIR, "historique")
 # réglages propres au module (module.json) ; tous les autres restent dans config.json (communs)
 MODULE_KEYS = ("mon_nom", "canal", "canaux_connus", "canaux_refuses", "regions", "region_attendue",
-               "hash_octets", "mon_relais", "lus", "observateur", "noms_utilises")
+               "hash_octets", "mon_relais", "lus", "observateur", "noms_utilises", "privees")
 LEGACY_FILES = ("voisins.json", "canaux_detectes.json", "radio.json", "noeuds_tiltocore.kml")
 MODULE_INFO = {}                   # {"id", "nom", "cle"} du module dont les données sont chargées
 
@@ -123,9 +123,12 @@ DEFAULT_CONFIG = {
     "arch_dernier_nettoyage": "",
     "derniere_verif_maj": "",
     "maj_disponibles": [],
+    "maj_app_auto": True,          # vérifie les nouvelles versions de TiltoCore sur GitHub (au démarrage + 1×/jour)
+    "depot_github": "Tilto/TiltoCore",
+    "maj_app_ignoree": "",         # version que l'utilisateur a choisi d'ignorer
 }
 PUBLIC_KEY = "8b3387e9c5cdea6ac9e5edbaa115cd72"
-VERSION = "1.3"
+VERSION = "1.4.1"
 LICENCE = "Creative Commons BY-NC-SA 4.0"
 LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.fr"
 AUTEUR = "Tilto / Pascal Duc"
@@ -263,6 +266,15 @@ def safe_filename(name):
     return "".join(c if c.isalnum() or c in "-_" else "_" for c in name) or "canal"
 
 
+def pv_key(cle):
+    """Clé (= nom du fichier d'historique) d'une conversation privée : pv_ + 12 premiers hex de la clé."""
+    return "pv_" + (cle or "")[:12].lower()
+
+
+PV_STATUS = {"envoi": "⏳ envoi…", "recu": "✓ reçu", "sans_accuse": "✗ pas d'accusé de réception",
+             "interrompu": "✗ envoi interrompu (TiltoCore fermé avant l'accusé)"}
+
+
 def chan_key(c):
     """Clé stable d'un canal (= nom du fichier d historique, sans extension)."""
     return safe_filename(c["name"] or f"canal{c['idx']}")
@@ -358,7 +370,9 @@ class Store:
                 "date_reception": f"{m['recu']:{DT_FMT}}",
                 "sens": "emis" if m["sortant"] else "recu",
                 "expediteur": m["de"], "snr": m["snr"], "rssi": m.get("rssi"), "sauts": m.get("sauts"),
-                "chemin": m.get("chemin"), "texte": m["texte"]}
+                "chemin": m.get("chemin"), "texte": m["texte"],
+                **({"statut": m["statut"]} if m.get("statut") else {}),
+                **({"ts": m["ts"]} if m.get("ts") else {})}
 
     def _save(self, key):
         """Réécrit le fichier JSON du canal (écriture atomique)."""
@@ -386,7 +400,10 @@ class Store:
                          "recu": _pdt(j.get("date_reception", "")) or envoi,
                          "sortant": j.get("sens") == "emis", "de": j.get("expediteur", ""),
                          "snr": j.get("snr"), "rssi": j.get("rssi"), "sauts": j.get("sauts"),
-                         "chemin": j.get("chemin"), "texte": j.get("texte", "")})
+                         "chemin": j.get("chemin"), "texte": j.get("texte", ""),
+                         # envoi privé coupé par une fermeture de TiltoCore : plus d'accusé possible
+                         "statut": "interrompu" if j.get("statut") == "envoi" else j.get("statut"),
+                         "ts": j.get("ts")})
         return rows
 
     def _load_txt(self, key, my_name):
@@ -463,6 +480,15 @@ class Store:
                     log.exception("Conversion %s", key)
 
     # ------------------------------------------------------------ écriture
+    def set_status(self, m, statut):
+        """Statut d'un message privé émis (envoi…, reçu, sans accusé)."""
+        with self.lock:
+            m["statut"] = statut
+            try:
+                self._save(m["key"])
+            except Exception:
+                log.exception("Écriture historique")
+
     def add(self, key, canal, envoi, recu, sortant, de, texte, snr=None, sauts=None, chemin=None, rssi=None):
         with self.lock:
             n = None
@@ -611,6 +637,117 @@ def check_updates():
     except Exception as e:
         log.info("Vérif. version Python : %s", e)
     return found
+
+
+# ---------------------------------------------------------------- mise à jour de l'application (GitHub)
+APP_FILES_KEEP = {"noms_canaux.json"}        # fichier partagé : fusionné, jamais écrasé
+
+
+def check_app_release(repo):
+    """Dernière version publiée sur GitHub (Releases). Renvoie un dict ou None si pas plus récente."""
+    req = urllib.request.Request(f"https://api.github.com/repos/{repo}/releases/latest",
+                                 headers={"User-Agent": "TiltoCore", "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        rel = json.loads(r.read().decode("utf-8"))
+    tag = (rel.get("tag_name") or "").lstrip("vV")
+    if not tag or _vtuple(tag) <= _vtuple(VERSION):
+        return None
+    asset = next((a for a in rel.get("assets", [])
+                  if re.fullmatch(rf"TiltoCore-{re.escape(tag)}\.zip", a.get("name", ""), re.I)), None)
+    if asset is None:
+        asset = next((a for a in rel.get("assets", []) if a.get("name", "").lower().endswith(".zip")), None)
+    if asset is None:
+        return None
+    return {"version": tag, "titre": rel.get("name") or f"TiltoCore {tag}", "notes": rel.get("body") or "",
+            "url": asset["browser_download_url"], "nom": asset["name"], "taille": asset.get("size", 0),
+            "sha256": (asset.get("digest") or "").replace("sha256:", "").lower(), "page": rel.get("html_url", "")}
+
+
+def install_app_update(info, progress=lambda t: None):
+    """Télécharge le zip de la release, vérifie son empreinte, sauvegarde les fichiers actuels puis les
+    remplace. noms_canaux.json est fusionné (les noms ajoutés par l'utilisateur sont gardés).
+    Met à jour les librairies si requirements.txt a changé. Renvoie un texte de résumé."""
+    import io
+    import subprocess
+    import tempfile
+    import zipfile
+    progress("téléchargement…")
+    req = urllib.request.Request(info["url"], headers={"User-Agent": "TiltoCore"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        data = r.read()
+    if info.get("sha256"):
+        if hashlib.sha256(data).hexdigest() != info["sha256"]:
+            raise RuntimeError("empreinte SHA-256 incorrecte : fichier abîmé ou modifié, mise à jour annulée")
+    progress("décompression…")
+    tmp = tempfile.mkdtemp(prefix="tiltocore_maj_")
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            for n in z.namelist():                   # pas de chemin qui sorte du dossier
+                if n.startswith("/") or ".." in n.replace("\\", "/").split("/"):
+                    raise RuntimeError(f"zip invalide ({n})")
+            z.extractall(tmp)
+        src = tmp
+        subs = [d for d in os.listdir(tmp) if os.path.isdir(os.path.join(tmp, d))]
+        if not os.path.exists(os.path.join(tmp, "tiltocore.pyw")) and len(subs) == 1:
+            src = os.path.join(tmp, subs[0])
+        if not os.path.exists(os.path.join(src, "tiltocore.pyw")):
+            raise RuntimeError("le zip ne contient pas tiltocore.pyw")
+        files = [f for f in os.listdir(src) if os.path.isfile(os.path.join(src, f))]
+        progress("sauvegarde de la version actuelle…")
+        bak = os.path.join(APP_DIR, "sauvegardes", f"avant_{info['version']}_(version_{VERSION})")
+        os.makedirs(bak, exist_ok=True)
+        old_req = ""
+        try:
+            with open(os.path.join(APP_DIR, "requirements.txt"), encoding="utf-8") as f:
+                old_req = f.read()
+        except OSError:
+            pass
+        for f in files:
+            cur = os.path.join(APP_DIR, f)
+            if os.path.exists(cur):
+                shutil.copy2(cur, os.path.join(bak, f))
+        progress("installation des fichiers…")
+        for f in files:
+            new, cur = os.path.join(src, f), os.path.join(APP_DIR, f)
+            if f in APP_FILES_KEEP and os.path.exists(cur):
+                try:                                  # fusion : on ajoute seulement les nouveaux noms
+                    with open(cur, encoding="utf-8") as fh:
+                        mine = json.load(fh)
+                    with open(new, encoding="utf-8") as fh:
+                        theirs = json.load(fh)
+                    names = list(mine.get("noms", []))
+                    added = [x for x in theirs.get("noms", []) if x not in names]
+                    if added:
+                        mine["noms"] = sorted(names + added, key=str.lower)
+                        with open(cur + ".tmp", "w", encoding="utf-8") as fh:
+                            json.dump(mine, fh, ensure_ascii=False, indent=1)
+                        os.replace(cur + ".tmp", cur)
+                except Exception:
+                    log.exception("Fusion %s", f)
+                continue
+            shutil.copy2(new, cur + ".maj")
+            os.replace(cur + ".maj", cur)
+        new_req = open(os.path.join(src, "requirements.txt"), encoding="utf-8").read() \
+            if os.path.exists(os.path.join(src, "requirements.txt")) else old_req
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    msg = f"TiltoCore {info['version']} installé (ancienne version sauvegardée dans {bak})."
+    if new_req.strip() != old_req.strip():
+        progress("mise à jour des librairies (pip)…")
+        py = os.path.join(os.path.dirname(sys.executable), "python.exe")
+        if not os.path.exists(py):
+            py = sys.executable
+        r = subprocess.run([py, "-m", "pip", "install", "-r", os.path.join(APP_DIR, "requirements.txt")],
+                           cwd=APP_DIR, capture_output=True, text=True, timeout=900,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        log.info("pip (mise à jour %s) : code %s\n%s", info["version"], r.returncode, (r.stdout or "")[-2000:])
+        if r.returncode != 0:
+            msg += ("\n\nAttention : la mise à jour des librairies a échoué (détail dans tiltocore.log). "
+                    "Lance Installer.bat avant de redémarrer.")
+        else:
+            msg += "\nLibrairies mises à jour."
+    log.info("Mise à jour de l'application : %s", msg)
+    return msg
 
 
 class Macros:
@@ -2301,6 +2438,7 @@ class MeshWorker:
             log.exception("Changement du dossier de données du module")
 
         mc.subscribe(EventType.CHANNEL_MSG_RECV, self._on_chan_msg)
+        mc.subscribe(EventType.CONTACT_MSG_RECV, self._on_priv_msg)
         mc.subscribe(EventType.DISCONNECTED, self._on_disconnected)
         mc.subscribe(EventType.RX_LOG_DATA, self._on_rx_log)
         try:
@@ -2349,6 +2487,7 @@ class MeshWorker:
             return False
         log.info("Connecté à %s", name)
         self.post("link", up=True, name=name)
+        asyncio.ensure_future(self.resend_interrupted())
         self.post("status", text=f"Connecté à {name} — {datetime.datetime.now():%H:%M:%S}")
         return True
 
@@ -2402,6 +2541,131 @@ class MeshWorker:
             self.nb.on_message(sender, sauts, p.get("SNR"))
         except Exception:
             log.exception("Voisins")
+
+    # ------------------------------------------------------------- messages privés
+    def contact_name(self, prefix):
+        """Nom d'un contact / nœud à partir du début de sa clé."""
+        prefix = (prefix or "").lower()
+        ct = self.mc.get_contact_by_key_prefix(prefix) if self.mc else None
+        if ct and ct.get("adv_name"):
+            return ct["adv_name"], ct.get("public_key", prefix)
+        with self.nb.lock:
+            for k, n in self.nb.nodes.items():
+                if n.get("cle", "").startswith(prefix) and n.get("nom"):
+                    return n["nom"], n["cle"]
+        return prefix[:8], prefix
+
+    def remember_private(self, cle, name):
+        """Mémorise la conversation (réglage « privees » du module) ; renvoie sa clé de liste."""
+        key = pv_key(cle)
+        pv = self.cfg.setdefault("privees", {})
+        cur = pv.get(key) or {}
+        if cur.get("cle", "") != cle and len(cle) >= len(cur.get("cle", "")) or cur.get("nom") != name:
+            pv[key] = {"cle": cle if len(cle) >= len(cur.get("cle", "")) else cur["cle"], "nom": name}
+            save_config(self.cfg)
+        return key
+
+    async def _on_priv_msg(self, event):
+        p = event.payload or {}
+        tt = p.get("txt_type", 0)
+        if tt == 1:                               # réponse CLI d'un répéteur (fenêtre d'administration)
+            return
+        prefix = (p.get("pubkey_prefix") or "").lower()
+        name, cle = self.contact_name(prefix)
+        sender = name
+        if tt == 2 and p.get("signature"):        # room server : l'auteur est dans la signature
+            sender = self.contact_name(p["signature"])[0]
+        now = datetime.datetime.now().replace(microsecond=0)
+        ts = p.get("sender_timestamp")
+        try:
+            envoi = datetime.datetime.fromtimestamp(ts) if ts else now
+        except Exception:
+            envoi = now
+        plen = p.get("path_len")
+        sauts = plen if isinstance(plen, int) and plen != 255 and p.get("path_hash_mode", 0) != -1 else None
+        key = self.remember_private(cle, name)
+        m = self.store.add(key, "✉ " + name, envoi, now, False, sender, p.get("text", ""), p.get("SNR"), sauts)
+        log.info("Message privé reçu de %s", name)
+        self.post("message", key=m["key"], n=m["n"], prive=True)
+
+    async def send_private(self, cle, name, text):
+        """Message privé (avec accusé de réception et nouveaux essais). Le contact est ajouté au module
+        s'il n'y est pas (clé complète nécessaire)."""
+        if not self.is_connected():
+            self.post("error", text="Message non envoyé : pas connecté au module")
+            return
+        key = self.remember_private(cle, name)
+        try:
+            text = await self.macros.expand(text, key, name)
+        except Exception:
+            log.exception("Macros")
+        mc = self.mc
+        ct = mc.get_contact_by_key_prefix(cle[:12])
+        if not ct:
+            if len(cle) < 64:
+                self.post("error", text=f"Message non envoyé : clé complète de {name} inconnue "
+                                        "(attends une de ses annonces).")
+                return
+            n = self.nb.nodes.get(cle, {})
+            try:
+                ct = await self.admin_contact(cle, name, n.get("type") or 1, n.get("lat"), n.get("lon"))
+            except Exception as e:
+                self.post("error", text=f"Message non envoyé : {e}")
+                return
+        now = datetime.datetime.now().replace(microsecond=0)
+        m = self.store.add(key, "✉ " + name, now, now, True, self.my_name, text)
+        m["ts"] = int(time.time())
+        await self._deliver_private(m, ct, name)
+
+    async def _deliver_private(self, m, ct, name):
+        """Envoie (ou renvoie) un message privé avec son horodatage d'origine : si le premier envoi
+        était quand même arrivé, le destinataire reconnaît le doublon."""
+        self.store.set_status(m, "envoi")
+        self.post("message", key=m["key"], n=None)
+        try:
+            r = await asyncio.wait_for(self.mc.commands.send_msg_with_retry(
+                ct, m["texte"], timestamp=m.get("ts") or int(time.time())), timeout=120)
+        except Exception as e:
+            log.info("Message privé à %s : %s", name, e)
+            r = None
+        self.store.set_status(m, "recu" if r is not None else "sans_accuse")
+        log.info("Message privé à %s : %s", name, "accusé reçu" if r is not None else "pas d'accusé")
+        self.post("message", key=m["key"], n=None)
+
+    async def resend_private(self, m):
+        """Renvoie un message privé émis resté sans accusé (ou interrompu)."""
+        if not self.is_connected():
+            self.post("error", text="Pas connecté au module : renvoi impossible pour l'instant.")
+            return
+        pv = (self.cfg.get("privees") or {}).get(m["key"]) or {}
+        cle, name = pv.get("cle") or m["key"][3:], pv.get("nom") or m["canal"].lstrip("✉ ")
+        ct = self.mc.get_contact_by_key_prefix(cle[:12])
+        if not ct and len(cle) >= 64:
+            try:
+                ct = await self.admin_contact(cle, name, 1)
+            except Exception as e:
+                self.post("error", text=f"Renvoi impossible : {e}")
+                return
+        if not ct:
+            self.post("error", text=f"Renvoi impossible : {name} n'est pas dans les contacts du module.")
+            return
+        log.info("Renvoi d'un message privé à %s", name)
+        await self._deliver_private(m, ct, name)
+
+    async def resend_interrupted(self):
+        """À la connexion : renvoie les messages privés interrompus par une fermeture récente (< 15 min)."""
+        await asyncio.sleep(8)                    # laisse finir la lecture des contacts
+        lim = datetime.datetime.now() - datetime.timedelta(minutes=15)
+        with self.store.lock:
+            todo = [m for m in self.store.msgs if m["sortant"] and m["key"].startswith("pv_")
+                    and m.get("statut") == "interrompu" and m["envoi"] >= lim]
+        for m in todo:
+            if not self.is_connected():
+                return
+            try:
+                await self.resend_private(m)
+            except Exception:
+                log.exception("Renvoi automatique")
 
     def find_chan(self, arg):
         arg = (arg or "").strip()
@@ -4699,11 +4963,18 @@ class NodeInfoWindow:
             if key and typ in (2, 3):
                 ttk.Button(rbf, text="Configuration (admin)…",
                            command=lambda: open_repeater_admin(app, key, name, typ)).pack(side="left", padx=(6, 0))
+            if key and typ == 3:
+                ttk.Button(rbf, text="Message privé…",
+                           command=lambda: app.open_private(key, name)).pack(side="left", padx=(6, 0))
         elif typ == 1 or (typ is None and not key and name and name != "?"):
             # compagnon (ou émetteur connu par son nom) : par quel relais il arrive
-            ttk.Button(left, text="Relais d'où il émet le plus souvent…",
-                       command=lambda: open_sender_relays(app, name)).grid(
-                row=r + 1, column=1, sticky="w", padx=6, pady=(4, 1))
+            cbf = ttk.Frame(left)
+            cbf.grid(row=r + 1, column=1, sticky="w", padx=6, pady=(4, 1))
+            ttk.Button(cbf, text="Relais d'où il émet le plus souvent…",
+                       command=lambda: open_sender_relays(app, name)).pack(side="left")
+            if key:
+                ttk.Button(cbf, text="Message privé…",
+                           command=lambda: app.open_private(key, name)).pack(side="left", padx=(6, 0))
         if not key:                            # nœud sans clé : chercher dans les autres modules / la radio
             pre = direct_id if direct_id and not direct_id.startswith("nom:") else None
             found = foreign_lookup(name if name not in ("?", direct_id) else None, pre)[:5]
@@ -6136,9 +6407,53 @@ class SettingsWindow:
 
         # ---- Mises à jour
         f = page("Mises à jour")
-        row(f, 0, "Vérifier les versions", spin(f, "verif_maj_jours", 0, 365), "tous les N jours (0 = jamais)")
-        ttk.Button(f, text="Vérifier maintenant", command=lambda: app.maybe_check_updates(force=True)).grid(
-            row=1, column=1, sticky="w", pady=6)
+        f.columnconfigure(0, weight=1)
+        # 1. le programme lui-même
+        fa = ttk.LabelFrame(f, text="  TiltoCore (le programme)  ", padding=10)
+        fa.grid(row=0, column=0, sticky="we")
+        fa.columnconfigure(1, weight=1)
+        ttk.Label(fa, text="Version installée :").grid(row=0, column=0, sticky="w", pady=3)
+        ttk.Label(fa, text=VERSION, font=("Segoe UI", 10, "bold")).grid(row=0, column=1, sticky="w", padx=6)
+        up = app.app_upd
+        ttk.Label(fa, text="Dernière version :").grid(row=1, column=0, sticky="w", pady=3)
+        ttk.Label(fa, foreground="#1a7f37" if up else "#555",
+                  text=(f"{up['version']} disponible — clique « ⬆ TiltoCore {up['version']} disponible » en bas "
+                        f"de la fenêtre principale" if up else "pas de version plus récente connue")).grid(
+            row=1, column=1, sticky="w", padx=6)
+        check(fa, "maj_app_auto", "Chercher automatiquement les nouvelles versions (au démarrage puis 1 fois par "
+                                  "jour)").grid(row=2, column=0, columnspan=2, sticky="w", pady=(8, 2))
+        ttk.Label(fa, text="Dépôt GitHub :").grid(row=3, column=0, sticky="w", pady=3)
+        entry(fa, "depot_github", width=24).grid(row=3, column=1, sticky="w", padx=6)
+        ttk.Button(fa, text="Rechercher une nouvelle version maintenant",
+                   command=lambda: app.app_update_tick(force=True)).grid(row=4, column=0, columnspan=2,
+                                                                        sticky="w", pady=(8, 4))
+        ttk.Label(fa, foreground="#777", wraplength=600, justify="left", text=(
+            "Une nouvelle version est proposée, jamais installée sans ton accord : « Mettre à jour et "
+            "redémarrer » télécharge le zip publié sur GitHub, garde une copie de la version actuelle "
+            "(dossier « sauvegardes ») et ne touche pas à tes données.")).grid(row=5, column=0, columnspan=2,
+                                                                           sticky="w")
+        # 2. composants techniques (information seulement)
+        fl = ttk.LabelFrame(f, text="  Composants techniques : Python et librairies (avancé)  ", padding=10)
+        fl.grid(row=1, column=0, sticky="we", pady=(12, 0))
+        ttk.Label(fl, foreground="#555", wraplength=600, justify="left", text=(
+            "TiltoCore utilise des librairies Python (meshcore, bleak, pystray, pillow, qrcode, paho-mqtt) dans "
+            "des versions testées. Leurs nouvelles versions sont seulement signalées, pour information : rien "
+            "n'est installé, et tant que tout fonctionne il n'y a rien à faire. Les versions testées "
+            "arrivent avec les mises à jour de TiltoCore.")).grid(row=0, column=0, columnspan=3, sticky="w")
+        vf = ttk.Frame(fl)
+        vf.grid(row=1, column=0, columnspan=3, sticky="w", pady=(8, 2))
+        ttk.Label(vf, text="Vérifier tous les").pack(side="left")
+        spin(vf, "verif_maj_jours", 0, 365).pack(side="left", padx=6)
+        ttk.Label(vf, text="jours (0 = jamais)", foreground="#888").pack(side="left")
+        libs = [x for x in (app.cfg.get("maj_disponibles") or [])]
+        ttk.Label(fl, foreground="#777", text=(
+            "Dernier résultat : " + (", ".join(f"{x['nom']} {x['installe']} → {x['dispo']}" for x in libs)
+                                     if libs else "rien de nouveau") +
+            (f"  ({str(app.cfg.get('derniere_verif_maj', ''))[:16]})" if app.cfg.get("derniere_verif_maj")
+             else ""))).grid(row=2, column=0, columnspan=3, sticky="w", pady=2)
+        ttk.Button(fl, text="Vérifier les librairies maintenant",
+                   command=lambda: app.maybe_check_updates(force=True)).grid(row=3, column=0, columnspan=3,
+                                                                            sticky="w", pady=(6, 0))
 
         # ---- À propos
         f = page("À propos")
@@ -6373,9 +6688,14 @@ class App:
         self.obs_sep = ttk.Label(bottombar, text="   ·   ", foreground="#aaa")
         self.obs_lbl = ttk.Label(bottombar, textvariable=self.obs_var, foreground="#777")
         self.upd_var = tk.StringVar(value="")
-        self.upd_label = tk.Label(bottombar, textvariable=self.upd_var, fg="#a15c00", cursor="hand2",
-                                  font=("Segoe UI", 9, "underline"))
+        self.upd_label = tk.Label(bottombar, textvariable=self.upd_var, fg="#888888", cursor="hand2",
+                                  font=("Segoe UI", 8, "underline"))
         self.upd_label.bind("<Button-1>", lambda e: self.show_updates())
+        self.app_upd = None
+        self.app_upd_var = tk.StringVar(value="")
+        self.app_upd_label = tk.Label(bottombar, textvariable=self.app_upd_var, fg="#1a7f37", cursor="hand2",
+                                      font=("Segoe UI", 9, "bold underline"))
+        self.app_upd_label.bind("<Button-1>", lambda e: self.show_app_update())
 
         # --- corps
         body = ttk.PanedWindow(root, orient="horizontal")
@@ -6416,9 +6736,17 @@ class App:
         sb.pack(side="right", fill="y")
         self.txt.tag_configure("time", foreground="#888")
         self.txt.tag_configure("meta", foreground="#9a9a9a", font=("Segoe UI", 8))
+        self.txt.tag_configure("pv_ok", foreground="#1a7f37", font=("Segoe UI", 8))
+        self.txt.tag_configure("pv_ko", foreground="#c00000", font=("Segoe UI", 8))
         self.txt.tag_configure("me", foreground="#0a5bd6", font=("Segoe UI", 10, "bold"))
         self.txt.tag_configure("sender", foreground="#1a7f37", font=("Segoe UI", 10, "bold"))
         self.txt.tag_configure("out_line", background="#e3eefc", foreground="#0b3d91")
+        self.txt.tag_raise("pv_ok", "out_line")
+        self.txt.tag_raise("pv_ko", "out_line")
+        self.txt.tag_configure("pv_resend", foreground="#0a5bd6", underline=True, font=("Segoe UI", 8, "bold"))
+        self.txt.tag_raise("pv_resend", "out_line")
+        self.txt.tag_bind("pv_resend", "<Enter>", lambda e: self.txt.configure(cursor="hand2"))
+        self.txt.tag_bind("pv_resend", "<Leave>", lambda e: self.txt.configure(cursor=""))
         self.txt.tag_configure("new_line", background="#fff1a8")
         self.txt.tag_configure("day", foreground="#666", justify="center",
                                font=("Segoe UI", 9, "italic"), spacing1=6, spacing3=4)
@@ -6476,6 +6804,7 @@ class App:
         root.after(50, self.initial_view)
         root.after(100, self.update_upd_label)
         root.after(20000, self.maybe_check_updates)
+        root.after(15000, self.app_update_tick)
         root.after(60000, self.archive_tick)
         root.after(20000, self.link_tick)
         root.after(100, self.poll_queue)
@@ -6522,11 +6851,25 @@ class App:
             seen.add(k)
             entries.append({"key": k, "name": c["name"] or f"Canal {c['idx']}",
                             "idx": c["idx"], "orphan": False})
+        # conversations privées (les plus récentes d'abord)
+        pv = dict(self.cfg.get("privees") or {})
+        for k, name in self.store.keys_names().items():
+            if k.startswith("pv_") and k not in pv:
+                pv[k] = {"cle": k[3:], "nom": name.lstrip("✉ ").strip()}
+        last = {}
+        for k in pv:
+            rows = self.store.channel(k)
+            last[k] = max((m["recu"] for m in rows), default=datetime.datetime.min)
+        for k in sorted(pv, key=lambda k: last[k], reverse=True):
+            seen.add(k)
+            entries.append({"key": k, "name": "✉ " + (pv[k].get("nom") or k[3:11]), "idx": None,
+                            "orphan": False, "pv": pv[k].get("cle") or k[3:], "pv_nom": pv[k].get("nom") or ""})
         others = {}
         for name in self.cfg.get("canaux_connus", []):
             others.setdefault(safe_filename(name), name)
         for k, name in self.store.keys_names().items():
-            others.setdefault(k, name)
+            if not k.startswith("pv_"):
+                others.setdefault(k, name)
         for k, name in sorted(others.items(), key=lambda kv: kv[1].lower().lstrip("#")):
             if k not in seen:
                 seen.add(k)
@@ -6622,7 +6965,7 @@ class App:
         m = self.store.get(n)
         if not m or m["sortant"]:
             return
-        if mode.startswith("mention"):
+        if mode.startswith("mention") and not m["key"].startswith("pv_"):
             me = (self.my_name or "").lower()
             if not me or f"@[{me}]" not in m["texte"].lower():
                 return
@@ -6667,6 +7010,8 @@ class App:
                 self.lst.itemconfig(i, foreground="#999999", selectforeground="#dddddd")
             elif e.get("det"):
                 self.lst.itemconfig(i, foreground="#6a3fb5" if e["identified"] else "#b06a00")
+            elif e.get("pv"):
+                self.lst.itemconfig(i, foreground="#0a5bd6")
             if e["key"] == self.cur:
                 self.lst.selection_set(i)
                 self.lst.see(i)
@@ -6676,7 +7021,7 @@ class App:
 
     def update_buttons(self):
         e = self.entry(self.cur) if self.cur else None
-        on_module = bool(e and e["idx"] is not None)
+        on_module = bool(e and (e["idx"] is not None or e.get("pv")))
         self.btn_send.configure(state="normal" if (self.connected and on_module) else "disabled")
         self.btn_add.configure(state="normal" if self.connected else "disabled")
         self.update_hint(e)
@@ -6753,6 +7098,17 @@ class App:
                 start = self.txt.index("end-1c")
                 self.insert_rich(m["texte"])
                 self.msg_texts.append((start, self.txt.index("end-1c"), m["texte"]))
+                if m["sortant"] and m.get("statut"):
+                    self.txt.insert("end", "   " + PV_STATUS.get(m["statut"], m["statut"]),
+                                    "pv_ok" if m["statut"] == "recu" else
+                                    "pv_ko" if m["statut"] in ("sans_accuse", "interrompu") else "meta")
+                    if m["statut"] in ("sans_accuse", "interrompu"):
+                        tag = f"rs{len(self.link_urls)}"
+                        self.link_urls[tag] = m
+                        self.txt.insert("end", "  ")
+                        self.txt.insert("end", "↻ renvoyer", ("pv_resend", tag))
+                        self.txt.tag_bind(tag, "<Button-1>",
+                                          lambda ev, mm=m: self.resend(mm) or "break")
                 if not m["sortant"]:
                     first = True
                     if m.get("sauts") is not None:
@@ -6856,6 +7212,12 @@ class App:
             mnu.add_command(label="Recopier dans la zone de saisie",
                             command=lambda: (self.entry_box.delete(0, "end"), self.entry_box.insert(0, msg),
                                              self.entry_box.focus_set()))
+        e = self.entry(self.cur) if self.cur else None
+        if e and e.get("pv"):                        # conversation privée : fiche du contact
+            if mnu.index("end") is not None:
+                mnu.add_separator()
+            mnu.add_command(label=f"Infos sur {e['pv_nom'] or 'le contact'}… (fiche, note)",
+                            command=lambda: self.contact_info(e))
         if mnu.index("end") is not None:
             mnu.tk_popup(ev.x_root, ev.y_root)
         return "break"
@@ -6864,9 +7226,55 @@ class App:
         mnu = tk.Menu(self.root, tearoff=0)
         mnu.add_command(label="Infos… (fiche, note)", command=lambda: node_info_by_name(self, name))
         mnu.add_command(label=f"Mentionner @[{name}]", command=lambda: self.mention(name))
+        mnu.add_command(label="Message privé…", command=lambda: self.open_private_by_name(name))
         mnu.add_command(label="Relais d'où il émet le plus souvent…",
                         command=lambda: open_sender_relays(self, name))
         mnu.tk_popup(ev.x_root, ev.y_root)
+
+    def contact_info(self, e):
+        """Fiche du contact d'une conversation privée."""
+        cle = e.get("pv") or ""
+        nodes = self.worker.nb.snapshot()[0]
+        k = next((k for k, n in nodes.items() if n.get("cle", "").startswith(cle[:12])), None)
+        if k:
+            NodeInfoWindow(self, k)
+        else:
+            node_info_by_name(self, e.get("pv_nom") or cle[:8])
+
+    def resend(self, m):
+        if not self.connected:
+            messagebox.showinfo("TiltoCore", "Module non connecté.")
+            return
+        self.worker.submit(self.worker.resend_private(m))
+
+    def open_private(self, cle, name):
+        """Ouvre (ou crée) la conversation privée avec ce nœud."""
+        key = self.worker.remember_private(cle, name)
+        self.redraw_list()
+        self.show_channel(key)
+        try:
+            self.show_window()
+        except Exception:
+            pass
+
+    def open_private_by_name(self, name):
+        nodes = self.worker.nb.snapshot()[0]
+        alias = {}
+        try:
+            alias = self.worker.nb.alias_map()
+        except Exception:
+            pass
+        target = alias.get(name, name)
+        cands = [n for n in nodes.values() if n.get("cle") and
+                 (n.get("nom") == target or name in (n.get("anciens_noms") or []))]
+        cands = [n for n in cands if n.get("type") in (None, 1, 3)] or cands
+        if not cands:
+            messagebox.showinfo("TiltoCore", f"Clé de {name} inconnue : impossible de lui écrire en privé.\n\n"
+                                "Il faut avoir reçu au moins une de ses annonces (ou l'avoir dans les "
+                                "contacts du module).")
+            return
+        n = max(cands, key=lambda n: n.get("derniere") or "")
+        self.open_private(n["cle"], n.get("nom") or name)
 
     def mention(self, name):
         """Ajoute @[nom] dans la zone de saisie, à l'endroit du curseur."""
@@ -6917,6 +7325,8 @@ class App:
         if e.get("det"):
             self.title_var.set(e["name"] + ("  — détecté à la radio, pas sur le module" if e["identified"]
                                             else "  — canal privé ou nom inconnu (clic droit pour le configurer)"))
+        elif e.get("pv"):
+            self.title_var.set(e["name"] + "  — conversation privée")
         else:
             self.title_var.set(e["name"] + ("  (absent du module)" if e["orphan"] else ""))
         self.new_floor = self.cfg["lus"].get(key, 0)
@@ -7068,6 +7478,16 @@ class App:
             finally:
                 self.menu.grab_release()
             return
+        if e.get("pv"):
+            self.menu.add_command(label="Infos sur le contact…", command=lambda: self.contact_info(e))
+            self.menu.add_separator()
+            self.menu.add_command(label="Fermer la conversation (archiver l'historique)",
+                                  command=lambda: self.forget(e))
+            try:
+                self.menu.tk_popup(event.x_root, event.y_root)
+            finally:
+                self.menu.grab_release()
+            return
         self.menu.add_command(label="Infos…", command=lambda: InfoWindow(self, e))
         self.menu.add_separator()
         if e["idx"] is None:
@@ -7192,6 +7612,7 @@ class App:
             return
         self.cfg["canaux_connus"] = [n for n in self.cfg.get("canaux_connus", [])
                                      if safe_filename(n) != e["key"]]
+        (self.cfg.get("privees") or {}).pop(e["key"], None)
         self.cfg["lus"].pop(e["key"], None)
         if self.cfg.get("canal") == e["key"]:
             self.cfg["canal"] = ""
@@ -7224,7 +7645,16 @@ class App:
     def on_send(self):
         text = self.msg_var.get().strip()
         e = self.entry(self.cur) if self.cur else None
-        if not text or not e or e["idx"] is None or not self.connected:
+        if not text or not e or not self.connected:
+            return
+        if e.get("pv"):
+            if len(text.encode("utf-8")) > 150 and not messagebox.askyesno(
+                    "TiltoCore", "Message long (> 150 octets), il risque d'être tronqué. Envoyer quand même ?"):
+                return
+            self.msg_var.set("")
+            self.worker.submit(self.worker.send_private(e["pv"], e["pv_nom"], text))
+            return
+        if e["idx"] is None:
             return
         if len(text.encode("utf-8")) > 140:
             if not messagebox.askyesno("TiltoCore",
@@ -7240,7 +7670,7 @@ class App:
             self.cfg["maj_disponibles"] = found
             save_config(self.cfg)
         if found:
-            self.upd_var.set(f"⬆ {len(found)} mise(s) à jour disponible(s)")
+            self.upd_var.set(f"ℹ librairies : {len(found)} nouvelle(s) version(s)")
             self.upd_label.pack(side="right", padx=8)
         else:
             self.upd_var.set("")
@@ -7260,24 +7690,215 @@ class App:
             self.ui_queue.put(("upd_result", {"found": found}))
         threading.Thread(target=run, daemon=True).start()
 
+    # ---------------------------------------------------------- mise à jour de TiltoCore (GitHub Releases)
+    def app_update_tick(self, force=False):
+        """Au démarrage puis toutes les 24 h : nouvelle version de TiltoCore publiée sur GitHub ?"""
+        if not force:
+            self.root.after(24 * 3600 * 1000, self.app_update_tick)
+            if not self.cfg.get("maj_app_auto", True):
+                return
+        repo = self.cfg.get("depot_github") or "Tilto/TiltoCore"
+
+        def run():
+            try:
+                info = check_app_release(repo)
+            except Exception as e:
+                log.info("Vérif. version de TiltoCore (GitHub) : %s", e)
+                info, err = None, str(e)
+                if force:
+                    self.ui_queue.put(("call", {"fn": lambda: messagebox.showwarning(
+                        "TiltoCore", f"Vérification impossible : {err}")}))
+                    return
+            self.ui_queue.put(("call", {"fn": lambda: self.app_update_found(info, force)}))
+        threading.Thread(target=run, daemon=True).start()
+
+    def app_update_found(self, info, force=False):
+        self.app_upd = info
+        if not info:
+            self.app_upd_var.set("")
+            self.app_upd_label.pack_forget()
+            if force:
+                messagebox.showinfo("TiltoCore", f"TiltoCore {VERSION} est la dernière version.")
+            return
+        log.info("Nouvelle version de TiltoCore disponible : %s", info["version"])
+        self.app_upd_var.set(f"⬆ TiltoCore {info['version']} disponible")
+        self.app_upd_label.pack(side="right", padx=8)
+        if force:
+            self.show_app_update()
+        elif self.cfg.get("maj_app_ignoree") != info["version"]:
+            try:
+                self.tray.notify("TiltoCore — mise à jour",
+                                 f"La version {info['version']} est disponible. Clique sur « ⬆ TiltoCore "
+                                 f"{info['version']} disponible » en bas de la fenêtre pour l'installer.")
+            except Exception:
+                pass
+
+    def show_app_update(self):
+        info = self.app_upd
+        if not info:
+            return
+        d = tk.Toplevel(self.root)
+        d.title("TiltoCore — nouvelle version")
+        d.transient(self.root)
+        f = ttk.Frame(d, padding=12)
+        f.pack(fill="both", expand=True)
+        ttk.Label(f, text=f"{info['titre']}   (tu as la version {VERSION})",
+                  font=("Segoe UI", 11, "bold")).pack(anchor="w")
+        t = tk.Text(f, width=80, height=14, wrap="word", font=("Segoe UI", 9))
+        t.pack(fill="both", expand=True, pady=8)
+        t.insert("1.0", re.sub(r"\*\*(.+?)\*\*", r"\1", info["notes"]) or "(pas de notes)")
+        t.configure(state="disabled")
+        ttk.Label(f, foreground="#555", wraplength=560, justify="left", text=(
+            "La mise à jour télécharge le zip publié sur GitHub, vérifie son empreinte, sauvegarde la version "
+            "actuelle (dossier « sauvegardes »), remplace les fichiers du programme puis redémarre TiltoCore. "
+            "Tes données (réglages, modules, notes, historique) ne sont pas touchées ; tes noms de canaux "
+            "sont gardés et complétés.")).pack(anchor="w")
+        self.app_upd_status = ttk.Label(f, text="", foreground="#1a7f37")
+        self.app_upd_status.pack(anchor="w", pady=(6, 0))
+        bf = ttk.Frame(f)
+        bf.pack(anchor="e", pady=(8, 0))
+        b_go = ttk.Button(bf, text="Mettre à jour et redémarrer", default="active",
+                          command=lambda: self.run_app_update(info, d, b_go))
+        b_go.pack(side="left", padx=4)
+        ttk.Button(bf, text="Plus tard", command=d.destroy).pack(side="left", padx=4)
+
+        def ignore():
+            self.cfg["maj_app_ignoree"] = info["version"]
+            save_config(self.cfg)
+            d.destroy()
+        ttk.Button(bf, text="Ignorer cette version", command=ignore).pack(side="left", padx=4)
+        if info.get("page"):
+            ttk.Button(bf, text="Voir sur GitHub", command=lambda: webbrowser.open(info["page"])).pack(
+                side="left", padx=4)
+
+    def run_app_update(self, info, dlg, btn):
+        btn.configure(state="disabled")
+
+        def prog(t):
+            self.ui_queue.put(("call", {"fn": lambda: self.app_upd_status.configure(text=t)}))
+
+        def work():
+            try:
+                msg, ok = install_app_update(info, prog), True
+            except Exception as e:
+                log.exception("Mise à jour de l'application")
+                msg, ok = f"La mise à jour a échoué : {e}\n\nRien n'a été remplacé si l'erreur est survenue avant " \
+                          "l'installation des fichiers ; sinon l'ancienne version est dans le dossier « sauvegardes ».", False
+
+            def done():
+                try:
+                    dlg.destroy()
+                except tk.TclError:
+                    pass
+                if ok:
+                    messagebox.showinfo("TiltoCore", msg + "\n\nTiltoCore va redémarrer.")
+                    self.restart_app()
+                else:
+                    messagebox.showerror("TiltoCore", msg)
+            self.ui_queue.put(("call", {"fn": done}))
+        threading.Thread(target=work, daemon=True).start()
+
     def show_updates(self):
+        """Avis « librairies » : détail, mise à jour (puis redémarrage) ou retour aux versions testées."""
         found = self.cfg.get("maj_disponibles") or []
-        lines = [f"• {f['nom']} : {f['installe']} → {f['dispo']}" for f in found]
         libs = [f for f in found if not f["nom"].startswith("python")]
         py = [f for f in found if f["nom"].startswith("python")]
-        txt = "Nouvelles versions disponibles :\n\n" + "\n".join(lines) + "\n\n"
+        d = tk.Toplevel(self.root)
+        d.title("TiltoCore — librairies Python")
+        d.transient(self.root)
+        d.resizable(False, False)
+        f = ttk.Frame(d, padding=12)
+        f.pack(fill="both", expand=True)
+        ttk.Label(f, text="Composants techniques de TiltoCore", font=("Segoe UI", 11, "bold")).pack(anchor="w")
+        if found:
+            for x in found:
+                ttk.Label(f, text=f"•  {x['nom']} : {x['installe']}  →  {x['dispo']}").pack(anchor="w", padx=8)
+        else:
+            ttk.Label(f, text="Rien de nouveau.", foreground="#555").pack(anchor="w", padx=8)
+        ttk.Label(f, foreground="#777", text=f"Dernière vérification : {str(self.cfg.get('derniere_verif_maj', ''))[:16]}"
+                  ).pack(anchor="w", pady=(4, 8))
         if libs:
-            txt += ("Librairies : elles n'ont pas encore été testées avec TiltoCore. Tant que tout "
-                    "fonctionne, tu peux les ignorer. Pour essayer quand même : "
-                    "MettreAJour_librairies.bat (Installer.bat ramène les versions testées).\n\n")
+            ttk.Label(f, wraplength=520, justify="left", foreground="#a15c00", text=(
+                "Ces versions n'ont pas encore été testées avec TiltoCore. Tant que tout fonctionne, tu peux les "
+                "ignorer. Si tu les installes, TiltoCore se ferme, une fenêtre montre l'installation, puis "
+                "TiltoCore redémarre. En cas de problème : « Revenir aux versions testées »."
+            )).pack(anchor="w")
         if py:
-            txt += ("Python : la branche installée n'est plus supportée. Il faudra passer à une "
-                    "version plus récente de Python (et réinstaller TiltoCore avec Installer.bat).\n\n")
-        txt += (f"Dernière vérification : {self.cfg.get('derniere_verif_maj', '')[:16]}\n\n"
-                "Revérifier maintenant ?")
-        if messagebox.askyesno("TiltoCore — mises à jour", txt):
+            ttk.Label(f, wraplength=520, justify="left", foreground="#c00000", text=(
+                "Python : la branche installée n'est plus supportée. Il faudra installer une version plus récente "
+                "de Python puis relancer Installer.bat (cela ne se fait pas d'ici).")).pack(anchor="w", pady=(6, 0))
+        bf = ttk.Frame(f)
+        bf.pack(anchor="e", pady=(12, 0))
+        if libs:
+            ttk.Button(bf, text="Mettre à jour les librairies et redémarrer", default="active",
+                       command=lambda: (d.destroy(), self.run_lib_update([x["nom"] for x in libs]))).pack(
+                side="left", padx=3)
+        ttk.Button(bf, text="Revenir aux versions testées et redémarrer",
+                   command=lambda: (d.destroy(), self.run_lib_update(None))).pack(side="left", padx=3)
+
+        def recheck():
+            d.destroy()
             self.upd_var.set("vérification…")
             self.maybe_check_updates(force=True)
+        ttk.Button(bf, text="Revérifier", command=recheck).pack(side="left", padx=3)
+        ttk.Button(bf, text="Fermer", command=d.destroy).pack(side="left", padx=3)
+
+    def run_lib_update(self, packages):
+        """Ferme TiltoCore, met à jour les librairies (packages = liste, ou None = versions testées de
+        requirements.txt) dans une fenêtre de commande, puis relance TiltoCore. Les fichiers des librairies
+        étant utilisés tant que TiltoCore tourne, la mise à jour se fait après sa fermeture."""
+        import subprocess
+        import tempfile
+        if sys.platform != "win32":
+            messagebox.showinfo("TiltoCore", "Disponible seulement sous Windows.")
+            return
+        what = ("les librairies : " + ", ".join(packages)) if packages else \
+            "les versions testées des librairies (requirements.txt)"
+        if not messagebox.askyesno("TiltoCore", f"TiltoCore va se fermer pour installer {what}, puis redémarrer.\n\n"
+                                                "Continuer ?"):
+            return
+        exe_dir = os.path.dirname(sys.executable)
+        py = os.path.join(exe_dir, "python.exe")
+        pyw = os.path.join(exe_dir, "pythonw.exe")
+        if not os.path.exists(py):
+            py = sys.executable
+        if not os.path.exists(pyw):
+            pyw = sys.executable
+        script = os.path.abspath(sys.argv[0])
+        bak = os.path.join(APP_DIR, "sauvegardes")
+        os.makedirs(bak, exist_ok=True)
+        freeze = os.path.join(bak, f"librairies_avant_{datetime.datetime.now():%Y-%m-%d_%H%M}.txt")
+        pip_args = ("--upgrade " + " ".join(packages)) if packages else \
+            f'-r "{os.path.join(APP_DIR, "requirements.txt")}"'
+        bat = os.path.join(tempfile.gettempdir(), "tiltocore_maj_librairies.bat")
+        lines = [
+            "@echo off", "chcp 65001 >nul", f'cd /d "{APP_DIR}"',
+            "title TiltoCore - mise a jour des librairies",
+            "echo Mise a jour des librairies de TiltoCore...", "echo.",
+            "echo Attente de la fermeture de TiltoCore...", "timeout /t 5 /nobreak >nul",
+            f'"{py}" -m pip freeze > "{freeze}"',
+            f'"{py}" -m pip install {pip_args}',
+            "if errorlevel 1 (",
+            "  echo.", "  echo ECHEC de la mise a jour. Relance Installer.bat pour revenir aux versions testees.",
+            "  pause", ")",
+            "echo.", "echo Redemarrage de TiltoCore...",
+            f'start "" "{pyw}" "{script}" --redemarrage',
+            "timeout /t 3 >nul",
+        ]
+        with open(bat, "w", encoding="utf-8") as fh:
+            fh.write("\r\n".join(lines) + "\r\n")
+        log.info("Mise à jour des librairies demandée : %s (liste avant : %s)", what, freeze)
+        self.cfg["derniere_verif_maj"] = ""              # revérifier au prochain démarrage
+        self.cfg["maj_disponibles"] = []
+        save_config(self.cfg)
+        try:
+            subprocess.Popen(["cmd", "/c", bat], cwd=APP_DIR,
+                             creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+        except Exception as e:
+            log.exception("Lancement de la mise à jour des librairies")
+            messagebox.showerror("TiltoCore", f"Impossible de lancer la mise à jour : {e}")
+            return
+        self.on_close()
 
     def open_node(self):
         if self.node_win:

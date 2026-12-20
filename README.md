@@ -10,6 +10,7 @@ Un projet [Tchiniss.net](https://tchiniss.net/) — Tilto / Pascal Duc.
 
 - Messages sur les canaux (# publics, canaux privés), détection des canaux inconnus,
   canaux `#nom` cliquables, notifications Windows
+- Messages privés avec accusé de réception et renvoi
 - Voisins directs et nœuds entendus, chemins des messages avec distances,
   relais d'où un compagnon émet, émetteurs passés par un relais, notes par nœud
 - Données séparées par module (plusieurs modules sur le même PC), jonction automatique
@@ -18,6 +19,8 @@ Un projet [Tchiniss.net](https://tchiniss.net/) — Tilto / Pascal Duc.
   hash 2 octets, modèle de région, propriétaire, détection de boucle, position GPS
 - Fenêtre Radio (paquets reçus décodés), observateur MQTT (ex. ON8AR), macros `&xxx`,
   serveur TCP local optionnel, démarrage avec Windows, icône près de l'horloge
+- Mise à jour intégrée : TiltoCore vérifie les nouvelles versions publiées ici et propose de
+  les installer puis de redémarrer
 
 ## Installation (Windows)
 

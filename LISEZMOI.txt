@@ -1,4 +1,11 @@
-TiltoCore 1.3 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.4.1 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+
+NOUVEAUTES 1.4.1 : Messages prives (conversations dans la liste, accuse de reception,
+  renvoi, fiche du contact), mise a jour automatique de TiltoCore depuis GitHub
+  (verification au demarrage et chaque jour, installation et redemarrage sur demande),
+  mise a jour des librairies depuis l'avis en bas de la fenetre, onglet "Mises a jour"
+  des reglages reorganise, "Redemarrer l'application" dans le menu de l'icone pres de
+  l'horloge, librairies testees : meshcore 2.3.25, qrcode 8.3.1.
 
 NOUVEAUTES 1.3 : Donnees separees par module (dossier modules\xxxx), jonction automatique
   des noeuds inconnus grace aux autres modules et aux journaux radio, configuration a
@@ -391,11 +398,43 @@ TiltoCore peut envoyer les paquets radio recus par le module a un serveur d'anal
 VERSIONS ET MISES A JOUR
 - Installer.bat installe les versions TESTEES des librairies (requirements.txt).
   Le relancer ramene toujours a ces versions.
+- Messages prives : les conversations privees apparaissent dans la liste de gauche, en bleu,
+  avec une enveloppe (les plus recentes d'abord). Un message prive recu cree la
+  conversation tout seul (toujours notifie, meme en mode "mentions"). Pour ecrire a
+  quelqu'un : clic droit sur son nom dans une conversation > "Message prive...", ou
+  bouton "Message prive..." dans sa fiche (compagnon ou room server). Il faut connaitre
+  sa cle (au moins une annonce recue) ; il est ajoute aux contacts du module si besoin.
+  Chaque message envoye affiche son etat : "envoi...", "recu" (accuse de reception) ou
+  "pas d'accuse de reception" (3 essais, dont un en flood), ou "envoi interrompu"
+  (TiltoCore ferme avant l'accuse). Lien "renvoyer" a cote de ces deux etats. Un envoi
+  interrompu depuis moins de 15 min est renvoye automatiquement a la reconnexion. Le
+  renvoi garde l'heure d'origine du message : si le premier envoi etait quand meme
+  arrive, le destinataire ne le voit pas en double.
+  Clic droit dans une conversation privee : "Infos sur <contact>... (fiche, note)". Clic droit sur la
+  conversation : infos du contact, "Fermer la conversation" (historique archive).
+  Historique : historique\pv_<debut de la cle>.json, par module.
+- Mise a jour de TiltoCore : au demarrage puis une fois par jour, TiltoCore regarde la
+  derniere version publiee sur GitHub (https://github.com/Tilto/TiltoCore/releases).
+  Si elle est plus recente : notification + "⬆ TiltoCore x.y disponible" en bas de la
+  fenetre. Clic = notes de version et boutons "Mettre a jour et redemarrer", "Plus tard",
+  "Ignorer cette version", "Voir sur GitHub". La mise a jour telecharge le zip, verifie
+  son empreinte SHA-256, sauvegarde les fichiers actuels (dossier "sauvegardes"),
+  remplace les fichiers du programme, met a jour les librairies si requirements.txt a
+  change, puis redemarre. Tes donnees ne sont pas touchees ; noms_canaux.json est
+  complete (tes noms ajoutes sont gardes). Reglages > Mises a jour, cadre "TiltoCore (le
+  programme)" : version installee, derniere version connue, recherche automatique
+  ("maj_app_auto"), depot ("depot_github"), "Rechercher une nouvelle version maintenant".
+  Le cadre "Composants techniques" concerne seulement les librairies Python (voir
+  ci-dessous) ; leur avis en bas de la fenetre est gris : "librairies : N nouvelle(s)
+  version(s)".
 - Une fois par semaine ("verif_maj_jours": 7 dans config.json, 0 = jamais), TiltoCore
   verifie s'il existe des versions plus recentes de ses librairies, et si Python 3.12
   arrive en fin de support (octobre 2028).
-  Rien n'est installe : un avis apparait en bas a droite de la fenetre, cliquable pour
-  le detail. Verification immediate : clic sur l'avis.
+  Rien n'est installe automatiquement : un avis gris apparait en bas a droite de la
+  fenetre. Clic dessus : detail, et boutons "Mettre a jour les librairies et
+  redemarrer" (TiltoCore se ferme, une fenetre de commande montre l'installation, puis
+  TiltoCore redemarre ; la liste des versions d'avant est gardee dans "sauvegardes"),
+  "Revenir aux versions testees et redemarrer" (requirements.txt), "Revérifier".
 - Python 3.12.10 est la derniere version 3.12 avec installateur Windows (les correctifs
   suivants sont publies en code source uniquement) : rien a mettre a jour avant la fin
   de support de la branche.
