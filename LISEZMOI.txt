@@ -1,4 +1,8 @@
-TiltoCore 1.5.0 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.5.1 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+
+NOUVEAUTES 1.5.1 : Linux : premier appairage Bluetooth fait par TiltoCore (il demande le
+  code PIN du module au lieu de la fenetre du bureau, qui faisait tomber la connexion),
+  nouvel essai de connexion apres 5 s, message clair si le PIN est refuse.
 
 NOUVEAUTES 1.5.0 : Version Linux (meme programme, adapte automatiquement au systeme :
   installer.sh, lancer.sh, Bluetooth BlueZ avec code PIN, notifications du bureau,
@@ -55,8 +59,11 @@ ce qui lui est propre.
    installe les librairies testees et ajoute "TiltoCore" au menu des applications (et sur
    le bureau). Fedora & co : installer python3-tkinter libnotify bluez a la main.
 2. Lance TiltoCore depuis le menu (ou ./lancer.sh), puis Rechercher... comme sous Windows.
-3. Si le module demande un code PIN Bluetooth : Reglages > MeshCore > "Code PIN Bluetooth"
-   (souvent 123456), TiltoCore fait l'appairage lui-meme via BlueZ.
+3. Premier appairage : si le module n'est pas encore appaire avec le PC, TiltoCore demande
+   son code PIN Bluetooth (affiche sur l'ecran du module, 123456 par defaut) et fait
+   l'appairage lui-meme via BlueZ. Ne pas utiliser la fenetre d'appairage du bureau : le
+   lien tombe pendant qu'elle est ouverte. Le PIN est garde dans Reglages > MeshCore >
+   "Code PIN Bluetooth" (a corriger la si le module en change).
 Differences avec Windows :
 - Etat du Bluetooth lu avec bluetoothctl (adaptateur absent, eteint...).
 - Notifications du bureau (notify-send) ; un clic dessus n'ouvre pas le canal.

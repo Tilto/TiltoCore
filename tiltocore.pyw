@@ -147,7 +147,7 @@ DEFAULT_CONFIG = {
     "maj_app_ignoree": "",         # version que l'utilisateur a choisi d'ignorer
 }
 PUBLIC_KEY = "8b3387e9c5cdea6ac9e5edbaa115cd72"
-VERSION = "1.5.0"
+VERSION = "1.5.1"
 LICENCE = "Creative Commons BY-NC-SA 4.0"
 LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.fr"
 AUTEUR = "Tilto / Pascal Duc"
@@ -1837,6 +1837,22 @@ async def bt_state_linux():
     return "ok"
 
 
+async def bt_bonded_linux(address):
+    """Linux : le module est-il déjà appairé (lié) dans BlueZ ? True / False / None (inconnu)."""
+    if not shutil.which("bluetoothctl") or not re.fullmatch(r"([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}", address or ""):
+        return None
+    try:
+        p = await asyncio.create_subprocess_exec("bluetoothctl", "info", address, stdout=asyncio.subprocess.PIPE,
+                                                 stderr=asyncio.subprocess.STDOUT)
+        out, _ = await asyncio.wait_for(p.communicate(), timeout=5)
+        txt = out.decode("utf-8", "replace")
+    except Exception:
+        return None
+    if "not available" in txt or "Device " not in txt:
+        return False
+    return bool(re.search(r"(Paired|Bonded):\s*yes", txt))
+
+
 def bt_code_from_error(exc):
     """Traduit une erreur de bleak « Bluetooth indisponible » en code d'état."""
     if BleakBluetoothNotAvailableError is None or not isinstance(exc, BleakBluetoothNotAvailableError):
@@ -2452,19 +2468,36 @@ class MeshWorker:
 
     async def _try_connect(self, target):
         await self._close_mc()
+        pin = (str((self.cfg or {}).get("pin_ble") or "").strip() or None) if IS_LINUX else None
+        if IS_LINUX and not pin:
+            # Linux : un module MeshCore demande un code PIN au premier appairage. Sans PIN, BlueZ ouvre
+            # la fenêtre du bureau pendant la connexion et le lien tombe : on demande le PIN ici d'abord.
+            bonded = await bt_bonded_linux(target)
+            log.info("Module %s déjà appairé dans BlueZ : %s", target, bonded)
+            if bonded is False:
+                self.want = False
+                self.post("auto", on=False)
+                self.post("need_pin", target=target)
+                return False
         self.post("status", text=f"Connexion à {target}…")
-        log.info("Connexion à %r", target)
+        log.info("Connexion à %r%s", target, " (appairage avec code PIN)" if pin else "")
         try:
             mc = await asyncio.wait_for(
-                MeshCore.create_ble(target, auto_reconnect=False,
-                                    pin=(str((self.cfg or {}).get("pin_ble") or "").strip() or None)
-                                    if IS_LINUX else None),
-                timeout=60 if IS_LINUX and (self.cfg or {}).get("pin_ble") else 40)
+                MeshCore.create_ble(target, auto_reconnect=False, pin=pin),
+                timeout=90 if pin else 40)
         except asyncio.TimeoutError:
             log.warning("Délai de connexion dépassé")
+            if IS_LINUX:
+                self.retry_soon = True
             return False
         except Exception as e:
-            log.warning("Connexion impossible : %s", e)
+            log.warning("Connexion impossible : %s (%s)", e, type(e).__name__)
+            if IS_LINUX and ("pair" in str(e).lower() or "auth" in str(e).lower()
+                             or type(e).__name__ == "BlePairingError"):
+                self.post("error", text="Appairage Bluetooth refusé : vérifie le code PIN du module "
+                                        "(Réglages > MeshCore > Code PIN Bluetooth).")
+            elif IS_LINUX:
+                self.retry_soon = True             # souvent : appairage du bureau qui vient de finir
             return False
         if mc is None:
             log.warning("Module introuvable ou pas de réponse")
@@ -7353,6 +7386,27 @@ class App:
                         command=lambda: open_sender_relays(self, name))
         mnu.tk_popup(ev.x_root, ev.y_root)
 
+    def ask_ble_pin(self, target):
+        """Linux : module pas encore appairé et pas de code PIN dans les réglages."""
+        from tkinter import simpledialog
+        self.status_var.set("Code PIN Bluetooth nécessaire pour le premier appairage")
+        pin = simpledialog.askstring(
+            "TiltoCore — appairage Bluetooth",
+            f"Le module {target} n'est pas encore appairé avec ce PC.\n\n"
+            "Code PIN Bluetooth du module (affiché sur son écran, ou 123456 par défaut) :",
+            initialvalue="123456", parent=self.root)
+        pin = (pin or "").strip()
+        if not pin:
+            self.status_var.set("Connexion annulée (pas de code PIN)")
+            return
+        if not re.fullmatch(r"[0-9]{1,6}", pin):
+            messagebox.showwarning("TiltoCore", "Le code PIN doit faire 1 à 6 chiffres.")
+            return self.ask_ble_pin(target)
+        self.cfg["pin_ble"] = pin
+        save_config(self.cfg)
+        log.info("Code PIN Bluetooth enregistré, nouvel essai de connexion")
+        self.worker.submit(self.worker.start_auto(target))
+
     def contact_info(self, e):
         """Fiche du contact d'une conversation privée."""
         cle = e.get("pv") or ""
@@ -8286,6 +8340,8 @@ class App:
             self.on_close()
         elif kind == "tray_restart":
             self.restart_app()
+        elif kind == "need_pin":
+            self.ask_ble_pin(d["target"])
         elif kind == "tcp":
             self.tcp_var.set(d["text"])
         elif kind == "scan":
