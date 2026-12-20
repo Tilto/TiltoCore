@@ -1,0 +1,467 @@
+TiltoCore 1.3 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+
+NOUVEAUTES 1.3 : Donnees separees par module (dossier modules\xxxx), jonction automatique
+  des noeuds inconnus grace aux autres modules et aux journaux radio, configuration a
+  distance des repeteurs (connexion admin, terminal, heure du PC, hash 2 octets, modele
+  de region, proprietaire, detection de boucle, position GPS), renommer mon noeud,
+  annonces 0 saut / flood depuis la fenetre Voisins, serveur TCP desactivable,
+  demarrage avec Windows, copier-coller des messages envoyes.
+
+NOUVEAUTES 1.2 : Infos d'un module : distance a vol d'oiseau depuis ma position (ou, a
+  defaut, depuis mon relais ; reglage "mon_relais" dans config.json pour le choisir),
+  noms_canaux.json enrichi (canaux belges, francais et voisins), liste par defaut du
+  code reduite aux canaux actifs.
+  Canaux #nom cliquables dans les messages.
+
+NOUVEAUTES 1.1 : Observateur MQTT (envoi des paquets recus a un analyseur, ex. ON8AR),
+  correction du bouton "Rechercher...", verification du Bluetooth du PC, bandeau
+  "installe ce canal" sur les canaux detectes, macros &xxx (remplacent les
+  automatisations).
+
+TiltoCore - messages sur les canaux # via le module MeshCore en Bluetooth
+
+INSTALLATION
+1. Double-clic sur Installer.bat (une seule fois).
+2. Lance "TiltoCore" (raccourci sur le bureau), clique Rechercher..., choisis le module.
+   Ensuite l'appli se reconnecte toute seule au demarrage et reessaie chaque minute
+   si le module est occupe ou absent. Le bouton "Deconnecter" coupe et met en pause.
+   Le Bluetooth du PC est verifie avant chaque recherche et chaque essai : s'il est
+   desactive (ou absent), un message clair s'affiche ; l'appli surveille alors toutes
+   les 5 s et se reconnecte des que le Bluetooth est reactive.
+   Le module n'a pas besoin d'etre appaire dans Windows pour etre trouve, mais il doit
+   etre libre : un module connecte au telephone n'est plus visible.
+   La recherche propose les appareils nommes "MeshCore-...", ceux qui annoncent le service
+   serie Bluetooth de MeshCore, et ceux qui portent un nom de puce (ex. "ESP32" : module
+   dont le nom Bluetooth n'est pas regle). Case "Afficher tous les appareils Bluetooth"
+   pour choisir n'importe quel appareil ; la connexion echoue si ce n'est pas un MeshCore.
+
+AFFICHAGE
+- Un clic sur un canal affiche tout son historique, positionne sur le message le plus recent.
+- Case "Trier par heure d'envoi" : decochee = tri par heure de reception sur le PC
+  (utile si l'horloge d'un expediteur est fausse).
+- Couleurs : fond blanc = recu, fond bleu = emis, fond jaune = nouveau (pas encore vu).
+  Un point devant un canal signale des messages non lus.
+- Au redemarrage, le dernier canal affiche est rouvert.
+- Notifications Windows : quand la fenetre est reduite (ou rangee pres de l'horloge),
+  chaque message recu affiche une notification ; plusieurs messages arrives en
+  quelques secondes sont regroupes. Reglage "notifications" dans config.json :
+  "tous" (defaut), "mentions" (seulement quand on te cite avec @[ton nom]) ou "non".
+  "notif_quand" : "sans_focus" (defaut : fenetre reduite, ou ouverte mais une autre
+  application est active) ou "reduite" (seulement quand la fenetre est reduite).
+- Clic sur une notification : TiltoCore s'ouvre sur le canal du message (le plus recent
+  s'il y en a plusieurs). Marche tant que la notification est affichee ; plus tard, depuis
+  le centre de notifications de Windows, le clic n'arrive pas toujours.
+- Les valeurs des fiches (Mon noeud, infos d'un noeud, d'un canal, canal detecte) se
+  selectionnent a la souris (surlignees en bleu) et se copient avec Ctrl+C ; clic droit :
+  "Copier la selection", "Copier ce texte", "Copier tout le texte de la fenetre".
+  Ailleurs, clic droit sur un texte > "Copier ..." ; dans un tableau sans menu propre :
+  "Copier la ligne" / "Copier tout le tableau" (colonnes separees par des tabulations).
+- La liste des canaux est relue dans le module a chaque connexion. Un canal connu
+  (historique) qui n'est plus sur le module reste affiche en gris "(absent du module)" :
+  historique lisible, envoi impossible. Clic droit dessus :
+    "Remettre sur le module"  (canaux # uniquement, dans un emplacement libre)
+    "Retirer du logiciel"     (historique deplace dans historique\archive, rien n'est efface)
+    "Infos..."                (tous les canaux) : type, cle, hash, region, statistiques,
+                              lien de partage meshcore://channel/add?... (bouton Copier)
+                              et QR code a scanner avec l'appli MeshCore (enregistrable en PNG).
+  Region du canal (champ "Region du canal" de la fenetre Infos) : utilisee a la fois
+  pour le lien de partage (region_scope) ET pour l'emission des messages sur ce canal
+  (depuis TiltoCore et le serveur TCP) :
+    vide  = region par defaut du module (ex. be)
+    *     = aucune region
+    autre = cette region (ex. be-lg), memorisee pour ce canal dans config.json ("regions").
+- L'historique est consultable des le lancement, meme avant la connexion au module.
+- Une seule instance : relancer TiltoCore alors qu'il tourne deja ramene simplement la
+  fenetre existante au premier plan (meme si elle etait rangee pres de l'horloge).
+  Utilise le port local 127.0.0.1:48868.
+- Clic sur le nom de l'expediteur d'un message : ajoute @[nom] dans la zone de saisie
+  pour l'interpeller (mention MeshCore).
+- Un canal cite dans un message (#tchinissnet...), recu ou envoye, est souligne en mauve
+  et cliquable : il s'affiche s'il est installe ou detecte ; sinon la fenetre d'ajout de
+  canal s'ouvre avec ce nom deja rempli (module connecte). Il est aussi ajoute a
+  noms_canaux.json.
+- Copier un message : le selectionner a la souris (surligne en bleu, aussi sur les
+  messages emis) puis Ctrl+C ; ou clic droit sur le message : "Copier la selection",
+  "Copier ce message" (le texte seul) ou "Recopier dans la zone de saisie".
+- Clic droit sur le nom de l'expediteur : "Infos... (fiche, note)" ouvre sa fiche, avec la
+  zone Note (meme s'il n'a encore envoye aucune annonce ; la note le suivra quand il sera
+  connu). Aussi "Mentionner" ou "Relais d'ou il emet le plus
+  souvent..." = liste des premiers relais de ses messages (le repeteur qui l'a recu en
+  direct), avec nombre et %, le plus frequent en tete. Double-clic sur un relais :
+  emetteurs partis par ce relais. Base : historique, canaux detectes et journal radio.
+- Clic sur "N sauts" (souligne) : chemin suivi par le message, du premier repeteur au
+  dernier, avec le nom des repeteurs connus (double-clic = leur fiche). Disponible pour
+  les messages recus depuis cette version (le chemin et le RSSI sont enregistres).
+  Colonne "Distance" : distance a vol d'oiseau depuis l'etape precedente, quand les
+  positions sont connues (noeuds ayant publie leur position, ton module). Un noeud sans
+  position est saute (distance marquee * depuis la derniere position connue). En bas :
+  distance totale du trajet et distance en ligne droite expediteur -> ton module.
+- Les liens web (http://, https://, www.) et les positions GPS (ex. 50.61234, 5.53210
+  ou geo:50.6,5.5) sont soulignes : un clic les ouvre dans le navigateur.
+  Carte utilisee : "carte": "google" ou "osm" (OpenStreetMap) dans config.json.
+- Reduire la fenetre la range dans la zone de notification (icone T bleue en bas a droite,
+  avec un point jaune s'il y a des messages non lus). Clic sur l'icone = rouvrir, nouveau clic = reduire
+  (et fermer les fenetres secondaires) ; si TiltoCore est ouvert mais cache derriere
+  une autre fenetre, le clic le ramene au premier plan ;
+  clic droit = Ouvrir / Quitter. Pour desactiver : "reduire_dans_zone_notif": false
+  dans config.json.
+  Reduire la fenetre principale ferme aussi toutes les fenetres secondaires (une note
+  en cours est enregistree).
+- La croix de la fenetre demande : "Reduire" (choix par defaut, touche Entree), "Annuler"
+  (Echap) ou "Quitter" (bouton de droite) pour fermer completement l'application.
+  Le "Quitter" du menu de l'icone pres de l'horloge ferme directement.
+  "Redemarrer l'application" (meme menu) ferme proprement TiltoCore (deconnexion du
+  module, sauvegardes) puis le relance.
+- Le module ne garde pas d'historique : seuls les messages recus par le PC sont visibles
+  (ceux recuperes par le telephone pendant qu'il etait connecte ne le sont pas).
+
+DONNEES PAR MODULE (dossier "modules")
+Chaque module a son propre dossier, nomme d'apres les 2 premiers octets de sa cle
+publique (4 caracteres hexa, ex. modules\7cc6) :
+  modules\7cc6\module.json          nom, cle complete et reglages du module : canal
+                                    affiche, canaux connus et refuses, region par canal,
+                                    region attendue, taille des ID, mon relais, messages
+                                    lus, observateur MQTT
+  modules\7cc6\historique\          messages des canaux
+  modules\7cc6\voisins.json, canaux_detectes.json, radio.json
+Restent communs a tous les modules (a la racine) : config.json (affichage, notifications,
+serveur TCP, mises a jour, archives, macros, dernier module utilise), noms_canaux.json,
+notes.json (notes rangees par cle publique) et tiltocore.log.
+- A la connexion, TiltoCore lit la cle du module et charge son dossier (cree vide pour un
+  nouveau module ; la liste des canaux est relue sur le module). Au demarrage, avant la
+  connexion, il affiche les donnees du dernier module utilise.
+- Le titre de la fenetre indique le dossier, ex. "TiltoCore - Tilto.tchs.be [7cc6]" ;
+  Reglages > A propos montre le chemin complet.
+- Deux modules dont la cle commence pareil : le 2e recoit modules\7cc6-2 (la cle complete
+  dans module.json permet de les distinguer).
+- Passage a cette version : les donnees existantes (historique, voisins, radio, canaux
+  detectes et reglages du module) sont deplacees dans le dossier du module utilise
+  jusque-la, a sa premiere connexion. Rien n'est efface.
+
+HISTORIQUE (dossier "historique", un fichier JSON par canal, ex. _liege.json)
+  {"canal": "#liege", "cle": "_liege", "messages": [
+    {"numero": 12, "date_envoi": "2026-12-12 21:31:04", "date_reception": "2026-12-12 21:31:05",
+     "sens": "recu", "expediteur": "Bob", "snr": 5.25, "sauts": 2, "texte": "salut"}, ...]}
+  numero = numero unique des messages recus (null pour les messages emis).
+  sauts = nombre de repeteurs traverses (0 = recu en direct, null = inconnu).
+  chemin = identifiants des repeteurs traverses, dans l'ordre ; rssi = puissance recue (dBm).
+  snr = rapport signal/bruit en dB du dernier saut (repeteur -> ton module).
+  sens = "recu" ou "emis". En PHP : json_decode(file_get_contents(...), true).
+  Les anciens fichiers .txt ont ete convertis puis ranges dans archive\ancien_format_txt.
+
+RECEPTION DES MESSAGES
+- Le module previent le PC des qu'un message arrive (notification Bluetooth) :
+  affichage en moins d'une seconde.
+- A chaque connexion, toute la file d'attente du module est recuperee.
+- Par securite, la file est aussi verifiee toutes les 10 minutes, au cas ou une
+  notification aurait ete perdue : "verif_messages_minutes": 10 dans config.json
+  (0 = jamais). Les resultats sont notes dans tiltocore.log.
+
+NOMS DE CANAUX ESSAYES (noms_canaux.json)
+  Liste des noms # que TiltoCore essaie pour reconnaitre un canal capte a la radio.
+  Ajoutez ou retirez des noms avec un editeur de texte : le fichier est relu
+  automatiquement a la reception du message suivant (pas besoin de relancer).
+  Quand un message recu ou envoye depuis TiltoCore cite un canal (ex. "venez sur
+  #jemeppe"), ce nom est ajoute
+  au fichier et aussitot essaye sur les canaux inconnus deja captes
+  (sauf les nombres comme #3).
+  Le fichier est recree avec la liste par defaut s'il est supprime.
+  Les canaux # installes sur le module y sont ajoutes automatiquement (a chaque
+  lecture des canaux du module) : en partageant ce fichier, un autre utilisateur
+  reconnaitra les memes canaux. Les canaux prives n'y sont jamais mis (leur cle
+  ne se deduit pas du nom et resterait secrete).
+  Les canaux detectes restent dans canaux_detectes.json (fichier separe).
+  La boite "+ Canal #" propose aussi ces noms (en bleu, "suggestion") : ils ne sont pas
+  forcement utilises dans ta region. Les noms deja sur le module, detectes ou refuses
+  n'y sont pas repetes.
+
+CANAUX DETECTES A LA RADIO
+- Quand le module capte des messages d'un canal qui n'est pas sur le module, ce canal
+  apparait dans la liste :
+    violet = canal # identifie (son nom a ete retrouve, ses messages sont lisibles)
+    orange = "Canal inconnu <xx>" : canal prive, ou nom pas encore trouve
+  (xx = identifiant du canal dans les paquets radio).
+- Le nom n'est jamais transmis en clair : TiltoCore essaie des noms candidats (les #mots
+  vus dans les messages, une liste de noms courants, les canaux connus/ignores).
+- Clic droit sur un canal detecte :
+    "Infos..."        fiche du canal : cle (bouton Copier, si le nom est connu), hash,
+                      nombre de messages, premier/dernier passage, SNR, dernier message,
+                      et les boutons Ajouter / Ignorer / Refuser
+    "Ajouter..."      ouvre la boite d'ajout avec ce canal deja selectionne (nom
+                      pre-rempli si connu ; pour un canal inconnu, taper le nom suppose ou
+                      coller son lien : TiltoCore previent si le nom ne correspond pas a
+                      ses messages). Les messages deja vus sont repris a l'installation.
+    "Ignorer"         le retire de la liste sans rien memoriser : il reviendra au
+                      prochain message capte
+    "Refuser"         ne plus jamais le proposer (liste "canaux_refuses" de config.json)
+                      ; ses messages sont effaces et les suivants ne sont plus gardes
+                      (il reste seulement compte, pour etre reconnu)
+  Un canal prive ne s'installe qu'avec son lien de partage.
+- Supprimer un canal du module : clic droit sur son nom > "Supprimer du module".
+- Bouton "+ Canal #" : taper un nom (#namur), coller un lien meshcore://channel/add?...
+  (cle et region repris), ou choisir parmi les canaux detectes et refuses ("Ne plus
+  refuser" pour en reactiver un). Si le # manque, TiltoCore demande s'il faut l'ajouter.
+  Les boutons restent grises tant qu'il n'y a rien a installer ou a reactiver.
+  Ce qu'on tape filtre la liste du bas (canaux detectes, suggestions, refuses) sur la
+  portion de nom tapee, pour retrouver un canal deja connu ; une ligne verte indique ceux
+  deja installes sur le module.
+- Les canaux detectes sont gardes dans canaux_detectes.json.
+- Reglages > MeshCore > "Canaux detectes" : deux cases (cochees par defaut) pour afficher
+  ou masquer dans la liste principale les canaux detectes identifies (mauves) et ceux
+  sans nom (orange). Ils restent toujours proposes dans la fenetre "+ Canal #".
+
+MACROS (bouton "Macros...")
+Une macro commence par & : ecrite dans un message, elle est remplacee par sa valeur au
+moment de l'envoi (depuis la fenetre et depuis le serveur TCP). Le # reste reserve aux
+noms de canaux. Exemple : "Salut &user, meteo : &meteo".
+  &meteo    meteo actuelle (Open-Meteo) du lieu regle, avec min/max du jour
+  &date     date du jour (jj/mm/aaaa)    &heure  heure (hh:mm)   &jour  lundi, mardi...
+  &canal    nom du canal                 &moi    nom de mon noeud
+  &gps      position de mon module, ex. 50.838141,4.349876 (reglee sur le module)
+  &user     auteur du dernier message recu sur ce canal
+  &mention  @[auteur du dernier message recu] (le notifie dans son appli)
+  &message  texte du dernier message recu sur ce canal
+  &snr &sauts  SNR et nombre de sauts du dernier message recu sur ce canal
+Fenetre "Macros..." : liste des macros avec leur valeur actuelle pour le canal affiche ;
+double-clic = inserer la macro dans la zone de saisie. En bas : lieu de &meteo (bouton
+"Chercher les coordonnees" a partir du nom, puis "Enregistrer" ; garde dans config.json,
+bloc "meteo"). Un message est limite a 140 octets apres remplacement (coupe au-dela).
+Les reponses automatiques (ancien module "Automatisations") ont ete retirees ; le lieu
+meteo de l'ancien automatisations.json est repris au premier demarrage. Ce fichier et
+automatisations_etat.json ne servent plus et peuvent etre supprimes.
+
+RADIO (bouton "Radio...")
+Liste en direct de tous les paquets radio captes par le module (copies relayees comprises),
+(2000 derniers par defaut, reglable dans Reglages > Archives ; sauvegardes dans radio.json toutes les 30 s et a la fermeture,
+recharges au demarrage ; "Effacer" vide aussi le fichier) : heure, type (message
+de canal, message prive, annonce de noeud, accuse, retour de chemin, traceroute...), route
+(flood / direct), sauts, SNR, RSSI, taille et decodage :
+- message de canal : canal et texte si le canal est connu (module ou canal detecte),
+  sinon "canal <xx> inconnu - chiffre" ; un de TES messages relaye par un repeteur
+  est marque "TON message, relaye" ;
+- annonce : nom, type et position du noeud ;
+- message prive / requete / reponse : expediteur et destinataire probables (d'apres
+  l'identifiant d'1 octet), contenu chiffre.
+Filtre par type, recherche, Pause, Effacer. Double-clic : detail complet (chemin avec le
+nom des repeteurs, tous les champs, paquet brut copiable).
+
+VOISINS (bouton "Voisins...")
+- Voisins directs (0 saut) : noeuds entendus sans relais par ton module. Viennent des
+  annonces recues en direct et du dernier repeteur de chaque paquet relaye.
+  ID = 2 premiers octets de la cle publique (4 caracteres), comme dans les chemins
+  des paquets relayes. Reglable avec "hash_octets": 1, 2 ou 3 dans config.json.
+- Noeuds entendus : tous les noeuds (annonces, messages, contacts du module) avec
+  nombre de sauts (dernier et minimum), SNR, RSSI, derniere reception, position.
+  Double-clic sur une ligne avec position = carte.
+  Zone "Filtrer" au-dessus : taper un morceau du nom, de l'ID, du type ou des sources
+  (ex. "tchs" = tous les .tchs.be), sans tenir compte des majuscules.
+- SNR/RSSI = qualite du DERNIER saut (dernier repeteur -> ton module).
+- Boutons "Annonce 0 saut" (ton nœud s'annonce a ses voisins directs, sans relais) et
+  "Annonce flood (tout le reseau)" (annonce relayee par les repeteurs) ; le resultat
+  s'affiche dans la barre d'etat de la fenetre principale.
+- "Lire les contacts du module" ajoute les noeuds memorises par le module
+  (lus aussi automatiquement a chaque connexion). "Effacer la liste" repart de zero.
+- Liste conservee dans voisins.json. Tri par clic sur un titre de colonne.
+- Clic droit sur une ligne > "Infos..." : type, cle publique complete, ID, sauts,
+  SNR/RSSI, dates, position (cliquable), lien meshcore://contact/add?... (Copier)
+  et QR code a scanner avec l'appli MeshCore pour ajouter le noeud comme contact.
+  Si plusieurs noeuds partagent le meme ID, un sous-menu permet de choisir.
+- Clic droit dans les deux listes > "Emetteurs partis par ce relais..." (sauf compagnons
+  et capteurs) : meme liste que depuis la fenetre "chemin du message".
+  Sur un compagnon : "Relais d'ou il emet le plus souvent..." (comme le clic droit sur
+  un nom dans une conversation).
+- Dans ces deux listes ("Emetteurs partis par ce relais" et "Relais d'ou il emet le
+  plus souvent"), clic droit sur une ligne : "Infos..." (fiche du noeud) et la liste
+  inverse, pour passer d'un relais a ses emetteurs et d'un emetteur a ses relais.
+  Une liste deja ouverte pour le meme relais ou le meme emetteur est remise au premier
+  plan au lieu d'etre ouverte une deuxieme fois.
+- Noeud renomme : quand une annonce arrive avec un autre nom pour la meme cle publique,
+  l'ancien nom est garde ("anciens_noms" dans voisins.json). Il s'affiche dans la fiche et
+  dans la liste des voisins ("Koen-4chj (ex-Koen)"), les listes relais/emetteurs regroupent
+  les messages des deux noms, et une note prise sur l'ancien nom est retrouvee.
+  Impossible pour un noeud dont on n'a jamais recu d'annonce (pas de cle pour faire le lien).
+- Fiche d'un repeteur (ou room server) : bouton "Configuration (admin)..." = administration a
+  distance par la radio. Le repeteur est ajoute aux contacts du module s'il n'y est pas.
+  "Passer en mode configuration" : connexion avec le mot de passe admin (vide = invite).
+  Le mot de passe reste en memoire jusqu'a la fermeture de TiltoCore, il n'est jamais ecrit
+  sur le disque. Boutons : Synchroniser l'heure (PC) (envoie time <heure du PC>),
+  Lire l'heure, Version,
+  Hash 2 octets (set path.hash.mode 1, firmware 1.14+), Lire le hash, Modele de region...,
+  Lire les regions, Annonce flood, Redemarrer. Terminal : toute commande CLI du repeteur
+  (fleches haut/bas = historique) ; les reponses arrivent par radio (quelques secondes).
+- Reponses du repeteur reprises dans TiltoCore : "get name" (ou "set name ..." accepte)
+  met a jour le nom du noeud (l'ancien va dans "Anciens noms"), "get lat" / "get lon"
+  (ou set) mettent a jour sa position ; voisins.json est enregistre aussitot.
+  Les boutons "Lire" (position, proprietaire, detection de boucle) remplissent aussi le
+  champ correspondant, pret a etre modifie puis renvoye.
+  Ces champs sont sur fond gris clair tant que leur valeur n'a ete ni lue sur le
+  repeteur ni modifiee (valeur proposee par defaut) ; ils passent en blanc ensuite.
+- Detection de boucle : liste off / minimal / moderate / strict (par defaut moderate),
+  "Appliquer" = set loop.detect <niveau>, "Lire" = get loop.detect (firmware 1.14+).
+  Le dernier niveau applique est memorise (config.json, "loop_detect").
+- Position GPS : "Forcer la position" envoie set lat / set lon (apres confirmation). Format
+  "50.838141, 4.349876". Champ vide = position du PC (service de localisation de Windows,
+  a activer dans Parametres > Confidentialite > Localisation, y compris pour les
+  applications de bureau). "Lire" = get lat / get lon.
+- Proprietaire (owner info) : au-dessus du terminal, texte envoye avec "set owner.info"
+  (firmware 1.12+ ; "|" = retour a la ligne). Par defaut "Tchiniss.net" ; le dernier texte
+  envoye est memorise (config.json, "owner_info"). Bouton "Lire" = get owner.info.
+- Modele de region : liste de commandes envoyees dans l'ordre. Par defaut (region attendue
+  "be") : arbre * > eu > be > be-wal / be-vlg, flood autorise partout (y compris le trafic
+  sans region "*"), region par defaut et home "be", set flood.max.unscoped 3, region save.
+  Modifiable avant l'envoi ; memorise dans config.json ("modele_region") pour les
+  repeteurs suivants ; bouton "Modele par defaut" pour revenir a celui-ci.
+- Noeud inconnu dans le module actuel (pas de cle) : sa fiche cherche dans les AUTRES
+  modules (leurs voisins.json) et dans les journaux radio de tous les modules (annonces
+  recues). Si UNE seule cle correspond, la jonction est faite automatiquement (cle, type
+  et position repris dans les voisins du module actuel, source "repris du module xxxx") :
+  a l'ouverture de la fiche, du chemin d'un message, de "Relais d'ou il emet", 20 s apres
+  le demarrage, apres un changement de module, puis toutes les 10 minutes. Si plusieurs
+  nœuds correspondent, la fiche les liste dans "Trouve ailleurs" avec un bouton
+  "Reprendre dans ce module" pour choisir. Les ID de relais d'un seul octet ne sont
+  jamais relies automatiquement (trop de doublons).
+- Noeud connu d'abord par son seul nom (vu dans les messages), puis annonce avec sa cle
+  sous ce nom : les deux fiches fusionnent (dates, compteurs, sources) et la note prise
+  sous le nom est rattachee a la cle (deplacee dans notes.json a la fermeture de la fiche).
+- Zone "Note" dans la fenetre d'infos : texte libre (commentaire, adresse, contact...),
+  bouton "Enregistrer la note" (Fermer enregistre aussi si elle a change). Notes gardees
+  dans notes.json, par cle publique : le nettoyage des voisins ne les efface pas.
+  Dans la liste des voisins, un noeud avec une note est marque d'un 📝 devant son nom.
+- Infos d'un repeteur : bouton "Emetteurs partis par ce repeteur (trouver le proprietaire)".
+  Liste des compagnons dont il a ete le 1er relais (message recu en direct, saut zero :
+  ses voisins directs ; celui qui en a le plus est probablement le proprietaire), triee
+  par nombre de messages. Case "Afficher aussi..." : ajoute ceux passes par lui plus loin
+  dans le chemin (colonne "Via (total)"). Base : historique, canaux detectes et journal
+  radio (copies relayees comprises ; un meme message n'est compte qu'une fois).
+  Tes propres messages relayes par le repeteur (echo capte par ton module) apparaissent
+  sous "toi (ton nom)" : ton repeteur doit donc t'afficher en 1er saut.
+  Marche aussi pour un relais lointain dont on ne connait que l'ID (jamais d'annonce
+  recue) : dans la fenetre "chemin du message", clic droit sur un relais >
+  "Emetteurs partis par ce relais...". Chaque message recu dont ce relais est le
+  premier du chemin lui attribue son emetteur.
+
+REGLAGES (bouton "Reglages..." en haut a droite)
+  Affichage : notifications (tous / mentions / non), reduire pres de l'horloge, tri des
+  messages, carte (google / osm), demarrage avec Windows (cases "demarrer TiltoCore avec
+  Windows" et "reduit pres de l'horloge" : ajoute TiltoCore aux programmes lances a
+  l'ouverture de session, cle Run du registre de l'utilisateur ; decocher l'enleve ; si le
+  dossier TiltoCore est deplace, le chemin est corrige au lancement suivant). MeshCore : region attendue, taille des identifiants des
+  chemins, frequence de verification de la file du module. Serveur TCP : case pour
+  l'activer, port, ecoute, mot de passe (applique des l'enregistrement). Observateur MQTT : voir plus bas. Mises a jour : frequence, verification
+  immediate. A propos : version, licence, versions de Python et des librairies.
+  Tout est enregistre dans config.json.
+
+ARCHIVES (Reglages > onglet "Archives") - 0 = garder tout
+  Paquets radio : nombre maximum (2000 par defaut) et age maximum en jours.
+  Historique des messages : messages plus vieux que N jours effaces (fichiers du dossier
+    historique ; le canal reste connu). Par defaut 0 = jamais.
+  Voisins : noeuds non entendus depuis N jours oublies (voisins.json).
+  Canaux detectes : canaux non revus depuis N jours oublies (canaux_detectes.json).
+  Journal tiltocore.log : au-dela de N Mo (5 par defaut), renomme en tiltocore.log.1 au
+    demarrage (l'ancien .log.1 est remplace).
+  Nettoyer tous les N jours (7 par defaut, 0 = jamais automatiquement) ; bouton
+    "Enregistrer et nettoyer maintenant" (demande confirmation si l'historique est concerne).
+  Le resultat s'affiche dans la barre du bas et dans tiltocore.log.
+
+OBSERVATEUR MQTT (Reglages > onglet "Observateur MQTT")
+TiltoCore peut envoyer les paquets radio recus par le module a un serveur d'analyse
+(ex. analyzer.on8ar.eu, CoreScope, LetsMesh) : ton module devient un "observateur".
+- Necessite la librairie paho-mqtt : relancer Installer.bat une fois apres la mise a jour.
+- Bouton "Prereglage ON8AR" : serveur emqx.on8ar.eu, port 1883, tcp, sans TLS,
+  utilisateur + mot de passe, statut retenu, code region LGG (Liege) si vide.
+  Il reste a taper l'utilisateur (obs_...) et le mot de passe recus par mail a
+  l'inscription, cocher la case, puis Enregistrer.
+  Avec un serveur ON8AR, un lien "voir les observateurs sur analyzer.on8ar.eu" apparait
+  dans l'onglet (https://analyzer.on8ar.eu/#/observers).
+- Authentification : "utilisateur + mot de passe" (ON8AR), "jeton signe par le module"
+  (LetsMesh : jeton JWT Ed25519 signe par le module, la cle privee ne le quitte jamais,
+  renouvele toutes les heures ; "audience" = nom du serveur si vide) ou "aucune".
+- Code region (IATA) : 3 lettres, celui de l'aeroport le plus proche (LGG pour Liege).
+- Topics : meshcore/{IATA}/{cle publique}/packets (un message JSON par paquet recu)
+  et meshcore/{IATA}/{cle publique}/status (online au demarrage puis toutes les 5 min
+  avec batterie, uptime, bruit radio ; offline a l'arret ou si la connexion tombe).
+  Format identique a meshcoretomqtt.
+- Seuls les paquets bruts sont envoyes (ce que capte n'importe quel recepteur) : les
+  messages prives et des canaux prives restent chiffres. Mais le serveur voit le nom et
+  la position de ton noeud, et a quelle heure ton module recoit.
+- Ne fonctionne que pendant que TiltoCore tourne ET est connecte au module.
+  Etat affiche dans la barre du bas et dans l'onglet (nombre de paquets envoyes).
+- Reglages enregistres dans config.json, bloc "observateur" (le mot de passe y est en clair).
+
+VERSIONS ET MISES A JOUR
+- Installer.bat installe les versions TESTEES des librairies (requirements.txt).
+  Le relancer ramene toujours a ces versions.
+- Une fois par semaine ("verif_maj_jours": 7 dans config.json, 0 = jamais), TiltoCore
+  verifie s'il existe des versions plus recentes de ses librairies, et si Python 3.12
+  arrive en fin de support (octobre 2028).
+  Rien n'est installe : un avis apparait en bas a droite de la fenetre, cliquable pour
+  le detail. Verification immediate : clic sur l'avis.
+- Python 3.12.10 est la derniere version 3.12 avec installateur Windows (les correctifs
+  suivants sont publies en code source uniquement) : rien a mettre a jour avant la fin
+  de support de la branche.
+- Librairies non testees : MettreAJour_librairies.bat (a tes risques ; Installer.bat
+  pour revenir en arriere).
+
+MON NOEUD (bouton "Mon noeud...")
+- Informations du module connecte : nom, type, ID, firmware et modele, batterie (tension
+  et % estime pour un accu LiPo), stockage, radio, position, region, uptime, mesures radio,
+  paquets, heure du noeud (ecart avec le PC), capteurs. Bouton "Actualiser".
+- Bouton "Renommer..." a cote du nom : change le vrai nom du compagnon connecte (diffuse
+  dans ses annonces ; le nom Bluetooth change au prochain redemarrage du module). La liste
+  propose les noms deja utilises par ce module (memorises dans son module.json,
+  reglage "noms_utilises").
+- "Mon contact" : QR code et lien pour qu'on t'ajoute comme contact.
+- Console : tape une commande puis Entree (fleches haut/bas = historique). Les boutons
+  remplissent la ligne de commande avec les commandes courantes.
+    info, ver, bat, stats, telemetry, time, clock sync, advert, floodadv,
+    contacts [n], channels, name <nom>, tx <dBm>, coords <lat> <lon>,
+    radio <MHz> <kHz> <SF> <CR>, region <nom>, hash <1|2|3>, reboot, cli <commande>, help
+  reboot, radio, tx, region et hash demandent une confirmation.
+  Survole un bouton pour voir son explication.
+- Region et hash des chemins s'affichent en ROUGE s'ils different des valeurs attendues
+  dans config.json : "region_attendue": "be" et "hash_octets": 2. Les boutons
+  "region be" et "hash 2 octets" les corrigent.
+  Toute autre commande est transmise telle quelle a la console du firmware, si le
+  firmware en a une (sinon : message "commande inconnue").
+
+SERVEUR DE COMMANDES TCP (port 868)
+Reglages dans config.json (appli fermee) :
+  Reglages > Serveur TCP : case "Activer le serveur de commandes TCP" (decochee par
+  defaut a l'installation), applique des l'enregistrement, sans redemarrer.
+  "tcp_actif": false         true = serveur lance
+  "tcp_port": 868
+  "tcp_ecoute": "127.0.0.1"  seulement ce PC ; "0.0.0.0" = aussi les autres PC du reseau
+  "tcp_motdepasse": ""       si rempli, il faut envoyer AUTH motdepasse
+
+Protocole texte en UTF-8, une commande par ligne, reponses +OK / -ERR (comme POP3).
+Les reponses multi-lignes se terminent par une ligne contenant un seul point.
+
+  HELP                 aide
+  AUTH motdepasse      authentification (si configuree)
+  STATUS               etat de la liaison
+  CHANNELS             liste des canaux : index<TAB>nom
+  CHAN 1 / CHAN #liege choisir le canal ; CHAN * = tous les canaux
+  SEND texte           envoyer sur le canal choisi
+  STAT                 +OK <nombre> <numero du dernier>
+  LIST                 numero<TAB>date<TAB>canal<TAB>expediteur<TAB>texte
+  LIST n               une seule ligne
+  SINCE n              messages dont le numero est > n (pratique pour interroger regulierement)
+  RETR n               lire le message n (en-tetes Date, Recu, Canal, De, SNR, Sauts,
+                       puis ligne vide, puis texte)
+  LAST                 lire le dernier message (du canal choisi, ou de tous)
+  NOOP / QUIT
+
+Les numeros sont uniques et croissants, tous canaux confondus, et restent les memes
+d'un redemarrage a l'autre. Tout l'historique (dossier "historique") est accessible.
+
+Exemple PHP : voir exemple.php
+TEST RAPIDE AVEC TELNET
+1. Activer le client Telnet (une seule fois) :
+   Demarrer > taper cmd > "Executer en tant qu'administrateur", puis :
+     dism /online /Enable-Feature /FeatureName:TelnetClient
+   (ou Windows+R > optionalfeatures > cocher "Client Telnet" > OK)
+2. TiltoCore etant lance, ouvrir un cmd normal et taper :
+     telnet 127.0.0.1 868
+   Reponse attendue : +OK TiltoCore pret
+3. Taper par ex. HELP, CHANNELS, CHAN #liege, LAST, puis QUIT pour sortir.
+   (Telnet n'affiche pas toujours ce qu'on tape : taper a l'aveugle puis Entree.)

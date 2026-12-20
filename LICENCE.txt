@@ -1,0 +1,19 @@
+TiltoCore 1.3
+Copyright (c) 2026 Tilto / Pascal Duc - un projet https://tchiniss.net/
+
+Ce programme est mis a disposition selon les termes de la licence
+Creative Commons Attribution - Pas d'Utilisation Commerciale - Partage dans
+les Memes Conditions 4.0 International (CC BY-NC-SA 4.0).
+
+En resume, vous pouvez le partager et l'adapter, a condition :
+  - de citer l'auteur (Tilto / Pascal Duc) et d'indiquer si des modifications ont ete faites ;
+  - de ne pas en faire un usage commercial ;
+  - de diffuser vos modifications sous la meme licence.
+
+Texte complet de la licence :
+  https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode.fr
+Resume :
+  https://creativecommons.org/licenses/by-nc-sa/4.0/deed.fr
+
+Les librairies utilisees (meshcore, bleak, pystray, pillow, qrcode) restent
+soumises a leurs propres licences.
