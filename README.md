@@ -26,9 +26,10 @@ Un projet [Tchiniss.net](https://tchiniss.net/) — Tilto / Pascal Duc.
 
 1. Télécharge le zip de la dernière version dans
    [Releases](https://github.com/Tilto/TiltoCore/releases) et décompresse-le.
-2. Installe [Python 3.12](https://www.python.org/downloads/) si ce n'est pas déjà fait,
-   puis double-clic sur `Installer.bat` (une seule fois : crée l'environnement et installe
-   les librairies testées de `requirements.txt`).
+2. Double-clic sur `Installer.bat` (une seule fois). Il cherche un Python déjà installé
+   (3.10 à 3.13) ; s'il n'y en a pas, il installe Python 3.12 tout seul (winget). Il crée
+   ensuite l'environnement de l'application, installe les librairies testées de
+   `requirements.txt` et met un raccourci « TiltoCore » sur le bureau.
 3. Lance **TiltoCore** (raccourci sur le bureau), clique « Rechercher… » et choisis ton module.
 
 Le mode d'emploi complet est dans [LISEZMOI.txt](LISEZMOI.txt).
