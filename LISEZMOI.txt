@@ -1,4 +1,8 @@
-TiltoCore 1.4.1 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.5.0 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+
+NOUVEAUTES 1.5.0 : Version Linux (meme programme, adapte automatiquement au systeme :
+  installer.sh, lancer.sh, Bluetooth BlueZ avec code PIN, notifications du bureau,
+  demarrage avec la session), Installer.bat trouve aussi Python dans le PATH.
 
 NOUVEAUTES 1.4.1 : Messages prives (conversations dans la liste, accuse de reception,
   renvoi, fiche du contact), mise a jour automatique de TiltoCore depuis GitHub
@@ -41,6 +45,29 @@ INSTALLATION
    serie Bluetooth de MeshCore, et ceux qui portent un nom de puce (ex. "ESP32" : module
    dont le nom Bluetooth n'est pas regle). Case "Afficher tous les appareils Bluetooth"
    pour choisir n'importe quel appareil ; la connexion echoue si ce n'est pas un MeshCore.
+
+INSTALLATION SOUS LINUX (Debian, Ubuntu, Raspberry Pi OS, Mint...)
+Le meme programme fonctionne sous Windows et sous Linux : il detecte le systeme et adapte
+ce qui lui est propre.
+1. Dans un terminal, dans le dossier de TiltoCore :  sh installer.sh
+   Il cherche Python 3.10 ou plus (avec tkinter), propose d'installer par apt les paquets
+   manquants (python3-tk, python3-venv, libnotify-bin, bluez), cree l'environnement,
+   installe les librairies testees et ajoute "TiltoCore" au menu des applications (et sur
+   le bureau). Fedora & co : installer python3-tkinter libnotify bluez a la main.
+2. Lance TiltoCore depuis le menu (ou ./lancer.sh), puis Rechercher... comme sous Windows.
+3. Si le module demande un code PIN Bluetooth : Reglages > MeshCore > "Code PIN Bluetooth"
+   (souvent 123456), TiltoCore fait l'appairage lui-meme via BlueZ.
+Differences avec Windows :
+- Etat du Bluetooth lu avec bluetoothctl (adaptateur absent, eteint...).
+- Notifications du bureau (notify-send) ; un clic dessus n'ouvre pas le canal.
+- Icone pres de l'horloge seulement si le bureau a une zone de notification (KDE, Xfce,
+  Cinnamon, MATE... ; GNOME : extension "AppIndicator") ; sinon la fenetre se reduit
+  simplement dans la barre des taches.
+- Demarrage avec la session : fichier ~/.config/autostart/tiltocore.desktop.
+- Position du PC (configuration des repeteurs) : par GeoClue si installe (paquet
+  geoclue-2-demo), sinon tape-la dans le champ.
+- Mise a jour des librairies : dans un terminal (ou en arriere-plan, journal dans
+  sauvegardes/maj_librairies.log).
 
 AFFICHAGE
 - Un clic sur un canal affiche tout son historique, positionne sur le message le plus recent.

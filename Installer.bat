@@ -57,4 +57,6 @@ set "PYEXE="
 for %%V in (313 312 311 310) do if not defined PYEXE if exist "%LOCALAPPDATA%\Programs\Python\Python%%V\python.exe" set "PYEXE=%LOCALAPPDATA%\Programs\Python\Python%%V\python.exe"
 for %%V in (313 312 311 310) do if not defined PYEXE if exist "%ProgramFiles%\Python%%V\python.exe" set "PYEXE=%ProgramFiles%\Python%%V\python.exe"
 if not defined PYEXE for /f "delims=" %%P in ('py -3 -c "import sys;print(sys.executable)" 2^>nul') do set "PYEXE=%%P"
+rem Python deja dans le PATH (sauf le raccourci "Microsoft Store" de WindowsApps), version 3.10 ou plus
+if not defined PYEXE for /f "delims=" %%P in ('where python 2^>nul ^| findstr /v /i "WindowsApps"') do if not defined PYEXE ("%%P" -c "import sys;sys.exit(0 if sys.version_info[:2]>=(3,10) else 1)" 2>nul && set "PYEXE=%%P")
 exit /b 0

@@ -1,6 +1,6 @@
 # TiltoCore
 
-Application Windows pour **MeshCore** : elle se connecte en Bluetooth à un module compagnon
+Application Windows et Linux pour **MeshCore** : elle se connecte en Bluetooth à un module compagnon
 MeshCore et permet de lire et d'écrire sur les canaux, de suivre les voisins et les relais,
 et d'administrer les répéteurs à distance.
 
@@ -31,6 +31,13 @@ Un projet [Tchiniss.net](https://tchiniss.net/) — Tilto / Pascal Duc.
    ensuite l'environnement de l'application, installe les librairies testées de
    `requirements.txt` et met un raccourci « TiltoCore » sur le bureau.
 3. Lance **TiltoCore** (raccourci sur le bureau), clique « Rechercher… » et choisis ton module.
+
+## Installation (Linux : Debian, Ubuntu, Raspberry Pi OS…)
+
+1. Télécharge et décompresse le zip, puis dans un terminal, dans le dossier : `sh installer.sh`
+   (il propose d'installer les paquets manquants : python3-tk, python3-venv, libnotify-bin, bluez).
+2. Lance **TiltoCore** depuis le menu des applications (ou `./lancer.sh`).
+3. Si le module demande un code PIN Bluetooth : Réglages > MeshCore > Code PIN Bluetooth.
 
 Le mode d'emploi complet est dans [LISEZMOI.txt](LISEZMOI.txt).
 

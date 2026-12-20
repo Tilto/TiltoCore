@@ -30,6 +30,24 @@ from tkinter import ttk, messagebox, simpledialog
 import tkinter.font as tkfont
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
+IS_WIN = sys.platform == "win32"
+IS_MAC = sys.platform == "darwin"
+IS_LINUX = sys.platform.startswith("linux")
+OS_NAME = "Windows" if IS_WIN else "macOS" if IS_MAC else "Linux"
+UI_FONT = "Segoe UI" if IS_WIN else "Helvetica Neue" if IS_MAC else "DejaVu Sans"
+MONO_FONT = "Consolas" if IS_WIN else "Menlo" if IS_MAC else "DejaVu Sans Mono"
+INSTALLER = "Installer.bat" if IS_WIN else "installer.sh"
+
+
+def venv_python(gui=False):
+    """Interpréteur Python de l'application (celui du venv) : python.exe / pythonw.exe sous Windows."""
+    exe = sys.executable
+    if IS_WIN:
+        d = os.path.dirname(exe)
+        cand = os.path.join(d, "pythonw.exe" if gui else "python.exe")
+        if os.path.exists(cand):
+            return cand
+    return exe
 
 
 def _rotate_log():
@@ -123,12 +141,13 @@ DEFAULT_CONFIG = {
     "arch_dernier_nettoyage": "",
     "derniere_verif_maj": "",
     "maj_disponibles": [],
+    "pin_ble": "",                 # Linux : code PIN d'appairage Bluetooth du module (souvent 123456)
     "maj_app_auto": True,          # vérifie les nouvelles versions de TiltoCore sur GitHub (au démarrage + 1×/jour)
     "depot_github": "Tilto/TiltoCore",
     "maj_app_ignoree": "",         # version que l'utilisateur a choisi d'ignorer
 }
 PUBLIC_KEY = "8b3387e9c5cdea6ac9e5edbaa115cd72"
-VERSION = "1.4.1"
+VERSION = "1.5.0"
 LICENCE = "Creative Commons BY-NC-SA 4.0"
 LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.fr"
 AUTEUR = "Tilto / Pascal Duc"
@@ -734,16 +753,14 @@ def install_app_update(info, progress=lambda t: None):
     msg = f"TiltoCore {info['version']} installé (ancienne version sauvegardée dans {bak})."
     if new_req.strip() != old_req.strip():
         progress("mise à jour des librairies (pip)…")
-        py = os.path.join(os.path.dirname(sys.executable), "python.exe")
-        if not os.path.exists(py):
-            py = sys.executable
+        py = venv_python()
         r = subprocess.run([py, "-m", "pip", "install", "-r", os.path.join(APP_DIR, "requirements.txt")],
                            cwd=APP_DIR, capture_output=True, text=True, timeout=900,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         log.info("pip (mise à jour %s) : code %s\n%s", info["version"], r.returncode, (r.stdout or "")[-2000:])
         if r.returncode != 0:
             msg += ("\n\nAttention : la mise à jour des librairies a échoué (détail dans tiltocore.log). "
-                    "Lance Installer.bat avant de redémarrer.")
+                    f"Lance {INSTALLER} avant de redémarrer.")
         else:
             msg += "\nLibrairies mises à jour."
     log.info("Mise à jour de l'application : %s", msg)
@@ -1762,9 +1779,11 @@ def _b64url(data):
 
 NUS_UUID = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"     # service série BLE des modules MeshCore
 BT_MESSAGES = {
-    "off": "Le Bluetooth du PC est désactivé : active-le dans Paramètres > Bluetooth et appareils.",
+    "off": "Le Bluetooth du PC est désactivé : active-le dans Paramètres > Bluetooth et appareils." if IS_WIN
+           else "Le Bluetooth du PC est désactivé : active-le (paramètres du bureau, ou « bluetoothctl power on »).",
     "absent": "Aucun adaptateur Bluetooth trouvé sur ce PC (ou il est désactivé dans le Gestionnaire "
-              "de périphériques).",
+              "de périphériques)." if IS_WIN else
+              "Aucun adaptateur Bluetooth trouvé (ou service bluetooth arrêté : « sudo systemctl start bluetooth »).",
     "no_le": "L'adaptateur Bluetooth de ce PC ne gère pas le Bluetooth Low Energy (BLE) nécessaire "
              "aux modules MeshCore.",
     "denied": "Windows refuse l'accès au Bluetooth à TiltoCore (Paramètres > Confidentialité > Radios).",
@@ -1773,7 +1792,9 @@ BT_MESSAGES = {
 
 async def bt_state():
     """État du Bluetooth du PC : "ok", "off", "absent", "no_le", "denied" ou "inconnu"."""
-    if sys.platform != "win32":
+    if IS_LINUX:
+        return await bt_state_linux()
+    if not IS_WIN:
         return "ok"
     try:
         from winrt.windows.devices.bluetooth import BluetoothAdapter
@@ -1794,6 +1815,26 @@ async def bt_state():
     except Exception as e:
         log.info("État Bluetooth : %s", e)
         return "inconnu"
+
+
+async def bt_state_linux():
+    """Linux (BlueZ) : état de l'adaptateur par « bluetoothctl show »."""
+    if not shutil.which("bluetoothctl"):
+        return "inconnu"
+    try:
+        p = await asyncio.create_subprocess_exec("bluetoothctl", "show", stdout=asyncio.subprocess.PIPE,
+                                                 stderr=asyncio.subprocess.STDOUT)
+        out, _ = await asyncio.wait_for(p.communicate(), timeout=5)
+        txt = out.decode("utf-8", "replace")
+    except Exception as e:
+        log.info("État Bluetooth (bluetoothctl) : %s", e)
+        return "inconnu"
+    if "No default controller" in txt or "Controller" not in txt:
+        return "absent"
+    m = re.search(r"Powered:\s*(yes|no)", txt)
+    if m and m.group(1) == "no":
+        return "off"
+    return "ok"
 
 
 def bt_code_from_error(exc):
@@ -1879,7 +1920,7 @@ class MqttObserver:
             self.set_state("arrêté")
             return
         if paho_mqtt is None:
-            self.set_state("librairie paho-mqtt absente (relance Installer.bat)")
+            self.set_state(f"librairie paho-mqtt absente (relance {INSTALLER})")
             return
         if not self.cfg.get("serveur") or not self.cfg.get("iata"):
             self.set_state("à configurer (serveur et code région)")
@@ -2415,7 +2456,10 @@ class MeshWorker:
         log.info("Connexion à %r", target)
         try:
             mc = await asyncio.wait_for(
-                MeshCore.create_ble(target, auto_reconnect=False), timeout=40)
+                MeshCore.create_ble(target, auto_reconnect=False,
+                                    pin=(str((self.cfg or {}).get("pin_ble") or "").strip() or None)
+                                    if IS_LINUX else None),
+                timeout=60 if IS_LINUX and (self.cfg or {}).get("pin_ble") else 40)
         except asyncio.TimeoutError:
             log.warning("Délai de connexion dépassé")
             return False
@@ -3351,19 +3395,33 @@ RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME = "TiltoCore"
 
 
+AUTOSTART_DESKTOP = os.path.join(os.path.expanduser("~"), ".config", "autostart", "tiltocore.desktop")
+
+
 def autostart_command(reduced=True):
-    """Commande lancée par Windows à l'ouverture de session (pythonw du venv, sans console)."""
-    exe = sys.executable
-    if exe.lower().endswith("python.exe"):
-        cand = exe[:-len("python.exe")] + "pythonw.exe"
-        if os.path.exists(cand):
-            exe = cand
-    return f'"{exe}" "{os.path.abspath(__file__)}"' + (" --reduit" if reduced else "")
+    """Commande lancée à l'ouverture de session (pythonw du venv sous Windows, sans console)."""
+    return f'"{venv_python(gui=True)}" "{os.path.abspath(__file__)}"' + (" --reduit" if reduced else "")
+
+
+def desktop_entry(cmd, autostart=False):
+    """Fichier .desktop (Linux) : raccourci du menu des applications ou démarrage automatique."""
+    icon = os.path.join(APP_DIR, "tiltocore.png")
+    return ("[Desktop Entry]\nType=Application\nName=TiltoCore\nComment=Client MeshCore (Bluetooth)\n"
+            f"Exec={cmd}\nPath={APP_DIR}\nIcon={icon}\nTerminal=false\nCategories=Network;HamRadio;\n"
+            + ("X-GNOME-Autostart-enabled=true\n" if autostart else "StartupWMClass=Tk\n"))
 
 
 def autostart_get():
-    """Commande enregistrée dans « Exécuter au démarrage » de Windows, ou None."""
-    if sys.platform != "win32":
+    """Commande enregistrée pour le démarrage de session (registre Run sous Windows,
+    ~/.config/autostart sous Linux), ou None."""
+    if IS_LINUX:
+        try:
+            with open(AUTOSTART_DESKTOP, encoding="utf-8") as f:
+                m = re.search(r"^Exec=(.*)$", f.read(), re.M)
+            return m.group(1).strip() if m else None
+        except OSError:
+            return None
+    if not IS_WIN:
         return None
     try:
         import winreg
@@ -3374,7 +3432,19 @@ def autostart_get():
 
 
 def autostart_set(on, reduced=True):
-    if sys.platform != "win32":
+    if IS_LINUX:
+        if on:
+            os.makedirs(os.path.dirname(AUTOSTART_DESKTOP), exist_ok=True)
+            with open(AUTOSTART_DESKTOP, "w", encoding="utf-8") as f:
+                f.write(desktop_entry(autostart_command(reduced), autostart=True))
+        else:
+            try:
+                os.remove(AUTOSTART_DESKTOP)
+            except FileNotFoundError:
+                pass
+        log.info("Démarrage avec la session : %s", autostart_command(reduced) if on else "désactivé")
+        return True
+    if not IS_WIN:
         return False
     import winreg
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
@@ -3492,6 +3562,18 @@ class Tray:
         self.icon = pystray.Icon("TiltoCore", self.img, "TiltoCore", menu)
         self._hook_balloon_click(ui_queue)
         threading.Thread(target=self._run, daemon=True).start()
+        if not IS_WIN:
+            threading.Timer(3, self._check_docked).start()
+
+    def _check_docked(self):
+        """Linux : bureau sans zone de notification (GNOME sans extension, Wayland…) : pas d'icône,
+        donc on ne cache jamais la fenêtre (elle reste réduite dans la barre des tâches)."""
+        try:
+            if hasattr(self.icon, "_systray_manager") and not self.icon._systray_manager:
+                self.ok = False
+                log.info("Pas de zone de notification sur ce bureau : icône désactivée")
+        except Exception:
+            pass
 
     def _hook_balloon_click(self, ui_queue):
         """Windows : un clic sur la notification (bulle) envoie NIN_BALLOONUSERCLICK à l'icône ;
@@ -3531,7 +3613,17 @@ class Tray:
             pass
 
     def notify(self, title, text):
-        """Notification Windows (bulle de la zone de notification)."""
+        """Notification : bulle Windows, ou notification du bureau sous Linux (notify-send)."""
+        if not IS_WIN and shutil.which("notify-send") and \
+                not (self.ok and getattr(self.icon, "HAS_NOTIFICATION", False)):
+            try:
+                import subprocess
+                icon = os.path.join(APP_DIR, "tiltocore.png")
+                subprocess.Popen(["notify-send", "-a", "TiltoCore"] + (["-i", icon] if os.path.exists(icon) else [])
+                                 + [title[:60], text[:250]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return True
+            except Exception as e:
+                log.info("notify-send : %s", e)
         if not self.ok:
             return False
         try:
@@ -3718,7 +3810,7 @@ class DetectedInfoWindow:
         w.resizable(False, False)
         f = ttk.Frame(w, padding=12)
         f.pack(fill="both", expand=True)
-        ttk.Label(f, text=e["name"], font=("Segoe UI", 14, "bold")).grid(row=0, column=0, columnspan=2,
+        ttk.Label(f, text=e["name"], font=(UI_FONT, 14, "bold")).grid(row=0, column=0, columnspan=2,
                                                                           sticky="w", pady=(0, 8))
         msgs = d.get("messages") or []
         last = msgs[-1] if msgs else None
@@ -3738,7 +3830,7 @@ class DetectedInfoWindow:
         if cle:
             self.cle = tk.StringVar(value=cle)
             ttk.Entry(kf, textvariable=self.cle, width=36, state="readonly",
-                      font=("Consolas", 10)).pack(side="left")
+                      font=(MONO_FONT, 10)).pack(side="left")
             ttk.Button(kf, text="Copier", command=self.copy).pack(side="left", padx=4)
             self.ok = ttk.Label(kf, text="", foreground="#1a7f37")
             self.ok.pack(side="left")
@@ -3875,7 +3967,7 @@ class InfoWindow:
         url = share_url(self.e["name"], self.secret, eff)
         self.url.set(url)
         if qrcode is None:
-            self.qr_label.configure(text="QR code indisponible :\nrelance Installer.bat\n(librairie qrcode)")
+            self.qr_label.configure(text=f"QR code indisponible :\nrelance {INSTALLER}\n(librairie qrcode)")
             return
         img = qr_pil(url)
         self.qr_pil = img
@@ -4313,8 +4405,10 @@ class RepeaterSendersWindow:
 def pc_position(timeout=15):
     """Position du PC via le service de localisation de Windows (PowerShell, GeoCoordinateWatcher).
     Renvoie (lat, lon) ou lève RuntimeError avec un message clair."""
-    if sys.platform != "win32":
-        raise RuntimeError("position du PC disponible seulement sous Windows")
+    if IS_LINUX:
+        return pc_position_linux(timeout)
+    if not IS_WIN:
+        raise RuntimeError("position du PC non disponible sur ce système : tape-la dans le champ")
     import subprocess
     ps = ("Add-Type -AssemblyName System.Device; "
           "$w = New-Object System.Device.Location.GeoCoordinateWatcher('High'); $w.Start(); $t = 0; "
@@ -4338,6 +4432,26 @@ def pc_position(timeout=15):
     if not m:
         raise RuntimeError("position du PC inconnue (service de localisation Windows désactivé ou sans fix)")
     return float(m.group(1)), float(m.group(2))
+
+
+def pc_position_linux(timeout=15):
+    """Linux : position par GeoClue (programme « where-am-i » des démos GeoClue), si présent."""
+    import glob
+    import subprocess
+    tools = [t for t in ["where-am-i"] + glob.glob("/usr/lib*/geoclue-2.0/demos/where-am-i")
+             + glob.glob("/usr/libexec/geoclue-2.0/demos/where-am-i") if shutil.which(t) or os.path.exists(t)]
+    if not tools:
+        raise RuntimeError("position du PC indisponible : GeoClue n'est pas installé "
+                           "(paquet geoclue-2-demo), tape la position dans le champ")
+    try:
+        r = subprocess.run([tools[0], "-t", str(timeout)], capture_output=True, text=True, timeout=timeout + 10)
+    except Exception as e:
+        raise RuntimeError(f"localisation GeoClue impossible ({e})")
+    lat = re.search(r"Latitude:\s*(-?\d+(?:[.,]\d+)?)", r.stdout or "")
+    lon = re.search(r"Longitude:\s*(-?\d+(?:[.,]\d+)?)", r.stdout or "")
+    if not (lat and lon):
+        raise RuntimeError("position du PC inconnue (GeoClue sans réponse ou localisation désactivée)")
+    return float(lat.group(1).replace(",", ".")), float(lon.group(1).replace(",", "."))
 
 
 def parse_latlon(text):
@@ -4383,7 +4497,7 @@ class RepeaterAdminWindow:
         w.protocol("WM_DELETE_WINDOW", self.close)
         top = ttk.Frame(w, padding=8)
         top.pack(fill="x")
-        self.title_lbl = ttk.Label(top, text=f"{name}   ({key[:8]})", font=("Segoe UI", 10, "bold"))
+        self.title_lbl = ttk.Label(top, text=f"{name}   ({key[:8]})", font=(UI_FONT, 10, "bold"))
         self.title_lbl.pack(side="left")
         lf = ttk.LabelFrame(w, text="Connexion", padding=6)
         lf.pack(fill="x", padx=8)
@@ -4457,7 +4571,7 @@ class RepeaterAdminWindow:
         tf.pack(fill="both", expand=True, padx=8, pady=6)
         fr = ttk.Frame(tf)
         fr.pack(fill="both", expand=True)
-        self.out = tk.Text(fr, bg="#0d1117", fg="#d0d7de", insertbackground="white", font=("Consolas", 10),
+        self.out = tk.Text(fr, bg="#0d1117", fg="#d0d7de", insertbackground="white", font=(MONO_FONT, 10),
                            wrap="word", state="disabled", height=12)
         sb = ttk.Scrollbar(fr, command=self.out.yview)
         self.out.configure(yscrollcommand=sb.set)
@@ -4470,7 +4584,7 @@ class RepeaterAdminWindow:
         cf = ttk.Frame(tf)
         cf.pack(fill="x", pady=(4, 0))
         ttk.Label(cf, text=">").pack(side="left")
-        self.cmd = ttk.Entry(cf, font=("Consolas", 10))
+        self.cmd = ttk.Entry(cf, font=(MONO_FONT, 10))
         self.cmd.pack(side="left", fill="x", expand=True, padx=4)
         self.cmd.bind("<Return>", lambda e: self.send())
         self.cmd.bind("<Up>", lambda e: self.hist(-1))
@@ -4602,7 +4716,7 @@ class RepeaterAdminWindow:
                 return
             self.send_position(ll)
             return
-        self.write("> position du PC (localisation Windows)…\n", "cmd")
+        self.write(f"> position du PC (localisation {'Windows' if IS_WIN else 'GeoClue'})…\n", "cmd")
 
         def work():
             try:
@@ -4757,7 +4871,7 @@ class RepeaterAdminWindow:
         ttk.Label(f, wraplength=440, justify="left", text=(
             "Commandes envoyées au répéteur, une par ligne, dans l'ordre. Modifie-les si besoin : "
             "le modèle est mémorisé pour les prochains répéteurs.")).pack(anchor="w")
-        t = tk.Text(f, width=56, height=9, font=("Consolas", 10))
+        t = tk.Text(f, width=56, height=9, font=(MONO_FONT, 10))
         t.pack(fill="both", expand=True, pady=6)
         t.insert("1.0", "\n".join(model))
         bf = ttk.Frame(f)
@@ -4905,7 +5019,7 @@ class NodeInfoWindow:
         ttk.Label(left, text="Note :", foreground="#555").grid(row=r, column=0, sticky="nw", pady=(6, 1))
         nf = ttk.Frame(left)
         nf.grid(row=r, column=1, sticky="we", padx=6, pady=(6, 1))
-        self.note = tk.Text(nf, width=66, height=4, wrap="word", font=("Segoe UI", 9), undo=True)
+        self.note = tk.Text(nf, width=66, height=4, wrap="word", font=(UI_FONT, 9), undo=True)
         self.note.pack(fill="x")
         self.note.insert("1.0", self.note_saved)
         nb_bar = ttk.Frame(nf)
@@ -4923,7 +5037,7 @@ class NodeInfoWindow:
             pf = ttk.Frame(left)
             pf.grid(row=r, column=1, sticky="w", padx=6, pady=1)
             lk = tk.Label(pf, text=pos + "  (voir la carte)", fg="#0645ad", cursor="hand2",
-                          font=("Segoe UI", 9, "underline"))
+                          font=(UI_FONT, 9, "underline"))
             lk.pack(side="left")
             url = (f"https://www.openstreetmap.org/?mlat={n['lat']}&mlon={n['lon']}#map=14/{n['lat']}/{n['lon']}"
                    if app.cfg.get("carte") == "osm" else f"https://www.google.com/maps?q={n['lat']},{n['lon']}")
@@ -5005,7 +5119,7 @@ class NodeInfoWindow:
         if not self.url:
             self.qr_label.configure(text="(pas de QR code :\nclé publique inconnue)")
         elif qrcode is None:
-            self.qr_label.configure(text="QR code indisponible :\nrelance Installer.bat\n(librairie qrcode)")
+            self.qr_label.configure(text=f"QR code indisponible :\nrelance {INSTALLER}\n(librairie qrcode)")
         else:
             self.qr_img = ImageTk.PhotoImage(qr_pil(self.url, box_size=4))
             self.qr_label.configure(image=self.qr_img)
@@ -5341,7 +5455,7 @@ class Tooltip:
         tw.wm_overrideredirect(True)
         tw.wm_geometry(f"+{x}+{y}")
         tk.Label(tw, text=self.text, justify="left", background="#ffffe1", relief="solid", borderwidth=1,
-                 wraplength=360, font=("Segoe UI", 9), padx=6, pady=4).pack()
+                 wraplength=360, font=(UI_FONT, 9), padx=6, pady=4).pack()
 
     def hide(self, _e=None):
         self.cancel()
@@ -5425,7 +5539,7 @@ class MyNodeWindow:
         cf.pack(fill="both", expand=True, padx=8, pady=8)
         tf = ttk.Frame(cf)
         tf.pack(fill="both", expand=True)
-        self.out = tk.Text(tf, height=12, wrap="word", font=("Consolas", 10), bg="#101418", fg="#d7e0e8",
+        self.out = tk.Text(tf, height=12, wrap="word", font=(MONO_FONT, 10), bg="#101418", fg="#d7e0e8",
                            insertbackground="#d7e0e8", state="disabled")
         sb = ttk.Scrollbar(tf, command=self.out.yview)
         self.out.configure(yscrollcommand=sb.set)
@@ -5435,8 +5549,8 @@ class MyNodeWindow:
         self.out.tag_configure("err", foreground="#ff8a80")
         ef = ttk.Frame(cf)
         ef.pack(fill="x", pady=(6, 4))
-        ttk.Label(ef, text=">", font=("Consolas", 11, "bold")).pack(side="left")
-        self.cmd = ttk.Entry(ef, font=("Consolas", 11))
+        ttk.Label(ef, text=">", font=(MONO_FONT, 11, "bold")).pack(side="left")
+        self.cmd = ttk.Entry(ef, font=(MONO_FONT, 11))
         self.cmd.pack(side="left", fill="x", expand=True, padx=4)
         self.cmd.bind("<Return>", lambda e: self.send())
         self.cmd.bind("<Up>", lambda e: self.hist(-1))
@@ -5542,7 +5656,7 @@ class MyNodeWindow:
                 ttk.Button(nf, text="Renommer…", command=self.rename_dialog).pack(side="left", padx=(10, 0))
                 continue
             SelLabel(self.info_box, text=v, wraplength=300, foreground="#c00000" if bad else "black",
-                     font=("Segoe UI", 9, "bold" if bad else "normal")
+                     font=(UI_FONT, 9, "bold" if bad else "normal")
                      ).grid(row=r, column=col + 1, sticky="nw", padx=6, pady=1)
         self.when.configure(text=f"lu à {datetime.datetime.now():%H:%M:%S}")
         self.cur_name = si.get("name", "")
@@ -5686,7 +5800,7 @@ class AddChannelDialog:
         f.pack(fill="both", expand=True)
         ttk.Label(f, text="Nom du canal (ex. #namur) ou lien de partage meshcore://channel/add?…").pack(anchor="w")
         self.var = tk.StringVar()
-        ent = ttk.Entry(f, textvariable=self.var, font=("Segoe UI", 10))
+        ent = ttk.Entry(f, textvariable=self.var, font=(UI_FONT, 10))
         ent.pack(fill="x", pady=(2, 2))
         ent.bind("<Return>", lambda e: self.install())
         self.hint = ttk.Label(f, foreground="#666", text="")
@@ -5700,7 +5814,7 @@ class AddChannelDialog:
         self.list_title.pack(anchor="w")
         lf = ttk.Frame(f)
         lf.pack(fill="both", expand=True)
-        self.lst = tk.Listbox(lf, font=("Segoe UI", 10), activestyle="none", exportselection=False,
+        self.lst = tk.Listbox(lf, font=(UI_FONT, 10), activestyle="none", exportselection=False,
                               selectbackground="#0078d7", selectforeground="white")
         sb = ttk.Scrollbar(lf, command=self.lst.yview)
         self.lst.configure(yscrollcommand=sb.set)
@@ -5949,7 +6063,7 @@ class PathWindow:
         f = ttk.Frame(w, padding=10)
         f.pack(fill="both", expand=True)
         when = m["envoi"].strftime("%d/%m %H:%M")
-        ttk.Label(f, text=f"{m['de']} — {when}", font=("Segoe UI", 10, "bold")).pack(anchor="w")
+        ttk.Label(f, text=f"{m['de']} — {when}", font=(UI_FONT, 10, "bold")).pack(anchor="w")
         ttk.Label(f, text=m["texte"][:120], foreground="#555", wraplength=520).pack(anchor="w", pady=(0, 8))
         cols = (("n", "#", 30), ("id", "ID", 60), ("nom", "Nœud", 240), ("type", "Type", 80),
                 ("dist", "Distance", 80), ("info", "", 280))
@@ -6029,7 +6143,7 @@ class PathWindow:
             lines.append(f"Expéditeur → ton module en ligne droite : {fmt_km(distance_km(points[0], points[-1]))}")
         if not lines:
             lines.append("Distances : pas assez de positions connues (nœuds sans position publiée).")
-        ttk.Label(f, text="\n".join(lines), font=("Segoe UI", 9, "bold")).pack(anchor="w", pady=(6, 0))
+        ttk.Label(f, text="\n".join(lines), font=(UI_FONT, 9, "bold")).pack(anchor="w", pady=(6, 0))
         t.bind("<Double-1>", self.open_node)
         t.bind("<Button-3>", self.popup)
         ttk.Label(f, foreground="#888", wraplength=560, text=(
@@ -6172,7 +6286,7 @@ class RadioWindow:
         d = tk.Toplevel(self.win)
         d.title(f"Paquet #{r['n']} — {r['type_nom'][1]}")
         d.geometry("760x520")
-        txt = tk.Text(d, wrap="word", font=("Consolas", 9))
+        txt = tk.Text(d, wrap="word", font=(MONO_FONT, 9))
         txt.pack(fill="both", expand=True)
         rl = self.app.worker.radio
         lines = [f"Reçu le      : {r['heure']:%d/%m/%Y %H:%M:%S}",
@@ -6247,7 +6361,7 @@ class SettingsWindow:
 
         # ---- Affichage
         f = page("Affichage")
-        row(f, 0, "Notifications Windows", combo(f, "notifications", ["tous", "mentions", "non"]),
+        row(f, 0, "Notifications", combo(f, "notifications", ["tous", "mentions", "non"]),
             "tous les messages, seulement quand on te cite, ou aucune")
         self.quand_labels = {"reduite": "fenêtre réduite", "sans_focus": "réduite ou pas active"}
         qv = tk.StringVar(value=self.quand_labels.get(cfg.get("notif_quand", "sans_focus"), "réduite ou pas active"))
@@ -6264,10 +6378,11 @@ class SettingsWindow:
         if cur_cmd:
             cfg["demarrage_reduit"] = "--reduit" in cur_cmd
         sf = ttk.Frame(f)
-        check(sf, "demarrage_windows", "démarrer TiltoCore avec Windows").pack(side="left")
-        check(sf, "demarrage_reduit", "réduit près de l'horloge").pack(side="left", padx=12)
-        row(f, 5, "Démarrage", sf, "à l'ouverture de ta session" if sys.platform == "win32"
-            else "Windows uniquement")
+        check(sf, "demarrage_windows", f"démarrer TiltoCore avec {OS_NAME if IS_WIN else 'la session'}").pack(
+            side="left")
+        check(sf, "demarrage_reduit", "réduit près de l'horloge" if IS_WIN else "réduit").pack(side="left", padx=12)
+        row(f, 5, "Démarrage", sf, "à l'ouverture de ta session" if (IS_WIN or IS_LINUX)
+            else "pas disponible sur ce système")
 
         # ---- Réseau
         f = page("MeshCore")
@@ -6278,6 +6393,9 @@ class SettingsWindow:
             "liste principale seulement")
         row(f, 4, "", check(f, "afficher_detectes_inconnus", "afficher ceux sans nom (orange)"),
             "toujours proposés dans « + Canal # »")
+        if IS_LINUX:
+            row(f, 5, "Code PIN Bluetooth", entry(f, "pin_ble", 10),
+                "appairage avec le module (souvent 123456) ; vide = pas d'appairage")
 
         # ---- Serveur TCP
         f = page("Serveur TCP")
@@ -6352,7 +6470,7 @@ class SettingsWindow:
         self.obs_state.pack(side="left")
         on8ar_url = "https://analyzer.on8ar.eu/#/observers"
         on8ar_lk = tk.Label(stf, text="voir les observateurs sur analyzer.on8ar.eu", fg="#0645ad",
-                            cursor="hand2", font=("Segoe UI", 9, "underline"))
+                            cursor="hand2", font=(UI_FONT, 9, "underline"))
         on8ar_lk.bind("<Button-1>", lambda e: webbrowser.open(on8ar_url))
 
         def show_on8ar(*_):
@@ -6413,7 +6531,7 @@ class SettingsWindow:
         fa.grid(row=0, column=0, sticky="we")
         fa.columnconfigure(1, weight=1)
         ttk.Label(fa, text="Version installée :").grid(row=0, column=0, sticky="w", pady=3)
-        ttk.Label(fa, text=VERSION, font=("Segoe UI", 10, "bold")).grid(row=0, column=1, sticky="w", padx=6)
+        ttk.Label(fa, text=VERSION, font=(UI_FONT, 10, "bold")).grid(row=0, column=1, sticky="w", padx=6)
         up = app.app_upd
         ttk.Label(fa, text="Dernière version :").grid(row=1, column=0, sticky="w", pady=3)
         ttk.Label(fa, foreground="#1a7f37" if up else "#555",
@@ -6457,8 +6575,8 @@ class SettingsWindow:
 
         # ---- À propos
         f = page("À propos")
-        ttk.Label(f, text=f"TiltoCore {VERSION}", font=("Segoe UI", 16, "bold")).grid(row=0, column=0, sticky="w")
-        ttk.Label(f, text="Messagerie MeshCore pour Windows : canaux, macros, observateur MQTT,\n"
+        ttk.Label(f, text=f"TiltoCore {VERSION}", font=(UI_FONT, 16, "bold")).grid(row=0, column=0, sticky="w")
+        ttk.Label(f, text="Messagerie MeshCore pour Windows et Linux : canaux, macros, observateur MQTT,\n"
                           "voisins, console du nœud et serveur de commandes TCP.",
                   justify="left").grid(row=1, column=0, sticky="w", pady=(4, 10))
         info = ttk.Frame(f)
@@ -6466,17 +6584,17 @@ class SettingsWindow:
         ttk.Label(info, text="Auteur :", foreground="#555").grid(row=0, column=0, sticky="w")
         ttk.Label(info, text=AUTEUR).grid(row=0, column=1, sticky="w", padx=6)
         ttk.Label(info, text="Un projet :", foreground="#555").grid(row=1, column=0, sticky="w")
-        pj = tk.Label(info, text=PROJET_URL, fg="#0645ad", cursor="hand2", font=("Segoe UI", 9, "underline"))
+        pj = tk.Label(info, text=PROJET_URL, fg="#0645ad", cursor="hand2", font=(UI_FONT, 9, "underline"))
         pj.grid(row=1, column=1, sticky="w", padx=6)
         pj.bind("<Button-1>", lambda e: app.open_url(PROJET_URL))
         ttk.Label(info, text="Licence :", foreground="#555").grid(row=2, column=0, sticky="w")
         ttk.Label(info, text=f"{LICENCE} — © 2026").grid(row=2, column=1, sticky="w", padx=6)
-        lk = tk.Label(info, text=LICENCE_URL, fg="#0645ad", cursor="hand2", font=("Segoe UI", 9, "underline"))
+        lk = tk.Label(info, text=LICENCE_URL, fg="#0645ad", cursor="hand2", font=(UI_FONT, 9, "underline"))
         lk.grid(row=3, column=1, sticky="w", padx=6)
         lk.bind("<Button-1>", lambda e: app.open_url(LICENCE_URL))
         ttk.Label(info, text="Documentation :", foreground="#555").grid(row=4, column=0, sticky="w", pady=(4, 0))
         doc = tk.Label(info, text="LISEZMOI.txt (ouvrir)", fg="#0645ad", cursor="hand2",
-                       font=("Segoe UI", 9, "underline"))
+                       font=(UI_FONT, 9, "underline"))
         doc.grid(row=4, column=1, sticky="w", padx=6, pady=(4, 0))
         doc.bind("<Button-1>", lambda e: self.open_doc())
         ttk.Label(f, foreground="#666", justify="left", text=(
@@ -6507,8 +6625,12 @@ class SettingsWindow:
             messagebox.showinfo("TiltoCore", f"Fichier introuvable :\n{path}", parent=self.win)
             return
         try:
-            os.startfile(path)                  # Windows : éditeur associé (Bloc-notes…)
-        except AttributeError:
+            if IS_WIN:
+                os.startfile(path)              # Windows : éditeur associé (Bloc-notes…)
+            else:
+                import subprocess
+                subprocess.Popen(["xdg-open" if IS_LINUX else "open", path])
+        except (AttributeError, FileNotFoundError):
             webbrowser.open(path)
         except OSError:
             try:
@@ -6579,14 +6701,14 @@ class SettingsWindow:
             app.worker.submit(app.worker.obs.apply(merged))
         if any(cfg.get(k) != v for k, v in tcp_before.items()):
             app.start_tcp()
-        if sys.platform == "win32":
+        if IS_WIN or IS_LINUX:
             want = bool(cfg.get("demarrage_windows"))
             cmd = autostart_command(bool(cfg.get("demarrage_reduit", True)))
             if (autostart_get() or "") != (cmd if want else ""):
                 try:
                     autostart_set(want, bool(cfg.get("demarrage_reduit", True)))
                 except OSError as e:
-                    messagebox.showerror("TiltoCore", f"Démarrage avec Windows impossible à régler : {e}",
+                    messagebox.showerror("TiltoCore", f"Démarrage automatique impossible à régler : {e}",
                                          parent=self.win)
         restart = any(cfg.get(k) != v for k, v in before.items())
         self.msg.configure(text="Enregistré." + (" Certains changements demandent de relancer TiltoCore."
@@ -6689,12 +6811,12 @@ class App:
         self.obs_lbl = ttk.Label(bottombar, textvariable=self.obs_var, foreground="#777")
         self.upd_var = tk.StringVar(value="")
         self.upd_label = tk.Label(bottombar, textvariable=self.upd_var, fg="#888888", cursor="hand2",
-                                  font=("Segoe UI", 8, "underline"))
+                                  font=(UI_FONT, 8, "underline"))
         self.upd_label.bind("<Button-1>", lambda e: self.show_updates())
         self.app_upd = None
         self.app_upd_var = tk.StringVar(value="")
         self.app_upd_label = tk.Label(bottombar, textvariable=self.app_upd_var, fg="#1a7f37", cursor="hand2",
-                                      font=("Segoe UI", 9, "bold underline"))
+                                      font=(UI_FONT, 9, "bold underline"))
         self.app_upd_label.bind("<Button-1>", lambda e: self.show_app_update())
 
         # --- corps
@@ -6703,7 +6825,7 @@ class App:
 
         left = ttk.Frame(body, width=200)
         ttk.Label(left, text="Canaux").pack(anchor="w")
-        self.lst = tk.Listbox(left, exportselection=False, font=("Segoe UI", 11))
+        self.lst = tk.Listbox(left, exportselection=False, font=(UI_FONT, 11))
         self.lst.pack(fill="both", expand=True)
         self.lst.bind("<<ListboxSelect>>", self.on_select)
         btns = ttk.Frame(left)
@@ -6718,7 +6840,7 @@ class App:
         head = ttk.Frame(right)
         head.pack(fill="x")
         self.title_var = tk.StringVar(value="Connecte-toi au module pour commencer")
-        ttk.Label(head, textvariable=self.title_var, font=("Segoe UI", 12, "bold")).pack(side="left")
+        ttk.Label(head, textvariable=self.title_var, font=(UI_FONT, 12, "bold")).pack(side="left")
         self.tri_var = tk.BooleanVar(value=bool(self.cfg.get("tri_envoi", True)))
         ttk.Checkbutton(head, text="Trier par heure d'envoi", variable=self.tri_var,
                         command=self.on_tri).pack(side="right")
@@ -6726,30 +6848,30 @@ class App:
         legend.pack(fill="x", pady=(0, 2))
         for txt, bg in (("reçu", "#ffffff"), ("émis", "#e3eefc"), ("nouveau", "#fff1a8")):
             tk.Label(legend, text=f" {txt} ", bg=bg, relief="solid", bd=1,
-                     font=("Segoe UI", 8)).pack(side="left", padx=(0, 4))
+                     font=(UI_FONT, 8)).pack(side="left", padx=(0, 4))
         txt_frame = ttk.Frame(right)
         txt_frame.pack(fill="both", expand=True)
-        self.txt = tk.Text(txt_frame, wrap="word", state="disabled", font=("Segoe UI", 10))
+        self.txt = tk.Text(txt_frame, wrap="word", state="disabled", font=(UI_FONT, 10))
         sb = ttk.Scrollbar(txt_frame, command=self.txt.yview)
         self.txt.configure(yscrollcommand=sb.set)
         self.txt.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
         self.txt.tag_configure("time", foreground="#888")
-        self.txt.tag_configure("meta", foreground="#9a9a9a", font=("Segoe UI", 8))
-        self.txt.tag_configure("pv_ok", foreground="#1a7f37", font=("Segoe UI", 8))
-        self.txt.tag_configure("pv_ko", foreground="#c00000", font=("Segoe UI", 8))
-        self.txt.tag_configure("me", foreground="#0a5bd6", font=("Segoe UI", 10, "bold"))
-        self.txt.tag_configure("sender", foreground="#1a7f37", font=("Segoe UI", 10, "bold"))
+        self.txt.tag_configure("meta", foreground="#9a9a9a", font=(UI_FONT, 8))
+        self.txt.tag_configure("pv_ok", foreground="#1a7f37", font=(UI_FONT, 8))
+        self.txt.tag_configure("pv_ko", foreground="#c00000", font=(UI_FONT, 8))
+        self.txt.tag_configure("me", foreground="#0a5bd6", font=(UI_FONT, 10, "bold"))
+        self.txt.tag_configure("sender", foreground="#1a7f37", font=(UI_FONT, 10, "bold"))
         self.txt.tag_configure("out_line", background="#e3eefc", foreground="#0b3d91")
         self.txt.tag_raise("pv_ok", "out_line")
         self.txt.tag_raise("pv_ko", "out_line")
-        self.txt.tag_configure("pv_resend", foreground="#0a5bd6", underline=True, font=("Segoe UI", 8, "bold"))
+        self.txt.tag_configure("pv_resend", foreground="#0a5bd6", underline=True, font=(UI_FONT, 8, "bold"))
         self.txt.tag_raise("pv_resend", "out_line")
         self.txt.tag_bind("pv_resend", "<Enter>", lambda e: self.txt.configure(cursor="hand2"))
         self.txt.tag_bind("pv_resend", "<Leave>", lambda e: self.txt.configure(cursor=""))
         self.txt.tag_configure("new_line", background="#fff1a8")
         self.txt.tag_configure("day", foreground="#666", justify="center",
-                               font=("Segoe UI", 9, "italic"), spacing1=6, spacing3=4)
+                               font=(UI_FONT, 9, "italic"), spacing1=6, spacing3=4)
         self.txt.tag_raise("new_line")
         self.txt.tag_configure("link", foreground="#0645ad", underline=True)
         self.txt.tag_configure("chanlink", foreground="#7a2a9a", underline=True)
@@ -6780,14 +6902,14 @@ class App:
         self.hint_bar = tk.Frame(right, bg="#f1ebfa")
         self.hint_var = tk.StringVar(value="")
         tk.Label(self.hint_bar, textvariable=self.hint_var, bg="#f1ebfa", fg="#4b2a85",
-                 font=("Segoe UI", 9), anchor="w").pack(side="left", padx=6, pady=3)
+                 font=(UI_FONT, 9), anchor="w").pack(side="left", padx=6, pady=3)
         self.hint_link = tk.Label(self.hint_bar, text="Ajouter ce canal…", bg="#f1ebfa", fg="#0645ad",
-                                  cursor="hand2", font=("Segoe UI", 9, "underline"))
+                                  cursor="hand2", font=(UI_FONT, 9, "underline"))
         self.hint_link.bind("<Button-1>", lambda ev: self.hint_add())
         bottom = self.bottom_bar = ttk.Frame(right)
         bottom.pack(fill="x", pady=(4, 0))
         self.msg_var = tk.StringVar()
-        self.entry_box = ttk.Entry(bottom, textvariable=self.msg_var, font=("Segoe UI", 11))
+        self.entry_box = ttk.Entry(bottom, textvariable=self.msg_var, font=(UI_FONT, 11))
         self.entry_box.pack(side="left", fill="x", expand=True)
         self.entry_box.bind("<Return>", lambda e: self.on_send())
         self.count_var = tk.StringVar(value="")
@@ -7397,7 +7519,7 @@ class App:
         win.grab_set()
         head = ttk.Label(win, padding=6, justify="left", wraplength=520)
         head.pack(anchor="w")
-        lb = tk.Listbox(win, width=72, height=10, font=("Segoe UI", 10))
+        lb = tk.Listbox(win, width=72, height=10, font=(UI_FONT, 10))
         lb.pack(fill="both", expand=True, padx=6)
         show_all = tk.BooleanVar(value=not likely)
         shown = []
@@ -7743,8 +7865,8 @@ class App:
         f = ttk.Frame(d, padding=12)
         f.pack(fill="both", expand=True)
         ttk.Label(f, text=f"{info['titre']}   (tu as la version {VERSION})",
-                  font=("Segoe UI", 11, "bold")).pack(anchor="w")
-        t = tk.Text(f, width=80, height=14, wrap="word", font=("Segoe UI", 9))
+                  font=(UI_FONT, 11, "bold")).pack(anchor="w")
+        t = tk.Text(f, width=80, height=14, wrap="word", font=(UI_FONT, 9))
         t.pack(fill="both", expand=True, pady=8)
         t.insert("1.0", re.sub(r"\*\*(.+?)\*\*", r"\1", info["notes"]) or "(pas de notes)")
         t.configure(state="disabled")
@@ -7809,7 +7931,7 @@ class App:
         d.resizable(False, False)
         f = ttk.Frame(d, padding=12)
         f.pack(fill="both", expand=True)
-        ttk.Label(f, text="Composants techniques de TiltoCore", font=("Segoe UI", 11, "bold")).pack(anchor="w")
+        ttk.Label(f, text="Composants techniques de TiltoCore", font=(UI_FONT, 11, "bold")).pack(anchor="w")
         if found:
             for x in found:
                 ttk.Label(f, text=f"•  {x['nom']} : {x['installe']}  →  {x['dispo']}").pack(anchor="w", padx=8)
@@ -7826,7 +7948,7 @@ class App:
         if py:
             ttk.Label(f, wraplength=520, justify="left", foreground="#c00000", text=(
                 "Python : la branche installée n'est plus supportée. Il faudra installer une version plus récente "
-                "de Python puis relancer Installer.bat (cela ne se fait pas d'ici).")).pack(anchor="w", pady=(6, 0))
+                f"de Python puis relancer {INSTALLER} (cela ne se fait pas d'ici).")).pack(anchor="w", pady=(6, 0))
         bf = ttk.Frame(f)
         bf.pack(anchor="e", pady=(12, 0))
         if libs:
@@ -7849,27 +7971,24 @@ class App:
         étant utilisés tant que TiltoCore tourne, la mise à jour se fait après sa fermeture."""
         import subprocess
         import tempfile
-        if sys.platform != "win32":
-            messagebox.showinfo("TiltoCore", "Disponible seulement sous Windows.")
+        if not (IS_WIN or IS_LINUX):
+            messagebox.showinfo("TiltoCore", "Pas disponible sur ce système.")
             return
         what = ("les librairies : " + ", ".join(packages)) if packages else \
             "les versions testées des librairies (requirements.txt)"
         if not messagebox.askyesno("TiltoCore", f"TiltoCore va se fermer pour installer {what}, puis redémarrer.\n\n"
                                                 "Continuer ?"):
             return
-        exe_dir = os.path.dirname(sys.executable)
-        py = os.path.join(exe_dir, "python.exe")
-        pyw = os.path.join(exe_dir, "pythonw.exe")
-        if not os.path.exists(py):
-            py = sys.executable
-        if not os.path.exists(pyw):
-            pyw = sys.executable
+        py, pyw = venv_python(), venv_python(gui=True)
         script = os.path.abspath(sys.argv[0])
         bak = os.path.join(APP_DIR, "sauvegardes")
         os.makedirs(bak, exist_ok=True)
         freeze = os.path.join(bak, f"librairies_avant_{datetime.datetime.now():%Y-%m-%d_%H%M}.txt")
         pip_args = ("--upgrade " + " ".join(packages)) if packages else \
             f'-r "{os.path.join(APP_DIR, "requirements.txt")}"'
+        if IS_LINUX:
+            self.run_lib_update_linux(py, script, freeze, pip_args, what)
+            return
         bat = os.path.join(tempfile.gettempdir(), "tiltocore_maj_librairies.bat")
         lines = [
             "@echo off", "chcp 65001 >nul", f'cd /d "{APP_DIR}"',
@@ -7894,6 +8013,53 @@ class App:
         try:
             subprocess.Popen(["cmd", "/c", bat], cwd=APP_DIR,
                              creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+        except Exception as e:
+            log.exception("Lancement de la mise à jour des librairies")
+            messagebox.showerror("TiltoCore", f"Impossible de lancer la mise à jour : {e}")
+            return
+        self.on_close()
+
+    def run_lib_update_linux(self, py, script, freeze, pip_args, what):
+        """Linux : même principe avec un script shell, dans un terminal s'il y en a un
+        (sinon en arrière-plan, journal dans sauvegardes/maj_librairies.log)."""
+        import shlex
+        import subprocess
+        import tempfile
+        logf = os.path.join(APP_DIR, "sauvegardes", "maj_librairies.log")
+        sh = os.path.join(tempfile.gettempdir(), "tiltocore_maj_librairies.sh")
+        q = shlex.quote
+        lines = [
+            "#!/bin/sh", f"cd {q(APP_DIR)}",
+            "echo 'Mise à jour des librairies de TiltoCore...'", "echo 'Attente de la fermeture de TiltoCore...'",
+            "sleep 5",
+            f"{q(py)} -m pip freeze > {q(freeze)}",
+            f"if ! {q(py)} -m pip install {pip_args}; then",
+            "  echo; echo \"ÉCHEC de la mise à jour. Relance installer.sh pour revenir aux versions testées.\"",
+            "  printf 'Appuie sur Entrée…'; read r",
+            "fi",
+            "echo 'Redémarrage de TiltoCore...'",
+            f"nohup {q(py)} {q(script)} --redemarrage >/dev/null 2>&1 &",
+            "sleep 2",
+        ]
+        with open(sh, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+        os.chmod(sh, 0o755)
+        log.info("Mise à jour des librairies demandée : %s (liste avant : %s)", what, freeze)
+        self.cfg["derniere_verif_maj"] = ""
+        self.cfg["maj_disponibles"] = []
+        save_config(self.cfg)
+        term = next((t for t in ("x-terminal-emulator", "gnome-terminal", "konsole", "xfce4-terminal",
+                                 "lxterminal", "mate-terminal", "xterm") if shutil.which(t)), None)
+        try:
+            if term == "gnome-terminal":
+                cmd = [term, "--", "sh", sh]
+            elif term:
+                cmd = [term, "-e", f"sh {q(sh)}"] if term in ("xfce4-terminal", "lxterminal", "mate-terminal") \
+                    else [term, "-e", "sh", sh]
+            else:
+                cmd = ["sh", "-c", f"sh {q(sh)} > {q(logf)} 2>&1"]
+            subprocess.Popen(cmd, cwd=APP_DIR, start_new_session=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception as e:
             log.exception("Lancement de la mise à jour des librairies")
             messagebox.showerror("TiltoCore", f"Impossible de lancer la mise à jour : {e}")
@@ -8186,9 +8352,14 @@ ICON_FILE = os.path.join(APP_DIR, "tiltocore.ico")
 
 def windows_identity():
     """Se présente à Windows comme « TiltoCore » (et non Python) : nom et icône
-    des notifications et de la barre des tâches."""
-    import sys
-    if sys.platform != "win32":
+    des notifications et de la barre des tâches. Sous Linux : icône PNG (raccourci, notifications)."""
+    if not IS_WIN:
+        try:
+            png = os.path.join(APP_DIR, "tiltocore.png")
+            if not os.path.exists(png) and pystray is not None:
+                _tray_image(False).resize((128, 128)).save(png)
+        except Exception as e:
+            log.info("Icône PNG non créée : %s", e)
         return
     try:
         if not os.path.exists(ICON_FILE):
@@ -8225,11 +8396,13 @@ def relaunch():
     import subprocess
     script = os.path.abspath(sys.argv[0])
     args = [sys.executable, script, "--redemarrage"]
-    flags = 0
-    if sys.platform == "win32":
-        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     try:
-        subprocess.Popen(args, cwd=os.path.dirname(script), creationflags=flags, close_fds=True)
+        if IS_WIN:
+            flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            subprocess.Popen(args, cwd=os.path.dirname(script), creationflags=flags, close_fds=True)
+        else:
+            subprocess.Popen(args, cwd=os.path.dirname(script), start_new_session=True, close_fds=True,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         log.info("Nouveau processus lancé pour le redémarrage")
     except Exception:
         log.exception("Redémarrage impossible")
@@ -8260,7 +8433,7 @@ def main():
     root.report_callback_exception = report
     install_copy_menu(root)
     try:
-        ttk.Style().theme_use("vista")
+        ttk.Style().theme_use("vista" if IS_WIN else "aqua" if IS_MAC else "clam")
     except Exception:
         pass
     App(root)
