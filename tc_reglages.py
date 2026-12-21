@@ -1,0 +1,493 @@
+"""TiltoCore — Fenêtre des réglages (onglets Affichage, MeshCore, TCP, MQTT, Archives, Mises à jour, Partage, À propos).
+
+Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
+tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
+(c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
+"""
+from tc_commun import *  # noqa: F401,F403
+
+
+class SettingsWindow:
+    """Réglages de TiltoCore (config.json) + à propos."""
+
+    def __init__(self, app):
+        self.app = app
+        cfg = app.cfg
+        w = self.win = tk.Toplevel(app.root)
+        w.title("TiltoCore — réglages")
+        w.transient(app.root)
+        w.resizable(False, False)
+        nbk = self.nb = ttk.Notebook(w)
+        nbk.pack(fill="both", expand=True, padx=8, pady=8)
+        self.v = {}
+
+        def page(title):
+            f = ttk.Frame(nbk, padding=12)
+            nbk.add(f, text=title)
+            f.columnconfigure(1, weight=1)
+            return f
+
+        def row(f, r, label, widget, hint=""):
+            ttk.Label(f, text=label).grid(row=r, column=0, sticky="w", pady=4, padx=(0, 10))
+            widget.grid(row=r, column=1, sticky="w", pady=4)
+            if hint:
+                ttk.Label(f, text=hint, foreground="#888").grid(row=r, column=2, sticky="w", padx=8)
+
+        def combo(f, key, values, width=12):
+            var = tk.StringVar(value=str(cfg.get(key, values[0])))
+            self.v[key] = var
+            return ttk.Combobox(f, textvariable=var, values=values, state="readonly", width=width)
+
+        def check(f, key, text):
+            var = tk.BooleanVar(value=bool(cfg.get(key, True)))
+            self.v[key] = var
+            return ttk.Checkbutton(f, text=text, variable=var)
+
+        def entry(f, key, width=14, show=None):
+            var = tk.StringVar(value=str(cfg.get(key, "")))
+            self.v[key] = var
+            return ttk.Entry(f, textvariable=var, width=width, show=show)
+
+        def spin(f, key, lo, hi, width=6):
+            var = tk.StringVar(value=str(cfg.get(key, lo)))
+            self.v[key] = var
+            return ttk.Spinbox(f, textvariable=var, from_=lo, to=hi, width=width)
+
+        # ---- Affichage
+        f = page("Affichage")
+        row(f, 0, "Notifications", combo(f, "notifications", ["tous", "mentions", "non"]),
+            "tous les messages, seulement quand on te cite, ou aucune")
+        self.quand_labels = {"reduite": "fenêtre réduite", "sans_focus": "réduite ou pas active"}
+        qv = tk.StringVar(value=self.quand_labels.get(cfg.get("notif_quand", "sans_focus"), "réduite ou pas active"))
+        self.v["notif_quand"] = qv
+        row(f, 1, "Notifier quand", ttk.Combobox(f, textvariable=qv, values=list(self.quand_labels.values()),
+                                                 state="readonly", width=22),
+            "« pas active » = une autre fenêtre a le focus")
+        row(f, 2, "Réduire", check(f, "reduire_dans_zone_notif", "ranger près de l'horloge quand on réduit"))
+        row(f, 3, "Tri des messages", check(f, "tri_envoi", "par heure d'envoi (sinon de réception)"))
+        row(f, 4, "Carte des positions", combo(f, "carte", ["google", "osm"]), "osm = OpenStreetMap")
+        # démarrage avec Windows : l'état réel est celui du registre (HKCU\...\Run)
+        cur_cmd = autostart_get()
+        cfg["demarrage_windows"] = bool(cur_cmd)
+        if cur_cmd:
+            cfg["demarrage_reduit"] = "--reduit" in cur_cmd
+        sf = ttk.Frame(f)
+        check(sf, "demarrage_windows", f"démarrer TiltoCore avec {OS_NAME if IS_WIN else 'la session'}").pack(
+            side="left")
+        check(sf, "demarrage_reduit", "réduit près de l'horloge" if IS_WIN else "réduit").pack(side="left", padx=12)
+        row(f, 5, "Démarrage", sf, "à l'ouverture de ta session" if (IS_WIN or IS_LINUX)
+            else "pas disponible sur ce système")
+
+        # ---- Réseau
+        f = page("MeshCore")
+        row(f, 0, "Région attendue", entry(f, "region_attendue", 10), "en rouge dans « Mon nœud » si différente")
+        row(f, 1, "Identifiants des chemins", combo(f, "hash_octets", ["1", "2", "3"], 4), "octets (redémarrage)")
+        row(f, 2, "Vérifier la file du module", spin(f, "verif_messages_minutes", 0, 1440), "minutes (0 = jamais)")
+        row(f, 3, "Canaux détectés", check(f, "afficher_detectes_nom", "afficher ceux dont le nom est connu (mauves)"),
+            "liste principale seulement")
+        row(f, 4, "", check(f, "afficher_detectes_inconnus", "afficher ceux sans nom (orange)"),
+            "toujours proposés dans « + Canal # »")
+        if IS_LINUX:
+            row(f, 5, "Code PIN Bluetooth", entry(f, "pin_ble", 10),
+                "appairage avec le module (souvent 123456) ; vide = pas d'appairage")
+
+        # ---- Serveur TCP
+        f = page("Serveur TCP")
+        tcp_cb = check(f, "tcp_actif", "Activer le serveur de commandes TCP")
+        tcp_cb.grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 6))
+        tcp_w = [spin(f, "tcp_port", 1, 65535, 7), combo(f, "tcp_ecoute", ["127.0.0.1", "0.0.0.0"], 12),
+                 entry(f, "tcp_motdepasse", 18, show="•")]
+        row(f, 1, "Port", tcp_w[0], "868 par défaut")
+        row(f, 2, "Écoute", tcp_w[1], "0.0.0.0 = aussi les autres PC du réseau")
+        row(f, 3, "Mot de passe", tcp_w[2], "vide = pas d'AUTH")
+
+        def tcp_state(*_):
+            st = "normal" if self.v["tcp_actif"].get() else "disabled"
+            for wdg in tcp_w:
+                try:
+                    wdg.configure(state=("readonly" if isinstance(wdg, ttk.Combobox) and st == "normal" else st))
+                except tk.TclError:
+                    pass
+        self.v["tcp_actif"].trace_add("write", tcp_state)
+        tcp_state()
+        ttk.Label(f, text="Appliqué dès l'enregistrement (le serveur est arrêté ou relancé).",
+                  foreground="#555").grid(row=4, column=0, columnspan=3, sticky="w", pady=(10, 0))
+
+        # ---- Observateur MQTT
+        f = page("Observateur MQTT")
+        oc = dict(OBS_DEFAULT)
+        oc.update(cfg.get("observateur") or {})
+        self.ov = {}
+
+        def ovar(key, kind=str):
+            var = tk.BooleanVar(value=bool(oc.get(key))) if kind is bool else tk.StringVar(value=str(oc.get(key, "")))
+            self.ov[key] = var
+            return var
+        ttk.Checkbutton(f, text="Envoyer les paquets reçus par le module à un serveur MQTT d'analyse",
+                        variable=ovar("actif", bool)).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 6))
+        sf = ttk.Frame(f)
+        ttk.Entry(sf, textvariable=ovar("serveur"), width=30).pack(side="left")
+
+        def preset_on8ar():
+            for k, v in {"serveur": "emqx.on8ar.eu", "port": "1883", "transport": "tcp", "tls": False,
+                         "statut_retenu": True}.items():
+                self.ov[k].set(v)
+            self.ov["auth"].set(self.auth_labels["motdepasse"])
+            if not self.ov["iata"].get().strip():
+                self.ov["iata"].set("LGG")
+        ttk.Button(sf, text="Préréglage ON8AR", command=preset_on8ar).pack(side="left", padx=6)
+        row(f, 1, "Serveur", sf, "")
+        pf = ttk.Frame(f)
+        ttk.Spinbox(pf, textvariable=ovar("port"), from_=1, to=65535, width=7).pack(side="left")
+        ttk.Combobox(pf, textvariable=ovar("transport"), values=["websockets", "tcp"], state="readonly",
+                     width=11).pack(side="left", padx=6)
+        ttk.Checkbutton(pf, text="TLS", variable=ovar("tls", bool)).pack(side="left")
+        ttk.Checkbutton(pf, text="statut retenu", variable=ovar("statut_retenu", bool)).pack(side="left", padx=6)
+        row(f, 2, "Port / transport", pf, "souvent 443 + websockets + TLS")
+        self.auth_labels = {"jeton": "jeton signé par le module", "motdepasse": "utilisateur + mot de passe",
+                            "aucune": "aucune"}
+        av = tk.StringVar(value=self.auth_labels.get(oc.get("auth"), self.auth_labels["jeton"]))
+        self.ov["auth"] = av
+        row(f, 3, "Authentification", ttk.Combobox(f, textvariable=av, values=list(self.auth_labels.values()),
+                                                   state="readonly", width=26), "")
+        uf = ttk.Frame(f)
+        ttk.Entry(uf, textvariable=ovar("utilisateur"), width=16).pack(side="left")
+        ttk.Entry(uf, textvariable=ovar("motdepasse"), width=16, show="•").pack(side="left", padx=6)
+        row(f, 4, "Utilisateur / mot de passe", uf, "seulement pour « utilisateur + mot de passe »")
+        row(f, 5, "Audience du jeton", ttk.Entry(f, textvariable=ovar("audience"), width=30),
+            "vide = nom du serveur")
+        row(f, 6, "Code région (IATA)", ttk.Entry(f, textvariable=ovar("iata"), width=6),
+            "3 lettres, demandé par l'analyseur")
+        stf = ttk.Frame(f)
+        stf.grid(row=7, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        self.obs_state = ttk.Label(stf, foreground="#555", text=app.worker.obs.summary())
+        self.obs_state.pack(side="left")
+        on8ar_url = "https://analyzer.on8ar.eu/#/observers"
+        on8ar_lk = tk.Label(stf, text="voir les observateurs sur analyzer.on8ar.eu", fg="#0645ad",
+                            cursor="hand2", font=(UI_FONT, 9, "underline"))
+        on8ar_lk.bind("<Button-1>", lambda e: webbrowser.open(on8ar_url))
+
+        def show_on8ar(*_):
+            if "on8ar" in self.ov["serveur"].get().lower():
+                on8ar_lk.pack(side="left", padx=(16, 0))
+            else:
+                on8ar_lk.pack_forget()
+        self.ov["serveur"].trace_add("write", show_on8ar)
+        show_on8ar()
+        ttk.Label(f, foreground="#888", wraplength=560, justify="left", text=(
+            "Seuls les paquets radio bruts sont envoyés (ce que n'importe quel récepteur capte) : les messages "
+            "privés restent chiffrés. Format compatible meshcoretomqtt / CoreScope / LetsMesh : topics "
+            "meshcore/{IATA}/{clé publique}/packets et …/status. Le jeton est signé par ton module : sa clé "
+            "privée ne le quitte jamais. Fonctionne tant que TiltoCore est connecté au module.")).grid(
+            row=8, column=0, columnspan=3, sticky="w", pady=(6, 0))
+
+        # ---- Archives
+        f = page("Archives")
+        ttk.Label(f, foreground="#555", wraplength=600, justify="left", text=(
+            "Durée de conservation des données (0 = garder tout). Le nettoyage se fait automatiquement "
+            "à la fréquence choisie, ou tout de suite avec le bouton.")).grid(row=0, column=0, columnspan=3,
+                                                                           sticky="w", pady=(0, 6))
+        rf = ttk.Frame(f)
+        spin(rf, "arch_radio_max", 0, 100000, 7).pack(side="left")
+        ttk.Label(rf, text="derniers, et pas plus vieux que").pack(side="left", padx=4)
+        spin(rf, "arch_radio_jours", 0, 3650).pack(side="left")
+        ttk.Label(rf, text="jours").pack(side="left", padx=4)
+        row(f, 1, "Paquets radio", rf, "radio.json")
+        row(f, 2, "Historique des messages", spin(f, "arch_historique_jours", 0, 3650),
+            "jours — messages plus anciens effacés (dossier historique)")
+        row(f, 3, "Voisins", spin(f, "arch_voisins_jours", 0, 3650),
+            "jours — nœuds non entendus depuis oubliés")
+        row(f, 4, "Canaux détectés", spin(f, "arch_detectes_jours", 0, 3650),
+            "jours — canaux non revus depuis oubliés")
+        row(f, 5, "Journal tiltocore.log", spin(f, "arch_journal_mo", 0, 1000),
+            "Mo — au-delà, renommé en .log.1 au démarrage")
+        row(f, 6, "Nettoyer tous les", spin(f, "arch_nettoyage_jours", 0, 365), "jours (0 = jamais automatiquement)")
+        af = ttk.Frame(f)
+        af.grid(row=7, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        self.arch_state = ttk.Label(af, foreground="#555", text=self.arch_text())
+        self.arch_state.pack(side="left")
+
+        def clean_now():
+            if any(float(self.v[k].get() or 0) > 0 for k in ("arch_historique_jours",)):
+                if not messagebox.askyesno("TiltoCore", "Les messages de l'historique plus anciens que la durée "
+                                           "choisie seront effacés définitivement. Continuer ?", parent=self.win):
+                    return
+            if self.save(close=False):
+                app.run_cleanup()
+                self.arch_state.configure(text="Nettoyage en cours…")
+        ttk.Button(af, text="Enregistrer et nettoyer maintenant", command=clean_now).pack(side="left", padx=12)
+
+        # ---- Mises à jour
+        f = page("Mises à jour")
+        f.columnconfigure(0, weight=1)
+        # 1. le programme lui-même
+        fa = ttk.LabelFrame(f, text="  TiltoCore (le programme)  ", padding=10)
+        fa.grid(row=0, column=0, sticky="we")
+        fa.columnconfigure(1, weight=1)
+        ttk.Label(fa, text="Version installée :").grid(row=0, column=0, sticky="w", pady=3)
+        ttk.Label(fa, text=VERSION, font=(UI_FONT, 10, "bold")).grid(row=0, column=1, sticky="w", padx=6)
+        up = app.app_upd
+        ttk.Label(fa, text="Dernière version :").grid(row=1, column=0, sticky="w", pady=3)
+        ttk.Label(fa, foreground="#1a7f37" if up else "#555",
+                  text=(f"{up['version']} disponible — clique « ⬆ TiltoCore {up['version']} disponible » en bas "
+                        f"de la fenêtre principale" if up else "pas de version plus récente connue")).grid(
+            row=1, column=1, sticky="w", padx=6)
+        check(fa, "maj_app_auto", "Chercher automatiquement les nouvelles versions (au démarrage puis 1 fois par "
+                                  "jour)").grid(row=2, column=0, columnspan=2, sticky="w", pady=(8, 2))
+        ttk.Label(fa, text="Dépôt GitHub :").grid(row=3, column=0, sticky="w", pady=3)
+        entry(fa, "depot_github", width=24).grid(row=3, column=1, sticky="w", padx=6)
+        ttk.Button(fa, text="Rechercher une nouvelle version maintenant",
+                   command=lambda: app.app_update_tick(force=True)).grid(row=4, column=0, columnspan=2,
+                                                                        sticky="w", pady=(8, 4))
+        ttk.Label(fa, foreground="#777", wraplength=600, justify="left", text=(
+            "Une nouvelle version est proposée, jamais installée sans ton accord : « Mettre à jour et "
+            "redémarrer » télécharge le zip publié sur GitHub, garde une copie de la version actuelle "
+            "(dossier « sauvegardes ») et ne touche pas à tes données.")).grid(row=5, column=0, columnspan=2,
+                                                                           sticky="w")
+        # 2. données partagées : liste commune des canaux, table des localités
+        fmaj = f
+        f = page("Partage")
+        f.columnconfigure(0, weight=1)
+        fd = ttk.LabelFrame(f, text="  Données partagées (GitHub, carte MeshCore)  ", padding=10)
+        fd.grid(row=0, column=0, sticky="we")
+        fd.columnconfigure(1, weight=1)
+        check(fd, "canaux_communs", "Liste commune des noms de canaux : ajouter à ma liste les noms qu'elle n'a pas "
+                                    "(au démarrage puis 1 fois par jour)").grid(row=0, column=0, columnspan=2,
+                                                                               sticky="w")
+        ttk.Label(fd, text="Dernière synchro :").grid(row=1, column=0, sticky="w", pady=3)
+        sync_lbl = ttk.Label(fd, foreground="#555", text=app.cfg.get("canaux_communs_dernier") or "jamais")
+        sync_lbl.grid(row=1, column=1, sticky="w", padx=6)
+        ttk.Button(fd, text="Synchroniser maintenant",
+                   command=lambda: app.names_sync_now(sync_lbl)).grid(row=2, column=0, sticky="w", pady=(6, 2))
+        ttk.Label(fd, foreground="#777", wraplength=600, justify="left", text=(
+            "Tes noms locaux ne sont jamais retirés ; les canaux inconnus sont réessayés avec les nouveaux "
+            "noms.")).grid(row=3, column=0, columnspan=2, sticky="w")
+        lp = os.path.join(APP_DIR, "localites.json.gz")
+        ttk.Label(fd, text="Table des localités :").grid(row=4, column=0, sticky="w", pady=(10, 3))
+        loc_lbl = ttk.Label(fd, foreground="#555", text=(
+            f"présente ({len(localites()[0])} localités)" if os.path.exists(lp) else "absente"))
+        loc_lbl.grid(row=4, column=1, sticky="w", padx=6, pady=(10, 3))
+        ttk.Button(fd, text="Retélécharger la table des localités",
+                   command=lambda: app.localites_refresh(loc_lbl)).grid(row=5, column=0, columnspan=2,
+                                                                       sticky="w", pady=(4, 2))
+        def map_link(parent, text="map.meshcore.io"):
+            lk = tk.Label(parent, text=text, fg="#0645ad", cursor="hand2", font=(UI_FONT, 9, "underline"))
+            lk.bind("<Button-1>", lambda e: webbrowser.open("https://map.meshcore.io/"))
+            return lk
+        ckf = ttk.Frame(fd)
+        ckf.grid(row=6, column=0, columnspan=2, sticky="w", pady=(12, 0))
+        check(ckf, "cles_carte", "Clés manquantes : chercher sur la carte publique MeshCore").pack(side="left")
+        map_link(ckf).pack(side="left", padx=(4, 0))
+        ttk.Label(ckf, text="les nœuds connus seulement par leur nom (tous les 3 jours)").pack(side="left", padx=(4, 0))
+        ttk.Label(fd, text="Dernière recherche :").grid(row=7, column=0, sticky="w", pady=3)
+        map_lbl = ttk.Label(fd, foreground="#555", text=app.cfg.get("cles_carte_dernier") or "jamais")
+        map_lbl.grid(row=7, column=1, sticky="w", padx=6)
+        ttk.Button(fd, text="Synchroniser les clés maintenant",
+                   command=lambda: app.map_keys_now(map_lbl)).grid(row=8, column=0, sticky="w", pady=(6, 2))
+        ttk.Label(fd, foreground="#777", wraplength=600, justify="left", text=(
+            "Lecture seule (rien n'est envoyé) ; environ 60 Mo téléchargés. Une clé n'est rattachée que si le nom "
+            "correspond à un seul nœud de la carte (ou un seul à moins de 150 km). Seuls les nœuds ajoutés à la "
+            "carte par leur propriétaire y figurent.")).grid(row=9, column=0, columnspan=2, sticky="w")
+        # 3. publication sur la carte publique MeshCore
+        fmt = ttk.Frame(f)
+        ttk.Label(fmt, text=" Publier mes modules sur la carte MeshCore (").pack(side="left")
+        map_link(fmt).pack(side="left")
+        ttk.Label(fmt, text=") ").pack(side="left")
+        fm = ttk.LabelFrame(f, labelwidget=fmt, padding=10)
+        fm.grid(row=1, column=0, sticky="we", pady=(12, 0))
+        fm.columnconfigure(1, weight=1)
+        check(fm, "carte_publier", "Publier ce compagnon et mes répéteurs sur la carte publique (1 fois par jour)").grid(
+            row=0, column=0, columnspan=2, sticky="w")
+        ttk.Label(fm, text="Mes répéteurs :").grid(row=1, column=0, sticky="nw", pady=3)
+        reps = app.cfg.setdefault("mes_repeteurs", {})
+        rl = tk.Listbox(fm, height=4, width=48, exportselection=False)
+        rl.grid(row=1, column=1, sticky="w", padx=6, pady=3)
+        rkeys = list(reps)
+        for k in rkeys:
+            rl.insert("end", f"{reps[k]}  ({k[:8]})")
+
+        def rm_rep():
+            sel = rl.curselection()
+            if sel:
+                k = rkeys.pop(sel[0])
+                reps.pop(k, None)
+                rl.delete(sel[0])
+                save_config(app.cfg)
+        ttk.Button(fm, text="Retirer de la liste", command=rm_rep).grid(row=2, column=1, sticky="w", padx=6)
+        ttk.Label(fm, text="Dernière publication :").grid(row=3, column=0, sticky="nw", pady=3)
+        pub_lbl = ttk.Frame(fm)
+        pub_lbl.grid(row=3, column=1, sticky="w", padx=6)
+        app.render_publish(pub_lbl, app.cfg)
+        ttk.Button(fm, text="Publier maintenant", command=lambda: app.map_publish_now(pub_lbl)).grid(
+            row=4, column=0, sticky="w", pady=(6, 2))
+        ttk.Label(fm, foreground="#777", wraplength=600, justify="left", text=(
+            "Comme « Add me to the Map » de l'appli mobile : l'annonce signée de chaque module (nom, type, "
+            "position, clé publique) est envoyée avec les réglages radio, la demande étant signée par ce compagnon. "
+            "« Mes répéteurs » = ceux où tu t'es connecté en administrateur. La position de tes modules devient "
+            "publique : vérifie-la (décoche pour ne rien publier).")).grid(row=5, column=0, columnspan=2, sticky="w")
+        # 4. composants techniques (information seulement) — onglet Mises à jour
+        f = fmaj
+        fl = ttk.LabelFrame(f, text="  Composants techniques : Python et librairies (avancé)  ", padding=10)
+        fl.grid(row=1, column=0, sticky="we", pady=(12, 0))
+        ttk.Label(fl, foreground="#555", wraplength=600, justify="left", text=(
+            "TiltoCore utilise des librairies Python (meshcore, bleak, pystray, pillow, qrcode, paho-mqtt) dans "
+            "des versions testées. Leurs nouvelles versions sont seulement signalées, pour information : rien "
+            "n'est installé, et tant que tout fonctionne il n'y a rien à faire. Les versions testées "
+            "arrivent avec les mises à jour de TiltoCore.")).grid(row=0, column=0, columnspan=3, sticky="w")
+        vf = ttk.Frame(fl)
+        vf.grid(row=1, column=0, columnspan=3, sticky="w", pady=(8, 2))
+        ttk.Label(vf, text="Vérifier tous les").pack(side="left")
+        spin(vf, "verif_maj_jours", 0, 365).pack(side="left", padx=6)
+        ttk.Label(vf, text="jours (0 = jamais)", foreground="#888").pack(side="left")
+        libs = [x for x in (app.cfg.get("maj_disponibles") or [])]
+        ttk.Label(fl, foreground="#777", text=(
+            "Dernier résultat : " + (", ".join(f"{x['nom']} {x['installe']} → {x['dispo']}" for x in libs)
+                                     if libs else "rien de nouveau") +
+            (f"  ({str(app.cfg.get('derniere_verif_maj', ''))[:16]})" if app.cfg.get("derniere_verif_maj")
+             else ""))).grid(row=2, column=0, columnspan=3, sticky="w", pady=2)
+        ttk.Button(fl, text="Vérifier les librairies maintenant",
+                   command=lambda: app.maybe_check_updates(force=True)).grid(row=3, column=0, columnspan=3,
+                                                                            sticky="w", pady=(6, 0))
+
+        # ---- À propos
+        f = page("À propos")
+        ttk.Label(f, text=f"TiltoCore {VERSION}", font=(UI_FONT, 16, "bold")).grid(row=0, column=0, sticky="w")
+        ttk.Label(f, text="Messagerie MeshCore pour Windows et Linux : canaux, macros, observateur MQTT,\n"
+                          "voisins, console du nœud et serveur de commandes TCP.",
+                  justify="left").grid(row=1, column=0, sticky="w", pady=(4, 10))
+        info = ttk.Frame(f)
+        info.grid(row=2, column=0, sticky="w")
+        ttk.Label(info, text="Auteur :", foreground="#555").grid(row=0, column=0, sticky="w")
+        ttk.Label(info, text=AUTEUR).grid(row=0, column=1, sticky="w", padx=6)
+        ttk.Label(info, text="Un projet :", foreground="#555").grid(row=1, column=0, sticky="w")
+        pj = tk.Label(info, text=PROJET_URL, fg="#0645ad", cursor="hand2", font=(UI_FONT, 9, "underline"))
+        pj.grid(row=1, column=1, sticky="w", padx=6)
+        pj.bind("<Button-1>", lambda e: app.open_url(PROJET_URL))
+        ttk.Label(info, text="Licence :", foreground="#555").grid(row=2, column=0, sticky="w")
+        ttk.Label(info, text=f"{LICENCE} — © 2026").grid(row=2, column=1, sticky="w", padx=6)
+        lk = tk.Label(info, text=LICENCE_URL, fg="#0645ad", cursor="hand2", font=(UI_FONT, 9, "underline"))
+        lk.grid(row=3, column=1, sticky="w", padx=6)
+        lk.bind("<Button-1>", lambda e: app.open_url(LICENCE_URL))
+        ttk.Label(info, text="Documentation :", foreground="#555").grid(row=4, column=0, sticky="w", pady=(4, 0))
+        doc = tk.Label(info, text="LISEZMOI.txt (ouvrir)", fg="#0645ad", cursor="hand2",
+                       font=(UI_FONT, 9, "underline"))
+        doc.grid(row=4, column=1, sticky="w", padx=6, pady=(4, 0))
+        doc.bind("<Button-1>", lambda e: self.open_doc())
+        ttk.Label(f, foreground="#666", justify="left", text=(
+            "Tu peux partager et adapter ce programme, en citant l'auteur, sans usage\n"
+            "commercial, et en diffusant tes modifications sous la même licence.")).grid(
+            row=4, column=0, sticky="w", pady=(8, 8))
+        try:
+            import importlib.metadata as md
+            libs = ", ".join(f"{p} {md.version(p)}" for p in ("meshcore", "bleak"))
+        except Exception:
+            libs = ""
+        ttk.Label(f, foreground="#888", text=f"Python {sys.version.split()[0]}" + (f" — {libs}" if libs else "")).grid(
+            row=5, column=0, sticky="w")
+        ttk.Label(f, foreground="#888", text=f"Dossier : {APP_DIR}").grid(row=6, column=0, sticky="w")
+        ttk.Label(f, foreground="#888", text=f"Données du module : {DATA_DIR}"
+                  + (f"  ({MODULE_INFO.get('nom', '')})" if MODULE_INFO else "")).grid(row=7, column=0, sticky="w")
+
+        b = ttk.Frame(w, padding=(8, 0, 8, 8))
+        b.pack(fill="x")
+        self.msg = ttk.Label(b, foreground="#1a7f37")
+        self.msg.pack(side="left")
+        ttk.Button(b, text="Fermer", command=w.destroy).pack(side="right")
+        ttk.Button(b, text="Enregistrer", command=self.save).pack(side="right", padx=6)
+
+    def open_doc(self):
+        path = os.path.join(APP_DIR, "LISEZMOI.txt")
+        if not os.path.exists(path):
+            messagebox.showinfo("TiltoCore", f"Fichier introuvable :\n{path}", parent=self.win)
+            return
+        try:
+            if IS_WIN:
+                os.startfile(path)              # Windows : éditeur associé (Bloc-notes…)
+            else:
+                import subprocess
+                subprocess.Popen(["xdg-open" if IS_LINUX else "open", path])
+        except (AttributeError, FileNotFoundError):
+            webbrowser.open(path)
+        except OSError:
+            try:
+                import subprocess
+                subprocess.Popen(["notepad.exe", path])
+            except Exception as e:
+                messagebox.showerror("TiltoCore", f"Impossible d'ouvrir {path} : {e}", parent=self.win)
+
+    def arch_text(self):
+        last = self.app.cfg.get("arch_dernier_nettoyage") or ""
+        return f"Dernier nettoyage : {last[:16]}" if last else "Aucun nettoyage effectué pour l'instant."
+
+    def save(self, close=False):
+        cfg, app = self.app.cfg, self.app
+        ints = {"hash_octets", "verif_messages_minutes", "tcp_port", "verif_maj_jours", "arch_radio_max",
+                "arch_radio_jours", "arch_historique_jours", "arch_voisins_jours", "arch_detectes_jours",
+                "arch_journal_mo", "arch_nettoyage_jours"}
+        before = {k: cfg.get(k) for k in ("hash_octets",)}
+        tcp_before = {k: cfg.get(k) for k in ("tcp_actif", "tcp_port", "tcp_ecoute", "tcp_motdepasse")}
+        for k, var in self.v.items():
+            val = var.get()
+            if k in ints:
+                try:
+                    val = int(str(val).strip())
+                except ValueError:
+                    messagebox.showerror("TiltoCore", f"Valeur invalide pour « {k} ».", parent=self.win)
+                    return
+            elif isinstance(val, str):
+                val = val.strip()
+            if k == "notif_quand":
+                val = next((code for code, lbl in self.quand_labels.items() if lbl == val), "sans_focus")
+            cfg[k] = val
+        save_config(cfg)
+        # application immédiate de ce qui peut l'être
+        app.worker.poll_minutes = float(cfg.get("verif_messages_minutes") or 0)
+        app.worker.radio.set_max(cfg.get("arch_radio_max", RadioLog.MAX))
+        app.redraw_list()
+        if app.cur and app.cur.startswith("det:") and not app.entry(app.cur):
+            k = app.pick_default()
+            if k:
+                app.show_channel(k)
+        if bool(cfg.get("tri_envoi")) != bool(app.tri_var.get()):
+            app.tri_var.set(bool(cfg.get("tri_envoi")))
+            app.render()
+        # observateur MQTT
+        oc = {}
+        for k, var in self.ov.items():
+            val = var.get()
+            if k == "auth":
+                val = next((code for code, lbl in self.auth_labels.items() if lbl == val), "jeton")
+            elif k == "port":
+                try:
+                    val = int(str(val).strip())
+                except ValueError:
+                    messagebox.showerror("TiltoCore", "Port de l'observateur invalide.", parent=self.win)
+                    return
+            elif isinstance(val, str):
+                val = val.strip()
+            oc[k] = val
+        oc["iata"] = oc.get("iata", "").upper()
+        old_obs = dict(OBS_DEFAULT)
+        old_obs.update(cfg.get("observateur") or {})
+        merged = dict(old_obs)
+        merged.update(oc)
+        if merged != old_obs or not cfg.get("observateur"):
+            cfg["observateur"] = merged
+            save_config(cfg)
+            app.worker.submit(app.worker.obs.apply(merged))
+        if any(cfg.get(k) != v for k, v in tcp_before.items()):
+            app.start_tcp()
+        if IS_WIN or IS_LINUX:
+            want = bool(cfg.get("demarrage_windows"))
+            cmd = autostart_command(bool(cfg.get("demarrage_reduit", True)))
+            if (autostart_get() or "") != (cmd if want else ""):
+                try:
+                    autostart_set(want, bool(cfg.get("demarrage_reduit", True)))
+                except OSError as e:
+                    messagebox.showerror("TiltoCore", f"Démarrage automatique impossible à régler : {e}",
+                                         parent=self.win)
+        restart = any(cfg.get(k) != v for k, v in before.items())
+        self.msg.configure(text="Enregistré." + (" Certains changements demandent de relancer TiltoCore."
+                                                 if restart else ""),
+                           foreground="#a15c00" if restart else "#1a7f37")
+        return True

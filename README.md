@@ -50,6 +50,14 @@ Un projet [Tchiniss.net](https://tchiniss.net/) — Tilto / Pascal Duc.
 
 Le mode d'emploi complet est dans [LISEZMOI.txt](LISEZMOI.txt).
 
+## Fichiers du programme
+
+`tiltocore.pyw` est le fichier à lancer (fenêtre principale). Les autres parties sont dans des
+fichiers séparés du même dossier : `tc_commun.py` (base commune), `tc_carte.py` (carte MeshCore,
+clés privées), `tc_firmware.py` (mise à jour firmware, DFU), `tc_localites.py`, `tc_mqtt.py`
+(observateur MQTT), `tc_repeteur.py` (administration d'un répéteur), `tc_reglages.py` (réglages)
+et `tc_fiches.py` (fiche d'un nœud, voisins, mon nœud).
+
 ## Licence
 
 [CC BY-NC-SA 4.0](LICENCE.txt) — usage non commercial, partage dans les mêmes conditions,

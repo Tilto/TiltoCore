@@ -1,4 +1,12 @@
-TiltoCore 1.6.3 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.7.0 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+
+NOUVEAUTES 1.7.0 : Programme decoupe en plusieurs fichiers (a garder ensemble dans le dossier) :
+  tiltocore.pyw (fichier a lancer, fenetre principale) + tc_commun.py, tc_carte.py (carte,
+  cles privees), tc_firmware.py (mise a jour firmware, DFU), tc_localites.py, tc_mqtt.py
+  (observateur), tc_repeteur.py (administration d'un repeteur), tc_reglages.py (reglages),
+  tc_fiches.py (fiche d'un noeud, voisins, mon noeud). La mise a jour automatique installe
+  tous les fichiers. Fenetre Firmware : la ligne du bootloader OTAFIX indique la derniere
+  version meme avant le choix de la carte.
 
 NOUVEAUTES 1.6.3 : Bouton "+ Contact" : ajout d'un contact au module depuis un lien
   meshcore://contact/add?..., une carte de visite meshcore://... ou une cle publique, puis

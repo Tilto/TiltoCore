@@ -1,0 +1,1278 @@
+"""TiltoCore — Fiches et fenêtres de détail : fiche d'un nœud (NodeInfoWindow), voisins, mon nœud, relais d'un émetteur.
+
+Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
+tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
+(c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
+"""
+from tc_commun import *  # noqa: F401,F403
+
+
+def node_info_by_name(app, name):
+    """Fiche d'un nœud d'après son nom ; s'il n'est pas encore connu (pas d'annonce reçue),
+    fiche minimale quand même, pour pouvoir y mettre une note."""
+    nodes, _, _, _ = app.worker.nb.snapshot()
+    cands = [k for k, n in nodes.items() if n.get("nom") == name]
+    if cands:
+        cands.sort(key=lambda k: nodes[k].get("derniere") or "", reverse=True)   # le plus récent
+        NodeInfoWindow(app, cands[0])
+    else:
+        NodeInfoWindow(app, None, None, display_name=name)
+
+
+def _reuse_window(app, key):
+    """Fenêtre de détail déjà ouverte pour ce nœud : la remettre au premier plan au lieu d'en ouvrir une autre."""
+    reg = app.__dict__.setdefault("detail_wins", {})
+    w = reg.get(key)
+    if w is not None and w.win.winfo_exists():
+        w.win.deiconify()
+        w.win.lift()
+        w.win.focus_force()
+        return True
+    reg.pop(key, None)
+    return False
+
+
+def open_sender_relays(app, sender):
+    sender = app.worker.nb.alias_map().get(sender.lower(), sender)
+    key = ("relais_de", sender)
+    if not _reuse_window(app, key):
+        app.detail_wins[key] = SenderRelaysWindow(app, sender)
+
+
+def open_repeater_senders(app, rid, name):
+    key = ("emetteurs", (rid or "").lower()[:2 * app.worker.nb.hb])
+    if not _reuse_window(app, key):
+        app.detail_wins[key] = RepeaterSendersWindow(app, rid, name)
+
+
+class SenderRelaysWindow:
+    """Relais par lesquels un émetteur passe en premier (où il émet le plus souvent)."""
+
+    def __init__(self, app, sender):
+        self.app = app
+        w = self.win = tk.Toplevel(app.root)
+        sender = app.worker.nb.alias_map().get(sender.lower(), sender)     # ancien nom → nom actuel
+        w.title(f"TiltoCore — relais utilisés par {sender}")
+        w.geometry("820x400")
+        first = {}                     # (texte) -> set des 1ers relais vus pour ce message
+        dates = {}
+        for de, texte, hops, date, canal in channel_observations(app):
+            if de != sender or not hops:
+                continue
+            h = hops[0].lower()
+            first.setdefault(texte or "", set()).add(h)
+            dates[h] = max(dates.get(h, ""), date or "")
+        stats = {}
+        for hs in first.values():
+            for h in hs:
+                stats[h] = stats.get(h, 0) + 1
+        rows = sorted(stats.items(), key=lambda kv: -kv[1])
+        total = len(first)
+        ttk.Label(w, padding=(8, 8, 8, 4), wraplength=790, justify="left", text=(
+            f"Premiers relais des messages de {name_with_old(app, sender)} : le répéteur qui a reçu son message en direct (saut zéro). "
+            "Celui qui revient le plus est le plus proche de lui. Un message capté par plusieurs chemins compte "
+            "une fois par relais.")).pack(anchor="w")
+        fr = ttk.Frame(w, padding=(8, 0, 8, 4))
+        fr.pack(fill="both", expand=True)
+        cols = (("id", "ID", 70), ("nom", "Relais", 380), ("n", "Messages", 80), ("pc", "%", 60),
+                ("d", "Dernier", 130))
+        t = self.tree = ttk.Treeview(fr, columns=[c[0] for c in cols], show="headings")
+        for cid, title, wd in cols:
+            t.heading(cid, text=title, anchor="w")
+            t.column(cid, width=wd, anchor="w" if cid in ("nom", "d", "id") else "center", stretch=(cid == "nom"))
+        t.pack(side="left", fill="both", expand=True)
+        sb = ttk.Scrollbar(fr, orient="vertical", command=t.yview)
+        sb.pack(side="left", fill="y")
+        t.configure(yscrollcommand=sb.set)
+        nb = app.worker.nb
+        self.names = {}
+        for h, n in rows:
+            names = nb.names_for(h)
+            if not names and nb.link_prefix(h):     # inconnu ici, connu ailleurs : relié
+                nb.save(force=True)
+                names = nb.names_for(h)
+            if not names:                            # plusieurs possibilités ailleurs
+                fn = foreign_names(h)
+                names = [x + " (autre module)" for x in fn]
+            nm = " / ".join(names[:3]) + (f" (+{len(names) - 3})" if len(names) > 3 else "") if names else "(inconnu)"
+            self.names[h] = nm if names else f"relais {h}"
+            t.insert("", "end", iid=h, values=(h, nm, n, f"{100 * n / total:.0f}" if total else "",
+                                               dates.get(h, "")[:16]))
+        t.bind("<Double-1>", self.open_relay)
+        t.bind("<Button-3>", self.popup)
+        bot = ttk.Frame(w, padding=8)
+        bot.pack(fill="x")
+        ttk.Label(bot, foreground="#777", text=(f"{total} message(s) de {sender} avec chemin connu" if total else
+                                                f"Aucun message de {sender} avec chemin connu pour l'instant "
+                                                "(messages reçus en direct, sans relais, ou pas encore reçus).")
+                  ).pack(side="left")
+        ttk.Label(bot, foreground="#888", text="Double-clic : émetteurs partis par ce relais").pack(side="left",
+                                                                                                   padx=12)
+        ttk.Button(bot, text="Fermer", command=w.destroy).pack(side="right")
+
+    def open_relay(self, _e=None):
+        sel = self.tree.selection()
+        if sel:
+            open_repeater_senders(self.app, sel[0], self.names.get(sel[0], sel[0]))
+
+    def popup(self, e):
+        iid = self.tree.identify_row(e.y)
+        if not iid:
+            return
+        self.tree.selection_set(iid)
+        mnu = tk.Menu(self.win, tearoff=0)
+        mnu.add_command(label="Infos…", command=lambda: node_info_by_id(self.app, iid))
+        mnu.add_command(label="Émetteurs partis par ce relais…", command=self.open_relay)
+        mnu.tk_popup(e.x_root, e.y_root)
+
+
+class RepeaterSendersWindow:
+    """Compagnons dont les messages sont partis par ce répéteur (1er saut) : aide à trouver son propriétaire."""
+
+    def __init__(self, app, key, name):
+        self.app = app
+        w = self.win = tk.Toplevel(app.root)
+        w.title(f"TiltoCore — émetteurs passés par {name}")
+        w.geometry("860x440")
+        key = (key or "").lower()          # clé publique complète, ou seulement l'ID vu dans les chemins
+        msgs_seen = {}                         # (émetteur, texte) -> infos agrégées sur toutes les copies
+
+        def same(h):
+            return key.startswith(h) or h.startswith(key)
+
+        def count(de, texte, chemin, date, canal):
+            if not de or not chemin:
+                return
+            hops = [h.lower() for h in chemin if h]
+            if not hops or not any(same(h) for h in hops):
+                return
+            m = msgs_seen.setdefault((de, texte or ""), {"premier": False, "date": "", "canal": canal})
+            m["premier"] = m["premier"] or same(hops[0])
+            m["date"] = max(m["date"], date or "")
+        for de, texte, hops, date, canal in channel_observations(app):
+            count(de, texte, hops, date, canal)
+        me = app.worker.my_name or ""
+        me = app.worker.nb.alias_map().get(me.lower(), me)
+        stats = {}
+        for (de, _), m in msgs_seen.items():
+            label = f"toi ({de})" if me and de == me else name_with_old(app, de)
+            st = stats.setdefault(label, {"premier": 0, "via": 0, "dernier": "", "canaux": set(), "nom": de})
+            st["via"] += 1
+            st["premier"] += 1 if m["premier"] else 0
+            st["dernier"] = max(st["dernier"], m["date"])
+            if m["canal"]:
+                st["canaux"].add(m["canal"])
+        rows = sorted(stats.items(), key=lambda kv: (-kv[1]["premier"], -kv[1]["via"], kv[0].lower()))
+
+        ttk.Label(w, padding=(8, 8, 8, 4), wraplength=830, justify="left", text=(
+            f"Émetteurs dont {name} (ID {key[:2 * app.worker.nb.hb]}) a été le 1er relais : leur message est "
+            "parti d'eux et a été reçu en direct (saut zéro) par ce répéteur. Ce sont ses voisins directs ; "
+            "celui qui en a le plus est le plus probablement son propriétaire. Basé sur l'historique et les "
+            "canaux détectés ; les identifiants courts peuvent correspondre à plusieurs répéteurs.")).pack(anchor="w")
+        fr = ttk.Frame(w, padding=(8, 0, 8, 4))
+        fr.pack(fill="both", expand=True)
+        cols = (("de", "Émetteur", 220), ("p", "1er saut", 70), ("v", "Via (total)", 90),
+                ("d", "Dernier message", 130), ("c", "Canaux", 300))
+        t = ttk.Treeview(fr, columns=[c[0] for c in cols], show="headings")
+        for cid, title, wd in cols:
+            t.heading(cid, text=title, anchor="w")
+            t.column(cid, width=wd, anchor="w" if cid in ("de", "c", "d") else "center", stretch=(cid == "c"))
+        t.pack(side="left", fill="both", expand=True)
+        sb = ttk.Scrollbar(fr, orient="vertical", command=t.yview)
+        sb.pack(side="left", fill="y")
+        t.configure(yscrollcommand=sb.set)
+        self.tree, self.sender_names = t, {}
+
+        def popup(e):
+            iid = t.identify_row(e.y)
+            if not iid or iid not in self.sender_names:
+                return
+            t.selection_set(iid)
+            nm = self.sender_names[iid]
+            mnu = tk.Menu(w, tearoff=0)
+            mnu.add_command(label="Infos…", command=lambda: node_info_by_name(app, nm))
+            mnu.add_command(label="Relais d'où il émet le plus souvent…",
+                            command=lambda: open_sender_relays(app, nm))
+            mnu.tk_popup(e.x_root, e.y_root)
+        t.bind("<Button-3>", popup)
+        t.bind("<Double-1>", lambda e: (lambda s: open_sender_relays(app, self.sender_names[s[0]])
+                                        if s else None)(t.selection()))
+        bot = ttk.Frame(w, padding=8)
+        bot.pack(fill="x")
+        allv = tk.BooleanVar(value=False)
+        info = ttk.Label(bot, foreground="#777", wraplength=520, justify="left")
+
+        def fill():
+            t.delete(*t.get_children())
+            shown = [(de, s) for de, s in rows if allv.get() or s["premier"]]
+            for i, (de, s) in enumerate(shown):
+                iid = f"s{i}"
+                self.sender_names[iid] = s["nom"]
+                t.insert("", "end", iid=iid, values=(de, s["premier"], s["via"], s["dernier"][:16],
+                                                     ", ".join(sorted(s["canaux"]))))
+            if shown:
+                info.configure(text=f"{len(shown)} émetteur(s)")
+            elif rows:
+                info.configure(text=f"Aucun émetteur ne l'a eu en 1er saut ({len(rows)} passent par lui plus loin "
+                                    "dans le chemin). Normal pour un répéteur qui relaie surtout vers toi, "
+                                    "comme ton propre répéteur : il est le dernier relais avant ton module.")
+            else:
+                info.configure(text="Aucun message de canal reçu par ce répéteur pour l'instant.")
+        ttk.Checkbutton(bot, text="Afficher aussi les messages où il n'est pas le 1er saut", variable=allv,
+                        command=fill).pack(side="left")
+        info.pack(side="left", padx=10)
+        ttk.Button(bot, text="Fermer", command=w.destroy).pack(side="right")
+        fill()
+
+
+class NodeInfoWindow:
+    """Infos sur un nœud du réseau + lien et QR code pour l'ajouter comme contact."""
+
+    def lieu_row(self, left, r, app, name, n, nodes, direct):
+        """Ligne « Localité » : d'après le nom (PAYS-CODE-…) et/ou la position GPS, sans service externe."""
+        ref = reference_position(app, nodes, direct)[0]
+        parts = []
+        dn = lieu_du_nom(app, name)
+        pg = lieu_proche(n.get("lat"), n.get("lon")) if n.get("lat") and n.get("lon") else None
+        if dn and dn[1]:
+            key, nm, la, lo, perso = dn
+            cc = key[:2]
+            txt = f"{nom_lieu(app, ref, cc, nm)} — d'après le nom ({key}" + (", corrigé" if perso else "") + ")"
+            if pg and la is not None:
+                try:
+                    far = distance_km((float(n["lat"]), float(n["lon"])), (la, lo))
+                except (TypeError, ValueError):
+                    far = 0
+                if far > 15:
+                    txt += (f" ; ⚠ la position GPS est à {fmt_km(far)} de là" +
+                            (" : code local ? clique sur « corriger »" if far > 30 and not perso else ""))
+            parts.append(txt)
+        elif dn:
+            parts.append(f"code {dn[0]} inconnu dans la table des localités")
+        if pg:
+            cc, nm, d = pg
+            same = dn and dn[1] and nm.lower() == dn[1].lower()
+            if not same:
+                parts.append(("près de " if d >= 1 else "") + nom_lieu(app, ref, cc, nm)
+                             + (f" ({fmt_km(d)})" if d >= 1 else "") + " — d'après la position GPS")
+            else:
+                parts[-1] = parts[-1].replace(" — d'après le nom", " — d'après le nom et la position GPS")
+        if not parts:
+            return
+        ttk.Label(left, text="Localité :", foreground="#555").grid(row=r, column=0, sticky="nw", pady=1)
+        lf = ttk.Frame(left)
+        lf.grid(row=r, column=1, sticky="w", padx=6, pady=1)
+        ttk.Label(lf, text="\n".join(parts), justify="left").pack(side="left")
+        if dn:
+            fix = tk.Label(lf, text="corriger", fg="#0645ad", cursor="hand2", font=(UI_FONT, 8, "underline"))
+            fix.pack(side="left", padx=(8, 0), anchor="n")
+            fix.bind("<Button-1>", lambda e, k=dn[0]: self.fix_lieu(app, k, dn[1] or ""))
+
+    def priv_ui(self, key):
+        has = key.lower() in priv_keys_load()
+        self.btn_priv.configure(text="Modifier la clé privée…" if has else "Ajouter la clé privée…")
+        self.lbl_priv.configure(text="clé privée enregistrée (publication sur la carte)" if has else "")
+
+    def edit_priv(self, app, key, name):
+        """Clé privée de ce nœud (le mien) : vérifiée (elle doit donner cette clé publique), gardée dans
+        cles_privees.json, sur ce PC uniquement."""
+        key = key.lower()
+        d = priv_keys_load()
+        dlg = tk.Toplevel(self.win)
+        dlg.title(f"Clé privée — {name}")
+        dlg.transient(self.win)
+        dlg.grab_set()
+        fr = ttk.Frame(dlg, padding=10)
+        fr.pack(fill="both", expand=True)
+        ttk.Label(fr, wraplength=520, justify="left", text=(
+            f"Clé privée de {name} (128 caractères hexadécimaux, tels qu'exportés par MeshCore). Elle sert à publier "
+            "ce nœud sur la carte publique sans être à portée. Gardée seulement sur ce PC (cles_privees.json), jamais "
+            "envoyée : seules les signatures le sont.")).pack(anchor="w")
+        ent = ttk.Entry(fr, width=70, show="•", font=(MONO_FONT, 9))
+        ent.pack(fill="x", pady=(8, 2))
+        if key in d:
+            ent.insert(0, d[key].get("prive", ""))
+        sv = tk.BooleanVar(value=False)
+        ttk.Checkbutton(fr, text="Afficher", variable=sv,
+                        command=lambda: ent.configure(show="" if sv.get() else "•")).pack(anchor="w")
+        msg = ttk.Label(fr, text="", foreground="#c00000", wraplength=520)
+        msg.pack(anchor="w", pady=(4, 0))
+        b = ttk.Frame(fr)
+        b.pack(anchor="w", pady=(8, 0))
+
+        def ok():
+            v = re.sub(r"[^0-9a-fA-F]", "", ent.get()).lower()
+            try:
+                pub = ed_expand(v)[2].hex()
+            except ValueError as e:
+                msg.configure(text=str(e))
+                return
+            if pub != key:
+                msg.configure(text=f"Cette clé privée correspond à la clé publique {pub[:12]}…, pas à celle de ce "
+                                   f"nœud ({key[:12]}…).")
+                return
+            d2 = priv_keys_load()
+            d2[key] = {"prive": v, "nom": name}
+            priv_keys_save(d2)
+            log.info("Clé privée enregistrée pour %s", name)
+            dlg.destroy()
+            self.priv_ui(key)
+
+        def delete():
+            if messagebox.askyesno("TiltoCore", f"Oublier la clé privée de {name} ?", parent=dlg):
+                d2 = priv_keys_load()
+                d2.pop(key, None)
+                priv_keys_save(d2)
+                dlg.destroy()
+                self.priv_ui(key)
+        ttk.Button(b, text="Enregistrer", command=ok).pack(side="left")
+        if key in d:
+            ttk.Button(b, text="Supprimer", command=delete).pack(side="left", padx=4)
+        ttk.Button(b, text="Annuler", command=dlg.destroy).pack(side="left", padx=4)
+        ent.focus_set()
+
+    def fix_lieu(self, app, key, cur):
+        v = simpledialog.askstring("TiltoCore", f"Localité pour le code {key} (vide = table officielle) :",
+                                   initialvalue=cur, parent=self.win)
+        if v is None:
+            return
+        d = app.cfg.setdefault("codes_lieux", {})
+        if v.strip():
+            d[key] = v.strip()
+        else:
+            d.pop(key, None)
+        save_config(app.cfg)
+        messagebox.showinfo("TiltoCore", f"{key} = {v.strip() or 'table officielle'}\n"
+                            "(pris en compte à la prochaine ouverture d'une fiche)", parent=self.win)
+
+    def __init__(self, app, node_id, direct_id=None, display_name=None):
+        self.app = app
+        nb = app.worker.nb
+        nodes, direct, _, _ = nb.snapshot()
+        n = nodes.get(node_id, {}) if node_id else {}
+        if not n.get("cle"):                   # inconnu ici : connu par un autre module / la radio ? → relier
+            nm = n.get("nom") or display_name
+            pre = direct_id if direct_id and not direct_id.startswith("nom:") else None
+            if not pre and node_id and not node_id.startswith("nom:"):
+                pre = node_id
+            try:
+                k2 = (nb.link_name(nm) if nm and nm != pre else None) or (nb.link_prefix(pre) if pre else None)
+            except Exception:
+                log.exception("Jonction fiche")
+                k2 = None
+            if k2:
+                nb.save(force=True)
+                nodes, direct, _, _ = nb.snapshot()
+                node_id, n = k2, nodes.get(k2, {})
+        d = direct.get(direct_id) if direct_id else None
+        if d is None and n.get("cle"):
+            d = direct.get(n["cle"][:2 * nb.hb])
+        key = n.get("cle", "")
+        mine = ((app.worker.mc.self_info or {}).get("public_key", "") if app.worker.mc else "") or MODULE_INFO.get("cle", "")
+        if not key and mine and node_id and node_id.lower() == mine.lower():
+            key = mine
+            display_name = display_name or MODULE_INFO.get("nom") or app.worker.my_name
+        name = n.get("nom") or (d or {}).get("nom") or display_name or (direct_id or "?")
+        typ = n.get("type")
+        is_mine = bool(key and mine and key.lower() == mine.lower())
+        if is_mine and typ is None:
+            typ = 1                            # le compagnon actif lui-même
+        w = self.win = tk.Toplevel(app.root)
+        w.title(f"TiltoCore — {name}")
+        w.resizable(False, False)
+        body = ttk.Frame(w, padding=10)
+        body.pack(fill="both", expand=True)
+        left = ttk.Frame(body)
+        left.grid(row=0, column=0, sticky="nw")
+        right = ttk.Frame(body)
+        right.grid(row=0, column=1, sticky="n", padx=(16, 0))
+
+        def fmt(v, unit=""):
+            return "—" if v is None or v == "" else (f"{v:g}{unit}" if isinstance(v, float) else f"{v}{unit}")
+        sauts = []
+        if n.get("sauts") is not None:
+            sauts.append(f"dernier paquet : {n['sauts']}")
+        if n.get("sauts_min") is not None:
+            sauts.append(f"minimum : {n['sauts_min']}")
+        if n.get("sauts_route") is not None:
+            sauts.append(f"route du module : {n['sauts_route']}")
+        rows = [("Nom", name)]
+        if n.get("anciens_noms"):
+            rows.append(("Anciens noms", ", ".join(n["anciens_noms"])))
+        if n.get("noms_rapproches"):
+            rows.append(("Vu aussi sous", ", ".join(n["noms_rapproches"]) + "  (rapproché d'après le nom)"))
+        rows += [
+            ("Type", NODE_TYPES.get(typ, "inconnu")),
+            ("ID", key[:2 * nb.hb] if key else (direct_id or "—")),
+            ("Clé publique", key or "inconnue (nœud vu seulement par ses messages)"),
+            ("Sauts", ", ".join(sauts) or "—"),
+            ("SNR (dernier saut)", fmt(n.get("snr", (d or {}).get("snr")), " dB")),
+            ("RSSI (dernier saut)", fmt(n.get("rssi", (d or {}).get("rssi")), " dBm")),
+        ]
+        if d:
+            moy = d["snr_total"] / d["snr_nb"] if d.get("snr_nb") else None
+            src = ", ".join(x for x in ("radio" if d.get("paquets") else "",
+                                        "contact (route directe)" if d.get("route_directe") else "") if x)
+            rows.append(("Voisin direct", f"oui — {d.get('paquets', 0)} paquet(s), SNR moyen "
+                                          f"{fmt(round(moy, 1) if moy is not None else None, ' dB')} ({src})"))
+        else:
+            rows.append(("Voisin direct", "non observé"))
+        rows += [
+            ("Première réception", n.get("premiere") or (d or {}).get("premiere") or "—"),
+            ("Dernière réception", n.get("derniere") or (d or {}).get("derniere") or "—"),
+            ("Dernière annonce", n.get("derniere_annonce") or "—"),
+            ("Paquets reçus", fmt(n.get("paquets"))),
+            ("Sources", ", ".join(n.get("sources", [])) or "—"),
+        ]
+        for i, (k, v) in enumerate(rows):
+            ttk.Label(left, text=k + " :", foreground="#555").grid(row=i, column=0, sticky="nw", pady=1)
+            if k == "Clé publique" and key:
+                e = ttk.Entry(left, width=66)
+                e.insert(0, key)
+                e.configure(state="readonly")
+                e.grid(row=i, column=1, sticky="w", padx=6, pady=1)
+            else:
+                SelLabel(left, text=v, wraplength=460).grid(row=i, column=1, sticky="nw", padx=6, pady=1)
+        r = len(rows)
+        # ---- note libre (commentaire, adresse, contact…)
+        ident = direct_id or (node_id if node_id and not node_id.startswith("nom:") else None) or name
+        self.note_key = ("cle:" + key.lower()) if key else ("id:" + ident.lower())
+        self.note_name = name
+        nt = load_notes().get(self.note_key) or load_notes().get("id:nom:" + name.lower()) or {}
+        self.note_old_keys = []
+        if key:                                # note prise avant que la clé soit connue (par ID ou par nom)
+            allnotes = load_notes()
+            for k2 in ["id:" + key[:2 * nb.hb], "id:" + name.lower(), "id:nom:" + name.lower()] + \
+                      ["id:" + o.lower() for o in n.get("anciens_noms", [])]:
+                if k2 in allnotes:
+                    self.note_old_keys.append(k2)
+                    if not nt:
+                        nt = allnotes[k2]
+                    elif allnotes[k2].get("note") and allnotes[k2]["note"] not in nt.get("note", ""):
+                        nt = dict(nt, note=nt.get("note", "") + "\n" + allnotes[k2]["note"])
+        self.note_saved = nt.get("note", "")
+        ttk.Label(left, text="Note :", foreground="#555").grid(row=r, column=0, sticky="nw", pady=(6, 1))
+        nf = ttk.Frame(left)
+        nf.grid(row=r, column=1, sticky="we", padx=6, pady=(6, 1))
+        self.note = tk.Text(nf, width=66, height=4, wrap="word", font=(UI_FONT, 9), undo=True)
+        self.note.pack(fill="x")
+        self.note.insert("1.0", self.note_saved)
+        nb_bar = ttk.Frame(nf)
+        nb_bar.pack(fill="x", pady=(2, 0))
+        ttk.Button(nb_bar, text="Enregistrer la note", command=self.save_note).pack(side="left")
+        self.note_msg = ttk.Label(nb_bar, foreground="#888",
+                                  text=f"modifiée le {nt['modifiee'][:16]}" if nt.get("modifiee") else
+                                  "commentaire, adresse, contact… (gardée dans notes.json)")
+        self.note_msg.pack(side="left", padx=6)
+        w.protocol("WM_DELETE_WINDOW", self.close)
+        r += 1
+        if n.get("lat") and n.get("lon"):
+            ttk.Label(left, text="Position :", foreground="#555").grid(row=r, column=0, sticky="w", pady=1)
+            pos = f"{n['lat']:.5f}, {n['lon']:.5f}"
+            pf = ttk.Frame(left)
+            pf.grid(row=r, column=1, sticky="w", padx=6, pady=1)
+            lk = tk.Label(pf, text=pos + "  (voir la carte)", fg="#0645ad", cursor="hand2",
+                          font=(UI_FONT, 9, "underline"))
+            lk.pack(side="left")
+            url = (f"https://www.openstreetmap.org/?mlat={n['lat']}&mlon={n['lon']}#map=14/{n['lat']}/{n['lon']}"
+                   if app.cfg.get("carte") == "osm" else f"https://www.google.com/maps?q={n['lat']},{n['lon']}")
+            lk.bind("<Button-1>", lambda e, u=url: app.open_url(u))
+            ref, ref_lbl = reference_position(app, nodes, direct)
+            if ref:
+                try:
+                    dist = distance_km(ref, (float(n["lat"]), float(n["lon"])))
+                    ttk.Label(pf, text=f"—  {fmt_km(dist)} à vol d'oiseau de {ref_lbl}",
+                              foreground="#555").pack(side="left", padx=(8, 0))
+                except (TypeError, ValueError):
+                    pass
+            r += 1
+
+        self.lieu_row(left, r, app, name, n, nodes, direct)
+        r += 1
+
+        ttk.Label(left, text="Lien contact :", foreground="#555").grid(row=r, column=0, sticky="nw", pady=(8, 1))
+        lf = ttk.Frame(left)
+        lf.grid(row=r, column=1, sticky="we", padx=6, pady=(8, 1))
+        self.url = contact_url(name, key, typ) if key else ""
+        ent = ttk.Entry(lf, width=66)
+        ent.insert(0, self.url or "indisponible : clé publique inconnue")
+        ent.configure(state="readonly")
+        ent.pack(fill="x")
+        bf = ttk.Frame(lf)
+        bf.pack(anchor="w", pady=4)
+        b1 = ttk.Button(bf, text="Copier le lien", command=self.copy)
+        b1.pack(side="left")
+        b2 = ttk.Button(bf, text="Enregistrer le QR (PNG)…", command=lambda: self.save_png(name))
+        b2.pack(side="left", padx=4)
+        self.copied = ttk.Label(bf, text="", foreground="#1a7f37")
+        self.copied.pack(side="left", padx=4)
+        rid = key or (direct_id if direct_id and not direct_id.startswith("nom:") else "")
+        if rid and typ not in (1, 4):          # répéteur, room server ou type inconnu (vu seulement en relais)
+            rbf = ttk.Frame(left)
+            rbf.grid(row=r + 1, column=1, sticky="w", padx=6, pady=(4, 1))
+            ttk.Button(rbf, text="Émetteurs partis par ce répéteur (trouver le propriétaire)…",
+                       command=lambda: open_repeater_senders(app, rid, name)).pack(side="left")
+            if key and typ in (2, 3):
+                ttk.Button(rbf, text="Configuration (admin)…",
+                           command=lambda: open_repeater_admin(app, key, name, typ)).pack(side="left", padx=(6, 0))
+                ttk.Button(rbf, text="Firmware…", command=lambda: FirmwareWindow.open(
+                    app, {}, role="room_server" if typ == 3 else "repeater",
+                    repeater={"key": key, "name": name, "typ": typ})).pack(side="left", padx=(6, 0))
+            if key and typ == 3:
+                ttk.Button(rbf, text="Message privé…",
+                           command=lambda: app.open_private(key, name)).pack(side="left", padx=(6, 0))
+        elif typ == 1 or (typ is None and not key and name and name != "?"):
+            # compagnon (ou émetteur connu par son nom) : par quel relais il arrive
+            cbf = ttk.Frame(left)
+            cbf.grid(row=r + 1, column=1, sticky="w", padx=6, pady=(4, 1))
+            ttk.Button(cbf, text="Relais d'où il émet le plus souvent…",
+                       command=lambda: open_sender_relays(app, name)).pack(side="left")
+            if is_mine:
+                ttk.Button(cbf, text="Firmware…", command=lambda: open_own_firmware(app)).pack(side="left", padx=(6, 0))
+            elif key:
+                ttk.Button(cbf, text="Message privé…",
+                           command=lambda: app.open_private(key, name)).pack(side="left", padx=(6, 0))
+        if key and len(key) == 64:             # clé privée de MES nœuds (publication sur la carte)
+            pk = ttk.Frame(left)
+            pk.grid(row=r + 3, column=1, sticky="w", padx=6, pady=(4, 1))
+            self.btn_priv = ttk.Button(pk, command=lambda: self.edit_priv(app, key, name))
+            self.btn_priv.pack(side="left")
+            self.lbl_priv = ttk.Label(pk, foreground="#777")
+            self.lbl_priv.pack(side="left", padx=6)
+            self.priv_ui(key)
+        if not key:                            # nœud sans clé : chercher dans les autres modules / la radio
+            pre = direct_id if direct_id and not direct_id.startswith("nom:") else None
+            found = foreign_lookup(name if name not in ("?", direct_id) else None, pre)[:5]
+            xf = ttk.LabelFrame(left, text="Trouvé ailleurs (autres modules, journaux radio)", padding=6)
+            xf.grid(row=r + 2, column=0, columnspan=2, sticky="we", pady=(8, 0))
+            if len([it for it in found if it["cle"]]) > 1:
+                ttk.Label(xf, foreground="#a15c00", text="Plusieurs nœuds correspondent : choisis le bon.").pack(anchor="w")
+            if not found:
+                ttk.Label(xf, foreground="#777", text="Rien trouvé : aucun autre module ni journal radio ne "
+                                                      "connaît ce nœud.").pack(anchor="w")
+            for it in found:
+                line = ttk.Frame(xf)
+                line.pack(fill="x", pady=1)
+                pos = f", position {it['lat']:.5f},{it['lon']:.5f}" if it.get("lat") and it.get("lon") else ""
+                SelLabel(line, wraplength=520, text=(
+                    f"{it['nom'] or '(sans nom)'} — {NODE_TYPES.get(it['type'], 'type inconnu')}{pos}\n"
+                    f"clé {it['cle'][:16]}… — module {it['module']} ({it['source']}), vu le {it['derniere'][:16]}")
+                         ).pack(side="left")
+                if it["cle"]:
+                    ttk.Button(line, text="Reprendre dans ce module",
+                               command=lambda it=it: self.import_foreign(it)).pack(side="right", padx=4)
+        if not self.url:
+            b1.configure(state="disabled")
+            b2.configure(state="disabled")
+
+        self.qr_label = ttk.Label(right)
+        self.qr_label.pack()
+        if not self.url:
+            self.qr_label.configure(text="(pas de QR code :\nclé publique inconnue)")
+        elif qrcode is None:
+            self.qr_label.configure(text=f"QR code indisponible :\nrelance {INSTALLER}\n(librairie qrcode)")
+        else:
+            self.qr_img = ImageTk.PhotoImage(qr_pil(self.url, box_size=4))
+            self.qr_label.configure(image=self.qr_img)
+            ttk.Label(right, text="à scanner avec l'appli MeshCore\npour l'ajouter comme contact",
+                      foreground="#888", justify="center").pack()
+        ttk.Button(body, text="Fermer", command=self.close).grid(row=1, column=1, sticky="e", pady=(8, 0))
+
+    def import_foreign(self, it):
+        """Ajoute au module actuel le nœud trouvé ailleurs (clé, nom, type, position)."""
+        nb = self.app.worker.nb
+        nb.import_foreign(it)
+        nb.save(force=True)
+        self.close()
+        NodeInfoWindow(self.app, it["cle"])
+
+    def save_note(self):
+        txt = self.note.get("1.0", "end").strip()
+        try:
+            save_note(self.note_key, self.note_name, txt, self.note_old_keys)
+            self.note_old_keys = []
+        except Exception as e:
+            messagebox.showerror("TiltoCore", f"Note non enregistrée : {e}", parent=self.win)
+            return False
+        self.note_saved = txt
+        self.note_msg.configure(text="note enregistrée ✓" if txt else "note effacée", foreground="#1a7f37")
+        return True
+
+    def close(self):
+        """Fermer enregistre la note si elle a été modifiée."""
+        if self.note.get("1.0", "end").strip() != self.note_saved.strip() or self.note_old_keys:
+            if not self.save_note():
+                return
+        self.win.destroy()
+
+    def copy(self):
+        self.win.clipboard_clear()
+        self.win.clipboard_append(self.url)
+        self.copied.configure(text="copié ✓")
+        self.win.after(2000, lambda: self.copied.configure(text=""))
+
+    def save_png(self, name):
+        if qrcode is None or not self.url:
+            return
+        from tkinter import filedialog
+        fn = filedialog.asksaveasfilename(parent=self.win, defaultextension=".png",
+                                          initialfile=f"contact_{safe_filename(name)}.png",
+                                          filetypes=[("Image PNG", "*.png")])
+        if fn:
+            qr_pil(self.url, box_size=10, border=4).save(fn)
+
+
+class NeighboursWindow:
+    """Fenêtre « Voisins » : voisins directs et nœuds entendus."""
+
+    D_COLS = (("nom", "Nom", 200), ("type", "Type", 80), ("id", "ID", 60), ("snr", "SNR dB", 65),
+              ("snr_moy", "SNR moy.", 65), ("rssi", "RSSI dBm", 70), ("paquets", "Paquets", 60),
+              ("derniere", "Dernière réception", 135), ("age", "", 80), ("source", "Source", 170))
+    N_COLS = (("nom", "Nom", 200), ("id", "ID", 55), ("type", "Type", 80), ("sauts", "Sauts", 50), ("sauts_min", "Min", 40),
+              ("snr", "SNR dB", 65), ("rssi", "RSSI dBm", 70), ("derniere", "Dernière réception", 135),
+              ("age", "", 90), ("position", "Position", 140), ("sources", "Source", 150))
+
+    def __init__(self, app):
+        self.app = app
+        self.nb = app.worker.nb
+        self.sort = {"d": ("derniere", True), "n": ("derniere", True)}
+        w = self.win = tk.Toplevel(app.root)
+        w.title("TiltoCore — Voisins")
+        w.geometry("1080x680")
+        w.protocol("WM_DELETE_WINDOW", self.close)
+
+        top = ttk.Frame(w, padding=(6, 6, 6, 0))
+        top.pack(fill="x")
+        self.info = tk.StringVar()
+        ttk.Label(top, textvariable=self.info, foreground="#555").pack(side="left")
+        ttk.Button(top, text="Fermer", command=self.close).pack(side="right")
+        ttk.Button(top, text="Effacer la liste", command=self.clear).pack(side="right", padx=4)
+        ttk.Button(top, text="Lire les contacts du module", command=self.read_contacts).pack(side="right")
+
+        f1 = ttk.LabelFrame(w, text="Voisins directs (0 saut) — entendus sans relais — double-clic = fiche du nœud", padding=4)
+        f1.pack(fill="both", expand=True, padx=6, pady=(6, 3))
+        self.t1 = self._tree(f1, self.D_COLS, "d", 7)
+        f2 = ttk.LabelFrame(w, text="Nœuds entendus — double-clic = fiche du nœud, clic droit = autres actions (carte…)", padding=4)
+        f2.pack(fill="both", expand=True, padx=6, pady=(3, 3))
+        ff = ttk.Frame(f2)
+        ff.pack(fill="x", pady=(0, 4))
+        ttk.Label(ff, text="Filtrer :").pack(side="left")
+        self.filt = tk.StringVar()
+        fe = ttk.Entry(ff, textvariable=self.filt, width=30)
+        fe.pack(side="left", padx=4)
+        fe.bind("<KeyRelease>", lambda e: self.refresh())
+        ttk.Button(ff, text="Effacer", command=lambda: (self.filt.set(""), self.refresh())).pack(side="left")
+        self.filt_info = ttk.Label(ff, foreground="#777",
+                                   text="un morceau du nom, de l'ID, du type ou des sources (ex. tchs)")
+        self.filt_info.pack(side="left", padx=8)
+        ttk.Button(ff, text="Annonce flood (tout le réseau)",
+                   command=lambda: self.advert(True)).pack(side="right")
+        ttk.Button(ff, text="Annonce 0 saut", command=lambda: self.advert(False)).pack(side="right", padx=4)
+        self.t2 = self._tree(f2, self.N_COLS, "n", 12)
+        self.t1.bind("<Double-1>", lambda e: self.open_info(self.t1, "d", e))
+        self.t2.bind("<Double-1>", lambda e: self.open_info(self.t2, "n", e))
+        self.menu = tk.Menu(self.win, tearoff=0)
+        self.t1.bind("<Button-3>", lambda e: self.popup(e, self.t1, "d"))
+        self.t2.bind("<Button-3>", lambda e: self.popup(e, self.t2, "n"))
+        ttk.Label(w, padding=(6, 0, 6, 6), foreground="#888", wraplength=1050, text=(
+            "SNR et RSSI = qualité du DERNIER saut radio (du dernier répéteur vers ton module). "
+            "Sauts = nombre de répéteurs traversés par le dernier paquet reçu de ce nœud. "
+            f"ID = {self.nb.hb} premier(s) octet(s) de la clé publique, comme dans les chemins des paquets relayés "
+            "(réglage \"hash_octets\" dans config.json). 📝 = une note est enregistrée pour ce nœud "
+            "(clic droit > Infos…).")).pack(anchor="w")
+        self.refresh()
+        self._tick()
+
+    def _tree(self, parent, cols, which, height):
+        fr = ttk.Frame(parent)
+        fr.pack(fill="both", expand=True)
+        t = ttk.Treeview(fr, columns=[c[0] for c in cols], show="headings", height=height)
+        for cid, title, width in cols:
+            t.heading(cid, text=title, command=lambda c=cid: self.sort_by(which, c))
+            t.column(cid, width=width, anchor="w" if cid in ("nom", "sources", "source", "position", "derniere", "age")
+                     else "center")
+        sb = ttk.Scrollbar(fr, command=t.yview)
+        t.configure(yscrollcommand=sb.set)
+        t.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        return t
+
+    def _tick(self):
+        if self.win.winfo_exists():
+            self.refresh()
+            self.win.after(3000, self._tick)
+
+    def close(self):
+        self.app.nb_win = None
+        self.win.destroy()
+
+    def sort_by(self, which, col):
+        cur, rev = self.sort[which]
+        self.sort[which] = (col, not rev if cur == col else col in ("derniere", "snr", "snr_moy", "rssi",
+                                                                      "paquets"))
+        self.refresh()
+
+    @staticmethod
+    def _sortkey(v):
+        if v is None or v == "":
+            return (1, 0, "")
+        if isinstance(v, (int, float)):
+            return (0, v, "")
+        return (0, 0, str(v).removeprefix(NOTE_MARK).lower())
+
+    def refresh(self):
+        nodes, direct, since, packets = self.nb.snapshot()
+        mods = sum(1 for _ in nodes)
+        self.info.set(f"Depuis le {since[:16]} — {len(direct)} voisin(s) direct(s), {mods} nœud(s) connu(s), "
+                      f"{packets} paquet(s) radio reçu(s) depuis le lancement")
+        # voisins directs
+        rows = []
+        for pid, d in direct.items():
+            names = [d["nom"]] if d.get("nom") else self.nb.names_for(pid)
+            moy = d["snr_total"] / d["snr_nb"] if d.get("snr_nb") else None
+            rows.append({"_id": pid, "nom": (NOTE_MARK if not pid.startswith("nom:") and has_note(node_id=pid)
+                                             else "") + (" / ".join(names) if names else "(inconnu)"),
+                         "type": ", ".join(self.nb.types_for(pid)) if not pid.startswith("nom:") else "",
+                         "id": "" if pid.startswith("nom:") else pid, "snr": d.get("snr"),
+                         "snr_moy": round(moy, 1) if moy is not None else None, "rssi": d.get("rssi"),
+                         "paquets": d.get("paquets"), "derniere": d.get("derniere", ""),
+                         "age": _age(d.get("derniere")),
+                         "source": ", ".join(x for x in (
+                             "radio" if d.get("paquets") else "",
+                             "contact (route directe)" if d.get("route_directe") else "") if x)})
+        self._fill(self.t1, self.D_COLS, rows, "d")
+        # nœuds entendus
+        rows = []
+        self.positions = {}
+        for k, n in nodes.items():
+            pos = ""
+            if n.get("lat") and n.get("lon"):
+                pos = f"{n['lat']:.5f}, {n['lon']:.5f}"
+            sauts = n.get("sauts", n.get("sauts_route"))
+            noted = has_note(n.get("cle"), None if n.get("cle") else k, n.get("nom")) or any(
+                has_note(None, None, o) for o in n.get("anciens_noms", []))
+            ex = f" (ex-{', ex-'.join(n['anciens_noms'])})" if n.get("anciens_noms") else ""
+            rows.append({"_id": k, "nom": (NOTE_MARK if noted else "") + (n.get("nom") or k[:12]) + ex,
+                         "id": n["cle"][:2 * self.nb.hb] if n.get("cle") else "",
+                         "type": NODE_TYPES.get(n.get("type"), ""),
+                         "sauts": sauts, "sauts_min": n.get("sauts_min"), "snr": n.get("snr"),
+                         "rssi": n.get("rssi"),
+                         "derniere": n.get("derniere") or n.get("derniere_annonce", ""),
+                         "age": _age(n.get("derniere") or n.get("derniere_annonce")),
+                         "position": pos, "sources": ", ".join(n.get("sources", []))})
+            if pos:
+                self.positions[k] = (n["lat"], n["lon"])
+        q = self.filt.get().strip().lower()
+        if q:
+            total = len(rows)
+            rows = [r for r in rows if q in " ".join(str(r.get(c) or "") for c in
+                                                    ("nom", "id", "type", "sources")).lower()]
+            self.filt_info.configure(text=f"{len(rows)} / {total} nœud(s)")
+        else:
+            self.filt_info.configure(text="un morceau du nom, de l'ID, du type ou des sources (ex. tchs)")
+        self._fill(self.t2, self.N_COLS, rows, "n")
+
+    def _fill(self, tree, cols, rows, which):
+        col, rev = self.sort[which]
+        rows.sort(key=lambda r: self._sortkey(r.get(col)), reverse=rev)
+        sel = tree.selection()
+        tree.delete(*tree.get_children())
+        for i, r in enumerate(rows):
+            vals = []
+            for cid, _, _ in cols:
+                v = r.get(cid)
+                vals.append("" if v is None else (f"{v:g}" if isinstance(v, float) else v))
+            tree.insert("", "end", iid=r.get("_id", str(i)), values=vals)
+        try:
+            tree.selection_set([x for x in sel if tree.exists(x)])
+        except Exception:
+            pass
+
+    def popup(self, event, tree, which):
+        iid = tree.identify_row(event.y)
+        if not iid:
+            return
+        tree.selection_set(iid)
+        self.menu.delete(0, "end")
+        nodes, _, _, _ = self.nb.snapshot()
+        if which == "n":
+            self.menu.add_command(label="Infos…", command=lambda: NodeInfoWindow(self.app, iid))
+            if iid in self.positions:
+                self.menu.add_command(label="Voir sur la carte", command=lambda: self.open_map(None))
+            n = nodes.get(iid, {})
+            rid = n.get("cle") or ("" if iid.startswith("nom:") else iid)
+            if rid and n.get("type") not in (1, 4):          # pas pour un compagnon ou un capteur
+                name = n.get("nom") or rid[:12]
+                self.menu.add_command(label="Émetteurs partis par ce relais…",
+                                      command=lambda: open_repeater_senders(self.app, rid, name))
+            if n.get("nom") and (n.get("type") == 1 or (not n.get("cle") and n.get("type") is None)):
+                # compagnon, ou émetteur connu seulement par son nom (vu dans les messages)
+                self.menu.add_command(label="Relais d'où il émet le plus souvent…",
+                                      command=lambda: open_sender_relays(self.app, n["nom"]))
+        else:
+            # un identifiant court peut correspondre à plusieurs nœuds
+            cands = [(k, n.get("nom") or k[:12]) for k, n in nodes.items()
+                     if (iid.startswith("nom:") and n.get("nom") == iid[4:])
+                     or (not iid.startswith("nom:") and n.get("cle", "").startswith(iid))]
+            if len(cands) <= 1:
+                k = cands[0][0] if cands else None
+                self.menu.add_command(label="Infos…", command=lambda: NodeInfoWindow(self.app, k, iid))
+            else:
+                sub = tk.Menu(self.menu, tearoff=0)
+                for k, name in sorted(cands, key=lambda c: c[1].lower()):
+                    sub.add_command(label=name, command=lambda k=k: NodeInfoWindow(self.app, k, iid))
+                self.menu.add_cascade(label=f"Infos ({len(cands)} nœuds avec cet ID)", menu=sub)
+            comps = [nodes[k].get("nom") for k, _ in cands if nodes[k].get("type") == 1 and nodes[k].get("nom")]
+            if iid.startswith("nom:"):
+                comps = comps or [iid[4:]]
+            if not iid.startswith("nom:") and len(comps) < len(cands) or not cands and not iid.startswith("nom:"):
+                name = cands[0][1] if len(cands) == 1 else f"relais {iid}"
+                self.menu.add_command(label="Émetteurs partis par ce relais…",
+                                      command=lambda: open_repeater_senders(self.app, iid, name))
+            for cn in comps[:5]:
+                self.menu.add_command(label=f"Relais d'où émet {cn} le plus souvent…" if len(comps) > 1 else
+                                      "Relais d'où il émet le plus souvent…",
+                                      command=lambda cn=cn: open_sender_relays(self.app, cn))
+        try:
+            self.menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            self.menu.grab_release()
+
+    def open_info(self, tree, which, event):
+        """Double-clic sur une ligne : fiche info du nœud (répéteur, compagnon…)."""
+        iid = tree.identify_row(event.y)
+        if not iid:
+            return
+        if which == "n":
+            NodeInfoWindow(self.app, iid)
+            return
+        nodes, _, _, _ = self.nb.snapshot()
+        cands = [k for k, n in nodes.items()
+                 if (iid.startswith("nom:") and n.get("nom") == iid[4:])
+                 or (not iid.startswith("nom:") and n.get("cle", "").startswith(iid))]
+        if len(cands) > 1:                      # identifiant court partagé : le menu propose le choix
+            self.popup(event, tree, which)
+            return
+        NodeInfoWindow(self.app, cands[0] if cands else None, iid)
+
+    def open_map(self, _evt):
+        sel = self.t2.selection()
+        if sel and sel[0] in self.positions:
+            lat, lon = self.positions[sel[0]]
+            if self.app.cfg.get("carte") == "osm":
+                url = f"https://www.openstreetmap.org/?mlat={lat}&mlon={lon}#map=13/{lat}/{lon}"
+            else:
+                url = f"https://www.google.com/maps?q={lat},{lon}"
+            self.app.open_url(url)
+
+    def advert(self, flood):
+        """Envoie l'annonce de ton nœud : 0 saut (voisins directs) ou flood (relayée dans tout le réseau)."""
+        if not self.app.connected:
+            messagebox.showinfo("TiltoCore", "Module non connecté.", parent=self.win)
+            return
+        self.info.set("Envoi de l'annonce…")
+        fut = self.app.worker.submit(self.app.worker.console("floodadv" if flood else "advert"))
+
+        def done(f):
+            try:
+                res = f.result()
+            except Exception as e:
+                res = f"Erreur : {e}"
+            self.app.ui_queue.put(("status", {"text": f"{res} — {datetime.datetime.now():%H:%M:%S}"}))
+        fut.add_done_callback(done)
+        log.info("Annonce %s demandée depuis la fenêtre Voisins", "flood" if flood else "0 saut")
+
+    def read_contacts(self):
+        if not self.app.connected:
+            messagebox.showinfo("TiltoCore", "Le module n'est pas connecté.", parent=self.win)
+            return
+        self.info.set("Lecture des contacts du module…")
+        self.app.worker.submit(self.app.worker.read_contacts())
+
+    def clear(self):
+        if messagebox.askyesno("TiltoCore", "Effacer la liste des voisins et des nœuds entendus ?",
+                               parent=self.win):
+            self.nb.clear()
+            self.refresh()
+
+
+class MyNodeWindow:
+    """Fenêtre « Mon nœud » : infos du module connecté et console de commandes."""
+
+    PRESETS = [   # (libellé, commande, explication)
+        ("ver", "ver", "Version du firmware, date de compilation et modèle du module."),
+        ("info", "info", "Résumé : nom, clé publique, réglages radio, position, région."),
+        ("bat", "bat", "Tension de la batterie, pourcentage estimé et stockage utilisé."),
+        ("stats", "stats", "Durée de fonctionnement, bruit de fond, dernier RSSI/SNR, "
+                           "temps d'émission et nombre de paquets reçus/envoyés."),
+        ("capteurs", "telemetry", "Valeurs des capteurs du module (tension, température…)."),
+        ("heure", "time", "Heure du module et écart avec l'horloge du PC."),
+        ("régler l'heure", "clock sync", "Règle l'horloge du module sur celle du PC. "
+                                         "Utile si l'écart dépasse une minute."),
+        ("annonce", "advert", "Envoie une annonce de ton nœud aux voisins directs seulement (0 saut)."),
+        ("annonce flood", "floodadv", "Envoie une annonce relayée par les répéteurs dans tout le réseau. "
+                                      "À utiliser avec modération."),
+        ("contacts", "contacts 20", "Liste les 20 contacts mis à jour le plus récemment "
+                                    "(change le nombre si besoin)."),
+        ("canaux", "channels", "Liste les canaux enregistrés dans le module."),
+        ("nom…", "name ", "Change le nom de ton nœud : complète avec le nouveau nom puis Entrée."),
+        ("puissance…", "tx ", "Puissance d'émission en dBm : complète avec la valeur "
+                              "(ex. tx 22). Demande une confirmation."),
+        ("position du PC", "@pcpos", "Règle la position du module sur celle du PC (service de localisation), "
+                                     "l'enregistre dans le module, envoie une annonce flood et met la carte "
+                                     "MeshCore à jour. Pour une autre position : tape coords <lat> <lon>."),
+        ("radio…", "radio ", "Paramètres radio : fréquence MHz, BW kHz, SF, CR. Sans valeur, affiche "
+                             "les réglages actuels. Attention : de mauvais réglages coupent le nœud du réseau."),
+        ("région {region}", "region {region}", "Règle la région par défaut du module sur « {region} » "
+                                               "(portée des messages relayés). Demande une confirmation."),
+        ("hash {hash} octets", "hash {hash}", "Identifiants de nœud sur {hash} octets dans les chemins "
+                                              "(valeur utilisée par le réseau). Demande une confirmation."),
+        ("redémarrer", "reboot", "Redémarre le module ; TiltoCore se reconnecte tout seul (≈ 1 min)."),
+        ("cli…", "cli ", "Envoie une commande brute à la console du firmware (si elle existe)."),
+        ("aide", "help", "Affiche toutes les commandes disponibles."),
+    ]
+    CONFIRM = {"reboot": "Redémarrer le module ?",
+               "region": "Modifier la région par défaut du module ?",
+               "région": "Modifier la région par défaut du module ?",
+               "hash": "Modifier la taille des identifiants dans les chemins ?\n\n"
+                       "Elle doit être la même que celle utilisée par le réseau.",
+               "radio": "Modifier les paramètres radio ?\n\nDe mauvais réglages coupent ton nœud du réseau.",
+               "tx": "Modifier la puissance d'émission ?"}
+
+    def __init__(self, app):
+        self.app = app
+        self.history, self.hpos = [], 0
+        w = self.win = tk.Toplevel(app.root)
+        w.title("TiltoCore — Mon nœud")
+        w.geometry("1000x720")
+        w.protocol("WM_DELETE_WINDOW", self.close)
+
+        top = ttk.Frame(w, padding=(8, 8, 8, 0))
+        top.pack(fill="x")
+        info_f = ttk.LabelFrame(top, text="Informations", padding=6)
+        info_f.pack(side="left", fill="both", expand=True)
+        self.info_box = ttk.Frame(info_f)
+        self.info_box.pack(fill="both", expand=True, anchor="nw")
+        bar = ttk.Frame(info_f)
+        bar.pack(fill="x", pady=(4, 0))
+        ttk.Button(bar, text="Actualiser", command=self.refresh).pack(side="left")
+        ttk.Button(bar, text="Firmware…", command=lambda: FirmwareWindow.open(self.app, getattr(self, "dev", {}))
+                   ).pack(side="left", padx=(6, 0))
+        self.when = ttk.Label(bar, foreground="#888")
+        self.when.pack(side="left", padx=8)
+        qr_f = ttk.LabelFrame(top, text="Mon contact", padding=6)
+        qr_f.pack(side="left", fill="y", padx=(8, 0))
+        self.qr = ttk.Label(qr_f, text="")
+        self.qr.pack()
+        self.qr_txt = ttk.Label(qr_f, foreground="#888", justify="center",
+                                text="à scanner avec\nl'appli MeshCore\npour m'ajouter\ncomme contact")
+        self.qr_txt.pack()
+        ttk.Button(qr_f, text="Copier le lien", command=self.copy_link).pack(pady=(4, 0))
+        self.link = ""
+
+        cf = ttk.LabelFrame(w, text="Console", padding=6)
+        cf.pack(fill="both", expand=True, padx=8, pady=8)
+        tf = ttk.Frame(cf)
+        tf.pack(fill="both", expand=True)
+        self.out = tk.Text(tf, height=12, wrap="word", font=(MONO_FONT, 10), bg="#101418", fg="#d7e0e8",
+                           insertbackground="#d7e0e8", state="disabled")
+        sb = ttk.Scrollbar(tf, command=self.out.yview)
+        self.out.configure(yscrollcommand=sb.set)
+        self.out.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        self.out.tag_configure("cmd", foreground="#7fd1ff")
+        self.out.tag_configure("err", foreground="#ff8a80")
+        ef = ttk.Frame(cf)
+        ef.pack(fill="x", pady=(6, 4))
+        ttk.Label(ef, text=">", font=(MONO_FONT, 11, "bold")).pack(side="left")
+        self.cmd = ttk.Entry(ef, font=(MONO_FONT, 11))
+        self.cmd.pack(side="left", fill="x", expand=True, padx=4)
+        self.cmd.bind("<Return>", lambda e: self.send())
+        self.cmd.bind("<Up>", lambda e: self.hist(-1))
+        self.cmd.bind("<Down>", lambda e: self.hist(1))
+        ttk.Button(ef, text="Envoyer", command=self.send).pack(side="left")
+        pf = ttk.Frame(cf)
+        pf.pack(fill="x")
+        subst = {"region": app.cfg.get("region_attendue", "be"), "hash": app.cfg.get("hash_octets", 2)}
+        for i, (label, text, tip) in enumerate(self.PRESETS):
+            b = ttk.Button(pf, text=label.format(**subst), width=14,
+                           command=lambda t=text.format(**subst): self.preset(t))
+            b.grid(row=i // 7, column=i % 7, padx=1, pady=1, sticky="we")
+            Tooltip(b, (label.format(**subst) if text.startswith("@") else text.format(**subst).strip())
+                    + f"\n{tip.format(**subst)}")
+        for col in range(7):
+            pf.columnconfigure(col, weight=1)
+        ttk.Label(cf, foreground="#888", text="Les boutons remplissent la ligne de commande ; "
+                  "complète si besoin puis Entrée. Flèches haut/bas : historique.").pack(anchor="w", pady=(4, 0))
+        self.write("TiltoCore — console du nœud. Tape help pour la liste des commandes.\n")
+        self.refresh()
+        self.cmd.focus_set()
+
+    def close(self):
+        self.app.node_win = None
+        self.win.destroy()
+
+    # ---------------------------------------------------------- infos
+    def refresh(self):
+        self.when.configure(text="lecture en cours…")
+        fut = self.app.worker.submit(self.app.worker.node_info())
+        fut.add_done_callback(lambda f: self.app.ui_queue.put(
+            ("node_info", {"info": f.result() if not f.exception() else None})))
+
+    def show_info(self, info):
+        for wdg in self.info_box.winfo_children():
+            wdg.destroy()
+        if not info:
+            ttk.Label(self.info_box, text="Module non connecté.").grid(row=0, column=0, sticky="w")
+            self.when.configure(text="")
+            return
+        si, dev = info.get("self") or {}, info.get("device") or {}
+        self.dev = dict(dev)
+        bat, core = info.get("bat") or {}, info.get("core") or {}
+        rad, pk = info.get("radio") or {}, info.get("packets") or {}
+        key = si.get("public_key", "")
+        rows = [("Nom", si.get("name", "?")),
+                ("Type", NODE_TYPES.get(si.get("adv_type"), "?")),
+                ("ID / clé", f"{key[:2 * self.app.worker.nb.hb]}   {key[:16]}…" if key else "?"),
+                ("Firmware", f"{dev.get('ver', '?')} (compilé le {dev.get('fw_build', '?')}), protocole "
+                             f"{dev.get('fw ver', '?')}" if dev else "?"),
+                ("Modèle", dev.get("model", "?") if dev else "?")]
+        if bat:
+            mv = bat.get("level", 0)
+            b = f"{mv / 1000:.2f} V  (~{MeshWorker.battery_pct(mv)} %)"
+            if bat.get("total_kb"):
+                b += f"   —   stockage {bat.get('used_kb', 0)} / {bat['total_kb']} Ko"
+            rows.append(("Batterie", b))
+        rows.append(("Radio", f"{si.get('radio_freq', '?')} MHz, BW {si.get('radio_bw', '?')} kHz, "
+                              f"SF{si.get('radio_sf', '?')}, CR{si.get('radio_cr', '?')}, "
+                              f"{si.get('tx_power', '?')} dBm (max {si.get('max_tx_power', '?')})"))
+        rows.append(("Position", f"{si.get('adv_lat')}, {si.get('adv_lon')}" if si.get("adv_lat") or si.get("adv_lon")
+                     else "non réglée"))
+        rows.append(("Région", info.get("scope") or "aucune"))
+        if dev and dev.get("max_contacts"):
+            rows.append(("Capacité", f"{dev.get('max_contacts')} contacts, {dev.get('max_channels')} canaux"))
+        if core:
+            up = int(core.get("uptime_secs", 0))
+            rows.append(("En marche depuis", f"{up // 86400} j {up % 86400 // 3600} h {up % 3600 // 60} min"))
+        if rad:
+            rows.append(("Radio (mesures)", f"bruit {rad.get('noise_floor', '?')} dBm, dernier RSSI "
+                                            f"{rad.get('last_rssi', '?')} dBm / SNR {rad.get('last_snr', '?')} dB, "
+                                            f"émission {rad.get('tx_air_secs', '?')} s"))
+        if pk:
+            rows.append(("Paquets", f"reçus {pk.get('recv', '?')}, envoyés {pk.get('sent', '?')}"))
+        t = info.get("time")
+        if t and t.get("time"):
+            ecart = int(t["time"] - time.time())
+            rows.append(("Heure du nœud", f"{datetime.datetime.fromtimestamp(t['time']):%d/%m/%Y %H:%M:%S}"
+                                          f"  (écart {ecart:+d} s{' — clock sync conseillé' if abs(ecart) > 60 else ''})"))
+        tel = info.get("telemetry")
+        rows.append(("Capteurs", ", ".join(lpp_text(x) for x in tel) if tel
+                     else "aucun"))
+        # région et hash : en rouge s'ils ne correspondent pas à la configuration
+        want_reg = str(self.app.cfg.get("region_attendue", "be")).lstrip("#").lower()
+        reg = (info.get("scope") or "").lstrip("#")
+        rows = [r for r in rows if r[0] != "Région"]
+        rows.insert(8, ("Région", (reg or "aucune") + ("" if reg.lower() == want_reg else f"   (attendu : {want_reg})"),
+                        reg.lower() != want_reg))
+        want_hash = int(self.app.cfg.get("hash_octets", 2) or 2)
+        mode = dev.get("path_hash_mode") if dev else None
+        hb = mode + 1 if isinstance(mode, int) else None
+        rows.insert(9, ("Hash des chemins", (f"{hb} octet(s)" if hb else "inconnu")
+                        + ("" if hb == want_hash else f"   (attendu : {want_hash})"), hb != want_hash))
+        half = (len(rows) + 1) // 2
+        for i, row in enumerate(rows):
+            k, v = row[0], row[1]
+            bad = len(row) > 2 and row[2]
+            r, col = (i, 0) if i < half else (i - half, 2)
+            ttk.Label(self.info_box, text=k + " :", foreground="#555").grid(
+                row=r, column=col, sticky="nw", pady=1, padx=(0 if col == 0 else 14, 0))
+            if k == "Position":
+                pf = ttk.Frame(self.info_box)
+                pf.grid(row=r, column=col + 1, sticky="nw", padx=6, pady=1)
+                la, lo = si.get("adv_lat"), si.get("adv_lon")
+                if la or lo:
+                    lk = tk.Label(pf, text=v, fg="#0645ad", cursor="hand2", font=(UI_FONT, 9, "underline"))
+                    lk.bind("<Button-1>", lambda e, a=la, b=lo: webbrowser.open(
+                        f"https://www.openstreetmap.org/?mlat={a}&mlon={b}#map=15/{a}/{b}"))
+                else:
+                    lk = ttk.Label(pf, text=v)
+                lk.pack(side="left")
+                if key:
+                    ck = tk.Label(pf, text="Carte", fg="#0645ad", cursor="hand2", font=(UI_FONT, 9, "underline"))
+                    ck.bind("<Button-1>", lambda e, kk=key: webbrowser.open(
+                        f"https://map.meshcore.io/?public_key={kk}"))
+                    ck.pack(side="left", padx=(10, 0))
+                continue
+            if k == "Nom":
+                nf = ttk.Frame(self.info_box)
+                nf.grid(row=r, column=col + 1, sticky="nw", padx=6, pady=1)
+                SelLabel(nf, text=v, wraplength=220).pack(side="left")
+                ttk.Button(nf, text="Renommer…", command=self.rename_dialog).pack(side="left", padx=(10, 0))
+                continue
+            SelLabel(self.info_box, text=v, wraplength=300, foreground="#c00000" if bad else "black",
+                     font=(UI_FONT, 9, "bold" if bad else "normal")
+                     ).grid(row=r, column=col + 1, sticky="nw", padx=6, pady=1)
+        self.when.configure(text=f"lu à {datetime.datetime.now():%H:%M:%S}")
+        self.cur_name = si.get("name", "")
+        self.remember_name(self.cur_name)
+        if key:
+            self.link = contact_url(si.get("name", ""), key, si.get("adv_type") or 1)
+            if qrcode is not None:
+                self.qr_img = ImageTk.PhotoImage(qr_pil(self.link, box_size=3))
+                self.qr.configure(image=self.qr_img)
+
+    def remember_name(self, name):
+        """Mémorise les noms utilisés par ce module (module.json, réglage noms_utilises)."""
+        if not name:
+            return
+        lst = self.app.cfg.setdefault("noms_utilises", [])
+        if name not in lst:
+            lst.append(name)
+            save_config(self.app.cfg)
+
+    def rename_dialog(self):
+        """Renommer le compagnon connecté (vrai nom du module, diffusé dans ses annonces)."""
+        cur = getattr(self, "cur_name", "") or ""
+        known = [x for x in reversed(self.app.cfg.get("noms_utilises", [])) if x]
+        d = tk.Toplevel(self.win)
+        d.title("Renommer mon nœud")
+        d.transient(self.win)
+        d.resizable(False, False)
+        f = ttk.Frame(d, padding=12)
+        f.pack(fill="both", expand=True)
+        ttk.Label(f, text=f"Nom actuel : {cur}", foreground="#555").grid(row=0, column=0, columnspan=2, sticky="w")
+        ttk.Label(f, text="Nouveau nom :").grid(row=1, column=0, sticky="w", pady=(8, 2))
+        var = tk.StringVar(value=cur)
+        cb = ttk.Combobox(f, textvariable=var, values=known, width=40)
+        cb.grid(row=1, column=1, sticky="w", padx=6, pady=(8, 2))
+        ttk.Label(f, foreground="#777", wraplength=400, justify="left", text=(
+            "La liste contient les noms déjà utilisés par ce module. Le nouveau nom est enregistré dans le "
+            "module et diffusé dans ses prochaines annonces ; le nom Bluetooth change au prochain "
+            "redémarrage du module.")).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 8))
+        bf = ttk.Frame(f)
+        bf.grid(row=3, column=0, columnspan=2, sticky="e")
+
+        def ok(_e=None):
+            new = var.get().strip()
+            d.destroy()
+            if not new or new == cur:
+                return
+            self.remember_name(cur)
+            self.remember_name(new)
+            self.preset("name " + new)
+            self.send()
+        ttk.Button(bf, text="Renommer", command=ok, default="active").pack(side="left", padx=4)
+        ttk.Button(bf, text="Annuler", command=d.destroy).pack(side="left")
+        d.bind("<Return>", ok)
+        d.bind("<Escape>", lambda e: d.destroy())
+        cb.focus_set()
+        cb.select_range(0, "end")
+        d.grab_set()
+
+    def copy_link(self):
+        if self.link:
+            self.win.clipboard_clear()
+            self.win.clipboard_append(self.link)
+
+    # ---------------------------------------------------------- console
+    def write(self, text, tag=None):
+        self.out.configure(state="normal")
+        self.out.insert("end", text, tag)
+        self.out.configure(state="disabled")
+        self.out.see("end")
+
+    def preset(self, text):
+        if text == "@pcpos":
+            self.pc_position_apply()
+            return
+        self.cmd.delete(0, "end")
+        self.cmd.insert(0, text)
+        self.cmd.icursor("end")
+        self.cmd.focus_set()
+
+    def hist(self, step):
+        if not self.history:
+            return "break"
+        self.hpos = max(0, min(len(self.history), self.hpos + step))
+        self.cmd.delete(0, "end")
+        if self.hpos < len(self.history):
+            self.cmd.insert(0, self.history[self.hpos])
+        return "break"
+
+    def send(self):
+        line = self.cmd.get().strip()
+        if not line:
+            return
+        word = line.split()[0].lower()
+        if word in self.CONFIRM and len(line.split()) > (0 if word == "reboot" else 1):
+            if not messagebox.askyesno("TiltoCore", self.CONFIRM[word] + f"\n\n> {line}", parent=self.win):
+                return
+        if not self.history or self.history[-1] != line:
+            self.history.append(line)
+        self.hpos = len(self.history)
+        self.cmd.delete(0, "end")
+        self.write(f"> {line}\n", "cmd")
+        fut = self.app.worker.submit(self.app.worker.console(line))
+
+        def done(f):
+            try:
+                res = f.result()
+            except Exception as e:
+                res = f"Erreur : {e}"
+            self.app.ui_queue.put(("node_console", {"text": res, "cmd": word}))
+        fut.add_done_callback(done)
+
+    def pc_position_apply(self):
+        """Position du PC → module (coords), annonce flood, puis publication sur la carte MeshCore."""
+        self.write("> position du PC : localisation…\n", "cmd")
+
+        def run():
+            try:
+                lat, lon = pc_position()
+                err = None
+            except Exception as e:
+                lat = lon = None
+                err = str(e)
+            self.app.ui_queue.put(("call", {"fn": lambda: self._pc_pos_got(lat, lon, err)}))
+        threading.Thread(target=run, daemon=True).start()
+
+    def _pc_pos_got(self, lat, lon, err):
+        if err:
+            self.write(f"Erreur : {err}\n\n", "err")
+            return
+        lat, lon = round(lat, 5), round(lon, 5)
+        if not messagebox.askyesno("TiltoCore", f"Position du PC : {lat}, {lon}\n\nL'enregistrer dans le module, "
+                                   "l'annoncer à tout le réseau (annonce flood)" +
+                                   (" et mettre à jour la carte MeshCore" if self.app.cfg.get("carte_publier") else "")
+                                   + " ?", parent=self.win):
+            self.write("Annulé.\n\n")
+            return
+        w = self.app.worker
+
+        async def seq():
+            out = [await w.console(f"coords {lat} {lon}")]
+            if not out[0].startswith("Erreur"):
+                out.append(await w.console("floodadv"))
+            return out
+        fut = w.submit(seq())
+
+        def done(f):
+            try:
+                res = "\n".join(f.result())
+            except Exception as e:
+                res = f"Erreur : {e}"
+            self.app.ui_queue.put(("node_console", {"text": res, "cmd": "coords"}))
+            if not res.startswith("Erreur") and self.app.cfg.get("carte_publier"):
+                def pub():
+                    self.write("Mise à jour de la carte MeshCore…\n", "cmd")
+                    self.app.map_publish_now()
+                    self.win.after(8000, lambda: self.write(
+                        "Carte : " + (self.app.cfg.get("carte_publier_dernier") or "?") + "\n\n"))
+                self.app.ui_queue.put(("call", {"fn": lambda: self.win.after(3000, pub)}))
+        fut.add_done_callback(done)
+
+    def show_result(self, text, cmd):
+        tag = "err" if text.startswith("Erreur") or "refusée" in text[:80] else None
+        self.write((text or "") + "\n\n", tag)
+        if cmd in ("name", "coords", "radio", "tx", "clock", "region", "hash"):
+            self.refresh()
