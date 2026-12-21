@@ -156,7 +156,7 @@ DEFAULT_CONFIG = {
     "mes_repeteurs": {},           # répéteurs où je me suis connecté en admin : {clé: nom} (publiés sur la carte)
 }
 PUBLIC_KEY = "8b3387e9c5cdea6ac9e5edbaa115cd72"
-VERSION = "1.6.2"
+VERSION = "1.6.3"
 LICENCE = "Creative Commons BY-NC-SA 4.0"
 LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.fr"
 AUTEUR = "Tilto / Pascal Duc"
@@ -3267,6 +3267,43 @@ class MeshWorker:
         return 100
 
     # ---------------------------------------------------------- administration à distance d'un répéteur
+    async def add_contact_link(self, info):
+        """Ajoute un contact au module depuis un lien (meshcore://contact/add… ou carte de visite)."""
+        if not self.is_connected():
+            raise RuntimeError("module non connecté")
+        mc = self.mc
+        key = info["key"]
+        if mc.get_contact_by_key_prefix(key[:12]):
+            return "déjà dans les contacts du module"
+        if info.get("advert"):
+            r = await asyncio.wait_for(mc.commands.import_contact(info["advert"][2:]
+                                                                  if info["advert"][:1] == b"\x11" else info["advert"]),
+                                       timeout=10)
+            if r is None or r.type == EventType.ERROR:
+                r = await asyncio.wait_for(mc.commands.import_contact(info["advert"]), timeout=10)
+            if r is None or r.type == EventType.ERROR:
+                raise RuntimeError("le module refuse cette carte de visite")
+        else:
+            ct = {"public_key": key, "type": int(info.get("type") or 1), "flags": 0, "out_path_len": -1,
+                  "out_path": "", "out_path_hash_mode": 0, "adv_name": (info.get("name") or key[:8])[:31],
+                  "last_advert": int(time.time()), "adv_lat": 0.0, "adv_lon": 0.0}
+            r = await asyncio.wait_for(mc.commands.add_contact(ct), timeout=10)
+            if r is None or r.type == EventType.ERROR:
+                raise RuntimeError("le module refuse d'ajouter ce contact (liste pleine ?)")
+        try:
+            await asyncio.wait_for(mc.ensure_contacts(follow=True), timeout=20)
+        except Exception:
+            pass
+        with self.nb.lock:                       # fiche : clé + nom (fusionne une fiche « sans clé »)
+            n = self.nb._node(key, info.get("name") or None)
+            if n.get("type") is None:
+                n["type"] = int(info.get("type") or 1)
+            if "contact" not in n.setdefault("sources", []):
+                n["sources"].append("contact")
+        self.nb.save(force=True)
+        log.info("Contact ajouté par lien : %s (%s)", info.get("name"), key[:8])
+        return "ajouté aux contacts du module"
+
     async def admin_contact(self, key, name, typ=2, lat=None, lon=None):
         """Contact du module pour ce répéteur ; l'ajoute (route flood) s'il n'y est pas."""
         mc = self.mc
@@ -8341,6 +8378,31 @@ class MyNodeWindow:
             self.refresh()
 
 
+def parse_contact_link(text):
+    """Lien de contact MeshCore → {"name", "key", "type"} (meshcore://contact/add?name=…&public_key=…&type=…)
+    ou {"advert": octets} (carte de visite meshcore://<annonce en hexadécimal>), sinon None."""
+    import urllib.parse
+    t = (text or "").strip()
+    if not t.lower().startswith("meshcore://"):
+        return None
+    rest = t[11:]
+    if rest.lower().startswith("contact/add"):
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(t).query)
+        key = re.sub(r"[^0-9a-fA-F]", "", (q.get("public_key") or q.get("key") or [""])[0]).lower()
+        if len(key) != 64:
+            raise ValueError("clé publique absente ou incomplète dans le lien (64 caractères attendus)")
+        try:
+            typ = int((q.get("type") or ["1"])[0])
+        except ValueError:
+            typ = 1
+        return {"name": (q.get("name") or [key[:8]])[0], "key": key, "type": typ if typ in (1, 2, 3, 4) else 1}
+    h = re.sub(r"\s", "", rest)
+    if re.fullmatch(r"[0-9a-fA-F]{200,}", h or ""):          # annonce signée (carte de visite)
+        b = bytes.fromhex(h)
+        return {"advert": b, "key": b[2:34].hex(), "name": "", "type": (b[100] & 0x0F) if len(b) > 100 else 1}
+    return None
+
+
 def parse_channel_url(text):
     """Lien meshcore://channel/add?name=…&secret=…[&region_scope=…] -> (nom, clé, région) ou None."""
     t = text.strip()
@@ -8501,6 +8563,15 @@ class AddChannelDialog:
         t = self.var.get().strip()
         self.btn_install.configure(state="disabled")
         try:
+            is_ct = parse_contact_link(t)
+        except ValueError:
+            is_ct = True
+        if is_ct:
+            self.hint.configure(text="C'est un lien de CONTACT (message privé), pas un canal : « Installer » "
+                                     "ouvrira l'ajout de contact.", foreground="#a15c00")
+            self.btn_install.configure(state="normal")
+            return
+        try:
             r = parse_channel_url(t)
         except ValueError as e:
             self.hint.configure(text=f"Lien invalide : {e}", foreground="#c00000")
@@ -8526,6 +8597,14 @@ class AddChannelDialog:
     def install(self):
         t = self.var.get().strip()
         if not t:
+            return
+        try:
+            is_ct = parse_contact_link(t)
+        except ValueError:
+            is_ct = True
+        if is_ct:                              # un lien de CONTACT, pas de canal
+            self.win.destroy()
+            self.app.add_contact_dialog(t)
             return
         try:
             r = parse_channel_url(t)
@@ -9558,6 +9637,8 @@ class App:
         btns.pack(fill="x", pady=4)
         self.btn_add = ttk.Button(btns, text="+ Canal #", command=self.on_add, state="disabled")
         self.btn_add.pack(side="left", expand=True, fill="x")
+        self.btn_add_ct = ttk.Button(btns, text="+ Contact", command=self.add_contact_dialog)
+        self.btn_add_ct.pack(side="left", expand=True, fill="x", padx=(4, 0))
         self.lst.bind("<Button-3>", self.on_right_click)
         self.menu = tk.Menu(self.root, tearoff=0)
         body.add(left, weight=1)
@@ -10120,6 +10201,117 @@ class App:
             messagebox.showinfo("TiltoCore", "Module non connecté.")
             return
         self.worker.submit(self.worker.resend_private(m))
+
+    def add_contact_dialog(self, preset=""):
+        """« + Contact » : lien meshcore://contact/add?…, carte de visite meshcore://…, ou clé publique."""
+        d = tk.Toplevel(self.root)
+        d.title("TiltoCore — ajouter un contact")
+        d.transient(self.root)
+        f = ttk.Frame(d, padding=10)
+        f.pack(fill="both", expand=True)
+        ttk.Label(f, wraplength=560, justify="left", text=(
+            "Colle le lien du contact (meshcore://contact/add?name=…&public_key=…), sa carte de visite "
+            "(meshcore://…) ou sa clé publique (64 caractères hexadécimaux) :")).pack(anchor="w")
+        var = tk.StringVar(value=preset)
+        ent = ttk.Entry(f, textvariable=var, width=80)
+        ent.pack(fill="x", pady=(4, 2))
+        nm_f = ttk.Frame(f)
+        nm_f.pack(fill="x", pady=(4, 0))
+        ttk.Label(nm_f, text="Nom :").pack(side="left")
+        nvar = tk.StringVar()
+        ttk.Entry(nm_f, textvariable=nvar, width=40).pack(side="left", padx=4)
+        hint = ttk.Label(f, foreground="#555", wraplength=560, justify="left")
+        hint.pack(anchor="w", pady=(6, 0))
+        pv = tk.BooleanVar(value=True)
+        ttk.Checkbutton(f, text="Ouvrir ensuite la conversation privée", variable=pv).pack(anchor="w", pady=(6, 0))
+        st = {"info": None}
+
+        def parse(*_):
+            t = var.get().strip()
+            try:
+                chan = parse_channel_url(t) if t.lower().startswith("meshcore://") else None
+            except ValueError:
+                chan = None
+            if chan:                           # un lien de CANAL : on passe à l'ajout de canal
+                st["info"] = {"canal": t}
+                hint.configure(text=f"C'est un lien de CANAL ({chan[0]}) : « Ajouter » ouvre l'ajout de canal.",
+                               foreground="#a15c00")
+                btn.configure(state="normal", text="Ajouter le canal")
+                return
+            btn.configure(text="Ajouter au module")
+            try:
+                info = parse_contact_link(t)
+                if info is None and re.fullmatch(r"[0-9a-fA-F]{64}", t):
+                    info = {"name": "", "key": t.lower(), "type": 1}
+                if info is None and t:
+                    raise ValueError("ce n'est ni un lien de contact meshcore://, ni une clé publique")
+            except ValueError as e:
+                st["info"] = None
+                hint.configure(text=f"✖ {e}", foreground="#c00000")
+                btn.configure(state="disabled")
+                return
+            st["info"] = info
+            if not info:
+                hint.configure(text="", foreground="#555")
+                btn.configure(state="disabled")
+                return
+            if info.get("name") and not nvar.get():
+                nvar.set(info["name"])
+            known = self.worker.nb.nodes.get(info["key"])
+            if known and not nvar.get():
+                nvar.set(known.get("nom") or "")
+            typ = {1: "compagnon", 2: "répéteur", 3: "room server", 4: "capteur"}.get(info.get("type"), "?")
+            hint.configure(foreground="#1a7f37", text=f"✔ {typ}, clé {info['key'][:12]}…"
+                                                      + (" — déjà connu de TiltoCore" if known else ""))
+            btn.configure(state="normal" if self.connected else "disabled")
+            if not self.connected:
+                hint.configure(text=hint.cget("text") + " (module non connecté)", foreground="#a15c00")
+
+        def ok():
+            info = dict(st["info"] or {})
+            if not info:
+                return
+            if info.get("canal"):
+                d.destroy()
+                AddChannelDialog(self, preset=info["canal"])
+                return
+            info["name"] = nvar.get().strip() or info.get("name") or info["key"][:8]
+            btn.configure(state="disabled")
+            hint.configure(text="Ajout au module…", foreground="#555")
+            fut = self.worker.submit(self.worker.add_contact_link(info))
+
+            def done(fu):
+                try:
+                    res, err = fu.result(), None
+                except Exception as e:
+                    res, err = None, str(e)
+
+                def show():
+                    if err:
+                        try:
+                            hint.configure(text=f"✖ {err}", foreground="#c00000")
+                            btn.configure(state="normal")
+                        except tk.TclError:
+                            pass
+                        return
+                    try:
+                        d.destroy()
+                    except tk.TclError:
+                        pass
+                    self.status_var.set(f"Contact {info['name']} : {res}")
+                    if pv.get():
+                        self.open_private(info["key"], info["name"])
+                self.ui_queue.put(("call", {"fn": show}))
+            fut.add_done_callback(done)
+        b = ttk.Frame(f)
+        b.pack(anchor="w", pady=(8, 0))
+        btn = ttk.Button(b, text="Ajouter au module", command=ok, state="disabled")
+        btn.pack(side="left")
+        ttk.Button(b, text="Annuler", command=d.destroy).pack(side="left", padx=4)
+        var.trace_add("write", parse)
+        ent.bind("<Return>", lambda e: ok())
+        parse()
+        ent.focus_set()
 
     def open_private(self, cle, name):
         """Ouvre (ou crée) la conversation privée avec ce nœud."""

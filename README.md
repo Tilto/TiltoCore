@@ -22,6 +22,7 @@ Un projet [Tchiniss.net](https://tchiniss.net/) — Tilto / Pascal Duc.
 - Carte publique MeshCore : publication de tes modules (signée par le module, ou par la clé
   privée d'un nœud que tu gères), clés manquantes reprises de la carte
 - Liste commune des noms de canaux, partagée via ce dépôt
+- Ajout de contacts par lien (meshcore://contact/add?…), carte de visite ou clé publique
 - Mise à jour du firmware MeshCore (dernière version officielle) : compagnon par USB,
   répéteurs et room servers par USB, WiFi (ESP32) ou Bluetooth (nRF52), installation du
   bootloader OTAFIX pour les nRF52

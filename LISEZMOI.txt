@@ -1,4 +1,9 @@
-TiltoCore 1.6.2 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.6.3 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+
+NOUVEAUTES 1.6.3 : Bouton "+ Contact" : ajout d'un contact au module depuis un lien
+  meshcore://contact/add?..., une carte de visite meshcore://... ou une cle publique, puis
+  conversation privee. "+ Canal #" et "+ Contact" reconnaissent le type de lien colle et
+  renvoient vers le bon ajout.
 
 NOUVEAUTES 1.6.2 : Carte publique MeshCore (map.meshcore.io) : publication de mes modules
   (compagnon, repeteurs ou je suis admin, noeuds dont j'ai la cle privee), liens vers leur
@@ -320,6 +325,13 @@ CANAUX DETECTES A LA RADIO
                       (il reste seulement compte, pour etre reconnu)
   Un canal prive ne s'installe qu'avec son lien de partage.
 - Supprimer un canal du module : clic droit sur son nom > "Supprimer du module".
+- Bouton "+ Contact" (a cote de "+ Canal #") : coller un lien de contact
+  meshcore://contact/add?name=...&public_key=...&type=..., une carte de visite meshcore://...
+  ou une cle publique (64 caracteres) ; le nom est repris du lien (modifiable). Le contact
+  est ajoute au module (pour les messages prives), sa fiche recoit la cle, et la
+  conversation privee s'ouvre. Les deux boutons reconnaissent le type de lien : un lien
+  de contact colle dans "+ Canal #" renvoie vers l'ajout de contact, un lien de canal
+  (meshcore://channel/add?...) colle dans "+ Contact" renvoie vers l'ajout de canal.
 - Bouton "+ Canal #" : taper un nom (#namur), coller un lien meshcore://channel/add?...
   (cle et region repris), ou choisir parmi les canaux detectes et refuses ("Ne plus
   refuser" pour en reactiver un). Si le # manque, TiltoCore demande s'il faut l'ajouter.
