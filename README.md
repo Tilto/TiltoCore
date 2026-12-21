@@ -15,8 +15,10 @@ Un projet [Tchiniss.net](https://tchiniss.net/) — Tilto / Pascal Duc.
   relais d'où un compagnon émet, émetteurs passés par un relais, notes par nœud
 - Données séparées par module (plusieurs modules sur le même PC), jonction automatique
   des nœuds inconnus grâce aux autres modules et aux journaux radio
-- Configuration à distance des répéteurs : connexion admin, terminal CLI, heure du PC,
-  hash 2 octets, modèle de région, propriétaire, détection de boucle, position GPS
+- Configuration à distance des répéteurs : connexion admin (sans mot de passe si la clé du
+  compagnon est connue), terminal CLI, heure du PC, hash 2 octets, modèle de région,
+  propriétaire, détection de boucle, position GPS, nom, gestion des accès (droits des clés)
+- Localité des nœuds d'après leur nom (norme PAYS-CODE-…) et leur position GPS, hors ligne
 - Mise à jour du firmware MeshCore (dernière version officielle) : compagnon par USB,
   répéteurs et room servers par USB, WiFi (ESP32) ou Bluetooth (nRF52), installation du
   bootloader OTAFIX pour les nRF52

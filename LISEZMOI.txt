@@ -1,4 +1,12 @@
-TiltoCore 1.6.0 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.6.1 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+
+NOUVEAUTES 1.6.1 : Fiche d'un noeud : ligne "Localite" (d'apres le nom PAYS-CODE-... et la
+  position GPS, table UN/LOCODE hors ligne, codes corrigeables). Configuration d'un
+  repeteur : connexion automatique sans mot de passe si le repeteur connait deja la cle
+  du compagnon, bouton Deconnexion, renommage (admin), gestion des acces "Acces (cles)..."
+  (voir, changer le droit, ajouter un compagnon connu ou une cle, retirer). Voisins :
+  double-clic = fiche du noeud. Tables absentes (localites, noms des canaux) reprises sur
+  GitHub.
 
 NOUVEAUTES 1.6.0 : Mise a jour du firmware MeshCore depuis TiltoCore (dernier firmware
   officiel sur GitHub, carte choisie d'apres le module) : compagnon par USB ; repeteurs et
@@ -84,6 +92,20 @@ Differences avec Windows :
   sauvegardes/maj_librairies.log).
 
 AFFICHAGE
+- Fiche d'un noeud, ligne "Localite" (calcul local, sans service externe) :
+  * d'apres le nom, s'il suit la norme PAYS-CODE-... (ex. BE-HRS-EP.tchs.be = Herstal) ;
+  * d'apres sa position GPS : localite la plus proche (avec la distance).
+  Si localites.json.gz ou noms_canaux.json manque, TiltoCore le reprend tout seul sur
+  GitHub (depot de TiltoCore) ; sans Internet, noms_canaux.json est recree avec la liste
+  par defaut.
+  Table des localites dans localites.json.gz (UN/LOCODE de l'ONU : Belgique, Pays-Bas,
+  Luxembourg et regions voisines de France et d'Allemagne). Le pays n'est indique que s'il
+  differe du tien. Corrections faites dans la table : BE-SER = Seraing (ZER dans la
+  liste de l'ONU, faute de frappe), BE-JEM = Jemeppe-sur-Meuse (BE-JME = Jemappes).
+  Si le nom et la position ne concordent pas (code local), un avertissement s'affiche :
+  le lien "corriger" enregistre ta propre localite pour ce code (codes_lieux dans
+  config.json), utilisee ensuite pour tous les noeuds qui portent ce code.
+  Les voisins : double-clic sur une ligne = fiche du noeud.
 - Un clic sur un canal affiche tout son historique, positionne sur le message le plus recent.
 - Case "Trier par heure d'envoi" : decochee = tri par heure de reception sur le PC
   (utile si l'horloge d'un expediteur est fausse).
@@ -351,6 +373,21 @@ VOISINS (bouton "Voisins...")
   "50.838141, 4.349876". Champ vide = position du PC (service de localisation de Windows,
   a activer dans Parametres > Confidentialite > Localisation, y compris pour les
   applications de bureau). "Lire" = get lat / get lon.
+- Connexion : a l'ouverture, TiltoCore se connecte d'abord SANS mot de passe. Un repeteur
+  memorise la cle d'un compagnon qui s'est deja connecte en admin : le mot de passe n'est
+  donc a taper qu'une fois par compagnon. Si le repeteur ne le connait pas, un message
+  demande le mot de passe admin. Connecte en administrateur : le champ mot de passe
+  disparait, bouton "Deconnexion". Connecte en invite (lecture seule) : le champ reste pour
+  passer administrateur ; "Deconnexion" termine la session.
+- "Acces (cles)..." (connecte en administrateur) : liste d'acces du repeteur / room server
+  (lue par la radio) : debut de la cle, nom du noeud s'il est connu, droit (Invite, Lecture
+  seule, Lecture-ecriture, Administrateur). "Changer le droit..." (ou double-clic) et
+  "Retirer" envoient "setperm" ; "Ajouter..." : choisir un compagnon connu (cle complete)
+  ou coller une cle de 64 caracteres, puis le droit. Avertissement si on retire ou
+  retrograde son propre compagnon. Les commandes et reponses s'affichent dans le terminal.
+- Nom : grise tant qu'on n'est pas connecte en administrateur. "Renommer" envoie "set name" (31 octets max, apres confirmation), puis une annonce
+  ("advert") pour que le reseau connaisse le nouveau nom ; TiltoCore se met a jour avec la
+  reponse. A cote du champ : la localite correspondant au code (norme PAYS-CODE-NOM).
 - Proprietaire (owner info) : au-dessus du terminal, texte envoye avec "set owner.info"
   (firmware 1.12+ ; "|" = retour a la ligne). Par defaut "Tchiniss.net" ; le dernier texte
   envoye est memorise (config.json, "owner_info"). Bouton "Lire" = get owner.info.

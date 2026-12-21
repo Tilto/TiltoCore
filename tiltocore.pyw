@@ -147,7 +147,7 @@ DEFAULT_CONFIG = {
     "maj_app_ignoree": "",         # version que l'utilisateur a choisi d'ignorer
 }
 PUBLIC_KEY = "8b3387e9c5cdea6ac9e5edbaa115cd72"
-VERSION = "1.6.0"
+VERSION = "1.6.1"
 LICENCE = "Creative Commons BY-NC-SA 4.0"
 LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.fr"
 AUTEUR = "Tilto / Pascal Duc"
@@ -1209,12 +1209,49 @@ DEFAULT_NAMES = [
     "#antwerpen", "#gent", "#brugge", "#limburg", "#leuven",
 ]
 NAMES_FILE = os.path.join(APP_DIR, "noms_canaux.json")
+_FETCHED = set()
+
+
+def fetch_data_file(fname, timeout=15):
+    """Fichier de données absent (table des localités, noms des canaux…) : on le reprend sur GitHub
+    (dépôt de TiltoCore, branche main). Une seule tentative par lancement. Renvoie True si téléchargé."""
+    if fname in _FETCHED:
+        return False
+    _FETCHED.add(fname)
+    repo = "Tilto/TiltoCore"
+    try:
+        with open(os.path.join(APP_DIR, "config.json"), encoding="utf-8") as fh:
+            repo = json.load(fh).get("depot_github") or repo
+    except (OSError, ValueError, AttributeError):
+        pass
+    dest = os.path.join(APP_DIR, fname)
+    try:
+        req = urllib.request.Request(f"https://raw.githubusercontent.com/{repo}/main/{fname}",
+                                     headers={"User-Agent": "TiltoCore"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = r.read()
+        if not data:
+            raise ValueError("fichier vide")
+        if fname.endswith(".json"):
+            json.loads(data.decode("utf-8"))           # vérifie que c'est bien du JSON
+        elif fname.endswith(".gz"):
+            import gzip
+            json.loads(gzip.decompress(data).decode("utf-8"))
+        tmp = dest + ".tmp"
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, dest)
+        log.info("%s absent : repris sur GitHub (%s, %d octets)", fname, repo, len(data))
+        return True
+    except Exception as e:
+        log.warning("%s absent et pas téléchargeable depuis GitHub (%s) : %s", fname, repo, e)
+        return False
 
 
 def load_candidate_names():
     """Noms de canaux # à essayer (fichier noms_canaux.json, modifiable à la main).
     Le fichier est créé avec la liste par défaut s'il n'existe pas."""
-    if not os.path.exists(NAMES_FILE):
+    if not os.path.exists(NAMES_FILE) and not fetch_data_file("noms_canaux.json"):
         try:
             with open(NAMES_FILE, "w", encoding="utf-8") as f:
                 json.dump({"_info": "Noms de canaux # que TiltoCore essaie pour reconnaitre les "
@@ -2884,6 +2921,23 @@ class MeshWorker:
             pass
         return mc.get_contact_by_key_prefix(key[:12]) or ct
 
+    async def admin_acl(self, key, name, typ=2):
+        """Liste des accès du répéteur (requête binaire ACL, admin) : [{"key": 12 hex, "perm": n}] ou None."""
+        if not self.is_connected():
+            return None
+        ct = await self.admin_contact(key, name, typ)
+        return await self.mc.commands.req_acl_sync(ct, min_timeout=20)
+
+    async def admin_logout(self, key, name, typ=2):
+        """Fin de la session avec un répéteur (le module arrête de la maintenir)."""
+        if not self.is_connected():
+            return
+        try:
+            ct = await self.admin_contact(key, name, typ)
+            await asyncio.wait_for(self.mc.commands.send_logout(ct), timeout=10)
+        except Exception as e:
+            log.info("Déconnexion de %s : %s", name, e)
+
     async def admin_login(self, key, name, pwd, typ=2, lat=None, lon=None):
         """Connexion admin (ou invité si mot de passe vide). Renvoie (ok, texte)."""
         if not self.is_connected():
@@ -4516,6 +4570,246 @@ def open_repeater_admin(app, key, name, typ=2):
     app.__dict__.setdefault("detail_wins", {})[("admin", key)] = RepeaterAdminWindow(app, key, name, typ)
 
 
+ACL_ROLES = ["Invité", "Lecture seule", "Lecture-écriture", "Administrateur"]
+
+
+class AclWindow:
+    """Clés autorisées sur un répéteur / room server (liste d'accès) : voir, changer le droit, ajouter, retirer."""
+    wins = {}
+
+    @classmethod
+    def open(cls, adm):
+        w = cls.wins.get(adm.key)
+        try:
+            if w and w.win.winfo_exists():
+                w.win.deiconify()
+                w.win.lift()
+                return
+        except tk.TclError:
+            pass
+        cls.wins[adm.key] = cls(adm)
+
+    def __init__(self, adm):
+        self.adm, self.app = adm, adm.app
+        self.rows = []
+        w = self.win = tk.Toplevel(adm.win)
+        w.title(f"TiltoCore — accès à {adm.name}")
+        w.geometry("780x460")
+        f = ttk.Frame(w, padding=8)
+        f.pack(fill="both", expand=True)
+        ttk.Label(f, wraplength=740, justify="left", foreground="#555", text=(
+            "Compagnons autorisés sur ce répéteur (clé publique, droit). Un compagnon qui s'est connecté avec le "
+            "mot de passe admin y est ajouté automatiquement. Droits : Invité, Lecture seule, Lecture-écriture "
+            "(room server : peut poster), Administrateur (configuration à distance).")).pack(anchor="w")
+        tf = ttk.Frame(f)
+        tf.pack(fill="both", expand=True, pady=6)
+        cols = ("cle", "nom", "droit")
+        self.t = ttk.Treeview(tf, columns=cols, show="headings", height=12, selectmode="browse")
+        for c, txt, wd in (("cle", "Clé (début)", 130), ("nom", "Nom", 360), ("droit", "Droit", 180)):
+            self.t.heading(c, text=txt)
+            self.t.column(c, width=wd, anchor="w")
+        sb = ttk.Scrollbar(tf, command=self.t.yview)
+        self.t.configure(yscrollcommand=sb.set)
+        self.t.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        self.t.bind("<Double-1>", lambda e: self.change())
+        bf = ttk.Frame(f)
+        bf.pack(fill="x")
+        ttk.Button(bf, text="Actualiser", command=self.refresh).pack(side="left")
+        ttk.Button(bf, text="Ajouter…", command=self.add).pack(side="left", padx=4)
+        ttk.Button(bf, text="Changer le droit…", command=self.change).pack(side="left")
+        ttk.Button(bf, text="Retirer", command=self.remove).pack(side="left", padx=4)
+        ttk.Button(bf, text="Fermer", command=w.destroy).pack(side="right")
+        self.info = ttk.Label(f, text="", foreground="#555")
+        self.info.pack(anchor="w", pady=(6, 0))
+        self.refresh()
+
+    # ---------------------------------------------------------------- outils
+    def ui(self, fn):
+        self.app.ui_queue.put(("call", {"fn": fn}))
+
+    def mine(self):
+        w = self.app.worker
+        return (((w.mc.self_info or {}).get("public_key", "") if w.mc else "") or MODULE_INFO.get("cle", "")).lower()
+
+    def name_of(self, prefix):
+        prefix = prefix.lower()
+        if self.mine().startswith(prefix):
+            return "★ ce compagnon (moi)"
+        hits = [n.get("nom") or "?" for k, n in self.app.worker.nb.nodes.items()
+                if (n.get("cle") or k).lower().startswith(prefix)]
+        return " / ".join(sorted(set(hits))[:3]) if hits else "(inconnu)"
+
+    def full_key(self, prefix):
+        """Clé complète si on la connaît (plus sûr pour setperm), sinon le début reçu du répéteur."""
+        prefix = prefix.lower()
+        if self.mine().startswith(prefix):
+            return self.mine()
+        hits = {(n.get("cle") or "").lower() for n in self.app.worker.nb.nodes.values()
+                if len(n.get("cle") or "") == 64 and n["cle"].lower().startswith(prefix)}
+        return hits.pop() if len(hits) == 1 else prefix
+
+    @staticmethod
+    def role(perm):
+        r = ACL_ROLES[perm & 3]
+        return r + (f"  (code {perm})" if perm > 3 else "")
+
+    # ---------------------------------------------------------------- lecture
+    def refresh(self):
+        self.info.configure(text="Lecture de la liste par la radio…", foreground="#555")
+        w = self.app.worker
+        fut = w.submit(w.admin_acl(self.adm.key, self.adm.name, self.adm.typ))
+
+        def done(f):
+            try:
+                res, err = f.result(), None
+            except Exception as e:
+                res, err = None, str(e)
+            self.ui(lambda: self.show(res, err))
+        fut.add_done_callback(done)
+
+    def show(self, res, err):
+        try:
+            self.t.delete(*self.t.get_children())
+        except tk.TclError:
+            return
+        if res is None:
+            self.info.configure(text="Pas de réponse : " + (err or "répéteur hors de portée, ou pas connecté en "
+                                                            "administrateur") + ". Réessaie avec « Actualiser ».",
+                                foreground="#c00000")
+            return
+        self.rows = res
+        for i, e in enumerate(res):
+            self.t.insert("", "end", iid=str(i), values=(e["key"], self.name_of(e["key"]), self.role(e["perm"])))
+        self.info.configure(text=f"{len(res)} clé(s) — double-clic pour changer le droit.", foreground="#1a7f37")
+
+    def selected(self):
+        sel = self.t.selection()
+        if not sel:
+            messagebox.showinfo("TiltoCore", "Choisis d'abord une ligne.", parent=self.win)
+            return None
+        return self.rows[int(sel[0])]
+
+    # ---------------------------------------------------------------- écriture
+    def send(self, cmd, what):
+        self.info.configure(text=f"{what}…", foreground="#555")
+        self.adm.write(f"> {cmd}\n", "cmd")
+        w = self.app.worker
+        fut = w.submit(w.admin_cmd(self.adm.key, cmd, self.adm.name, self.adm.typ))
+
+        def done(f):
+            try:
+                res = f.result() or ""
+            except Exception as e:
+                res = f"Erreur : {e}"
+            ok = res.strip().lstrip("> ").upper().startswith("OK")
+
+            def show():
+                self.adm.write(res + "\n", None if ok else "err")
+                if ok:
+                    self.info.configure(text=f"{what} : OK", foreground="#1a7f37")
+                    self.win.after(800, self.refresh)
+                else:
+                    self.info.configure(text=f"{what} : {res[:120]}", foreground="#c00000")
+            self.ui(show)
+        fut.add_done_callback(done)
+
+    def ask_role(self, title, cur=3):
+        d = tk.Toplevel(self.win)
+        d.title(title)
+        d.transient(self.win)
+        d.grab_set()
+        v = tk.IntVar(value=cur)
+        fr = ttk.Frame(d, padding=10)
+        fr.pack()
+        ttk.Label(fr, text=title).pack(anchor="w", pady=(0, 6))
+        for i, r in enumerate(ACL_ROLES):
+            ttk.Radiobutton(fr, text=f"{r} ({i})", variable=v, value=i).pack(anchor="w")
+        out = []
+        b = ttk.Frame(fr)
+        b.pack(pady=(8, 0))
+        ttk.Button(b, text="OK", command=lambda: (out.append(v.get()), d.destroy())).pack(side="left")
+        ttk.Button(b, text="Annuler", command=d.destroy).pack(side="left", padx=4)
+        d.wait_window()
+        return out[0] if out else None
+
+    def change(self):
+        e = self.selected()
+        if not e:
+            return
+        r = self.ask_role(f"Droit de {self.name_of(e['key'])} ({e['key']})", e["perm"] & 3)
+        if r is None or r == (e["perm"] & 3):
+            return
+        if self.mine().startswith(e["key"].lower()) and r < 3 and not messagebox.askyesno(
+                "TiltoCore", "C'est TON compagnon : sans le droit administrateur, tu ne pourras plus configurer "
+                "ce répéteur sans le mot de passe admin. Continuer ?", parent=self.win, icon="warning"):
+            return
+        self.send(f"setperm {self.full_key(e['key'])} {r}", f"Droit → {ACL_ROLES[r]}")
+
+    def remove(self):
+        e = self.selected()
+        if not e:
+            return
+        me = self.mine().startswith(e["key"].lower())
+        if not messagebox.askyesno("TiltoCore", f"Retirer {self.name_of(e['key'])} ({e['key']}) de la liste "
+                                   "d'accès ?" + ("\n\nC'est TON compagnon : il faudra de nouveau le mot de passe "
+                                                 "admin pour configurer ce répéteur." if me else ""),
+                                   parent=self.win, icon="warning" if me else "question"):
+            return
+        self.send(f"setperm {self.full_key(e['key'])}", "Retrait")
+
+    def add(self):
+        """Ajoute un compagnon : choisi parmi les nœuds connus (clé complète) ou clé collée."""
+        known = sorted(((n.get("nom") or "?", (n.get("cle") or "").lower()) for n in self.app.worker.nb.nodes.values()
+                        if n.get("type") in (1, None) and len(n.get("cle") or "") == 64), key=lambda x: x[0].lower())
+        d = tk.Toplevel(self.win)
+        d.title("Ajouter un accès")
+        d.transient(self.win)
+        d.grab_set()
+        fr = ttk.Frame(d, padding=10)
+        fr.pack(fill="both", expand=True)
+        ttk.Label(fr, text="Compagnon connu (tape pour filtrer) :").grid(row=0, column=0, sticky="w")
+        labels = [f"{nm}  —  {k[:12]}" for nm, k in known]
+        cb = ttk.Combobox(fr, values=labels, width=60)
+        cb.grid(row=1, column=0, columnspan=2, sticky="we", pady=(2, 8))
+        ttk.Label(fr, text="ou clé publique complète (64 caractères hexadécimaux) :").grid(row=2, column=0, sticky="w")
+        ke = ttk.Entry(fr, width=70, font=(MONO_FONT, 9))
+        ke.grid(row=3, column=0, columnspan=2, sticky="we", pady=(2, 8))
+        ttk.Label(fr, text="Droit :").grid(row=4, column=0, sticky="w")
+        rv = tk.StringVar(value=ACL_ROLES[3])
+        ttk.Combobox(fr, values=ACL_ROLES, textvariable=rv, state="readonly", width=22).grid(row=5, column=0,
+                                                                                              sticky="w")
+        msg = ttk.Label(fr, text="", foreground="#c00000")
+        msg.grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
+
+        def filt(_e=None):
+            q = cb.get().lower()
+            cb.configure(values=[x for x in labels if q in x.lower()] if q else labels)
+
+        def pick(_e=None):
+            i = labels.index(cb.get()) if cb.get() in labels else -1
+            if i >= 0:
+                ke.delete(0, "end")
+                ke.insert(0, known[i][1])
+        cb.bind("<KeyRelease>", filt)
+        cb.bind("<<ComboboxSelected>>", pick)
+
+        def ok():
+            k = re.sub(r"[^0-9a-fA-F]", "", ke.get()).lower()
+            if len(k) != 64:
+                msg.configure(text=f"Clé invalide : il faut 64 caractères hexadécimaux (ici {len(k)}).")
+                return
+            r = ACL_ROLES.index(rv.get())
+            d.destroy()
+            nm = next((n for n, kk in known if kk == k), k[:12])
+            self.send(f"setperm {k} {r}", f"Ajout de {nm} ({ACL_ROLES[r]})")
+        b = ttk.Frame(fr)
+        b.grid(row=7, column=0, columnspan=2, pady=(8, 0))
+        ttk.Button(b, text="Ajouter", command=ok).pack(side="left")
+        ttk.Button(b, text="Annuler", command=d.destroy).pack(side="left", padx=4)
+        cb.focus_set()
+
+
 class RepeaterAdminWindow:
     """Configuration à distance d'un répéteur : connexion admin, terminal CLI, raccourcis."""
     PASSWORDS = {}                 # mots de passe gardés en mémoire seulement (jamais écrits sur disque)
@@ -4534,17 +4828,21 @@ class RepeaterAdminWindow:
         self.title_lbl.pack(side="left")
         lf = ttk.LabelFrame(w, text="Connexion", padding=6)
         lf.pack(fill="x", padx=8)
-        ttk.Label(lf, text="Mot de passe admin :").pack(side="left")
-        self.pwd = ttk.Entry(lf, show="•", width=24)
+        self.pwf = ttk.Frame(lf)                    # caché une fois connecté en administrateur
+        self.pwf.pack(side="left")
+        ttk.Label(self.pwf, text="Mot de passe admin :").pack(side="left")
+        self.pwd = ttk.Entry(self.pwf, show="•", width=24)
         self.pwd.pack(side="left", padx=4)
         self.pwd.insert(0, self.PASSWORDS.get(key, ""))
         self.pwd.bind("<Return>", lambda e: self.login())
-        self.btn_login = ttk.Button(lf, text="Passer en mode configuration", command=self.login)
+        self.btn_login = ttk.Button(self.pwf, text="Passer en mode configuration", command=self.login)
         self.btn_login.pack(side="left", padx=4)
         self.state = ttk.Label(lf, text="non connecté", foreground="#a15c00")
         self.state.pack(side="left", padx=8)
-        ttk.Label(lf, text="(gardé en mémoire, jamais enregistré)",
-                  foreground="#888").pack(side="left")
+        self.btn_logout = ttk.Button(lf, text="Déconnexion", command=self.logout)
+        self.btn_acl = ttk.Button(lf, text="Accès (clés)…", command=lambda: AclWindow.open(self))
+        self.pw_hint = ttk.Label(lf, text="(gardé en mémoire, jamais enregistré)", foreground="#888")
+        self.pw_hint.pack(side="left")
 
         qf = ttk.LabelFrame(w, text="Actions", padding=6)
         qf.pack(fill="x", padx=8, pady=(6, 0))
@@ -4593,6 +4891,21 @@ class RepeaterAdminWindow:
         ttk.Button(gp, text="Forcer la position", command=self.set_position).pack(side="left")
         ttk.Button(gp, text="Lire", command=self.get_position).pack(side="left", padx=4)
         ttk.Label(gp, foreground="#888", text="(lat, lon — vide = position du PC)").pack(side="left", padx=4)
+        npf = ttk.Frame(qf)
+        npf.grid(row=4, column=0, columnspan=5, sticky="w", pady=(4, 0))
+        ttk.Label(npf, text="Nom :").pack(side="left")
+        self.new_name = tk.Entry(npf, width=34, relief="solid", bd=1)
+        self.new_name.pack(side="left", padx=4)
+        self.new_name.insert(0, self.name)
+        self.new_name.bind("<Return>", lambda e: self.rename())
+        self.new_name.bind("<KeyRelease>", lambda e: self.show_lieu())
+        self.btn_rename = ttk.Button(npf, text="Renommer", command=self.rename)
+        self.btn_rename.pack(side="left")
+        ttk.Button(npf, text="Lire", command=lambda: self.run("get name")).pack(side="left", padx=4)
+        self.lieu_lbl = ttk.Label(npf, foreground="#888")
+        self.lieu_lbl.pack(side="left", padx=4)
+        self.pending_advert = False
+        self.show_lieu()
 
         of = ttk.LabelFrame(w, text="Propriétaire (owner info)", padding=6)
         of.pack(fill="x", padx=8, pady=(6, 0))
@@ -4628,16 +4941,19 @@ class RepeaterAdminWindow:
         self.cmd.bind("<Up>", lambda e: self.hist(-1))
         self.cmd.bind("<Down>", lambda e: self.hist(1))
         ttk.Button(cf, text="Envoyer", command=self.send).pack(side="left")
-        self.write("Configuration à distance. Connecte-toi avec le mot de passe admin, puis tape une commande "
+        self.write("Configuration à distance. TiltoCore essaie d'abord sans mot de passe (le répéteur mémorise la "
+                   "clé d'un compagnon déjà connecté en admin) ; sinon entre le mot de passe admin. Tape ensuite une commande "
                    "(ex. ver, clock, get name, set name …, neighbors, help). Les réponses passent par la radio : "
                    "compte quelques secondes.\n\n", "info")
         for wdg in (self.gps, self.owner, self.loop_menu):   # gris = pas encore lu ni modifié
             self.mark(wdg, False)
-        for wdg in (self.gps, self.owner):
+        for wdg in (self.gps, self.owner, self.new_name):
             wdg.bind("<Key>", lambda e, x=wdg: self.mark(x, True) if e.keysym not in ("Tab", "Return") else None)
             wdg.bind("<<Paste>>", lambda e, x=wdg: self.mark(x, True), add="+")
-        if self.pwd.get():
-            self.login()
+        self.admin = False
+        self.admin_ui()
+        if self.app.connected:
+            self.login()                   # sans mot de passe : marche si le répéteur connaît déjà ce compagnon
         else:
             self.pwd.focus_set()
 
@@ -4670,7 +4986,8 @@ class RepeaterAdminWindow:
         pwd = self.pwd.get()
         self.state.configure(text="connexion en cours…", foreground="#555")
         self.btn_login.configure(state="disabled")
-        self.write("> connexion" + (" (invité)" if not pwd else "") + "\n", "cmd")
+        self.write("> connexion" + (" sans mot de passe (si ce compagnon est déjà connu du répéteur)"
+                                    if not pwd else "") + "\n", "cmd")
         n = self.app.worker.nb.nodes.get(self.key, {})
         fut = self.app.worker.submit(self.app.worker.admin_login(self.key, self.name, pwd, self.typ,
                                                                  n.get("lat"), n.get("lon")))
@@ -4690,9 +5007,21 @@ class RepeaterAdminWindow:
         except tk.TclError:
             return
         self.logged = ok
-        self.write(txt + "\n\n", None if ok else "err")
+        self.admin = ok and "administrateur" in txt
+        if ok and not self.admin:
+            self.state.configure(text="invité (lecture seule)",
+                                 foreground="#a15c00")
+        if not ok and not pwd and "refusée" in txt:
+            txt = ("Ce compagnon n'est pas encore connu du répéteur en admin : entre le mot de passe admin "
+                   "(une seule fois, le répéteur mémorise ensuite la clé du compagnon).")
+            self.state.configure(text="mot de passe nécessaire", foreground="#a15c00")
+        elif ok and not pwd and self.admin:
+            txt += " (clé du compagnon reconnue, pas besoin de mot de passe)"
+            self.state.configure(text="connecté en administrateur (clé reconnue)", foreground="#1a7f37")
+        self.write(txt + "\n\n", None if ok else "info" if not pwd else "err")
         if ok and pwd:
             self.PASSWORDS[self.key] = pwd
+        self.admin_ui()
         log.info("Administration %s : %s", self.name, txt)
 
     def run(self, cmd, confirm=None):
@@ -4847,6 +5176,19 @@ class RepeaterAdminWindow:
             if n is None:
                 return
             if what == "name":
+                try:
+                    st = self.new_name.cget("state")
+                    self.new_name.configure(state="normal")
+                    self.new_name.delete(0, "end")
+                    self.new_name.insert(0, val)
+                    self.new_name.configure(state=st)
+                    self.mark(self.new_name, True)
+                    self.show_lieu()
+                except tk.TclError:
+                    pass
+                if parts[0].lower() == "set" and self.pending_advert:
+                    self.pending_advert = False
+                    self.win.after(500, lambda: self.run("advert"))
                 if val != n.get("nom"):
                     old = n.get("nom")
                     nb._node(self.key, val)
@@ -4887,6 +5229,74 @@ class RepeaterAdminWindow:
             self.app.cfg["loop_detect"] = v
             save_config(self.app.cfg)
         self.run("set loop.detect " + v)
+
+    def logout(self):
+        """Déconnexion (ex. pour passer d'invité à administrateur avec le mot de passe)."""
+        self.app.worker.submit(self.app.worker.admin_logout(self.key, self.name, self.typ))
+        self.logged = self.admin = False
+        self.write("> déconnexion\n\n", "cmd")
+        try:
+            self.state.configure(text="déconnecté", foreground="#a15c00")
+        except tk.TclError:
+            return
+        self.admin_ui()
+        self.pwd.focus_set()
+
+    def admin_ui(self):
+        """Admin : mot de passe caché, bouton Déconnexion ; invité : mot de passe visible (pour passer
+        admin) + Déconnexion ; non connecté : mot de passe seul. Renommer : admin seulement."""
+        try:
+            self.pwf.pack_forget()
+            self.pw_hint.pack_forget()
+            self.btn_logout.pack_forget()
+            self.btn_acl.pack_forget()
+            if self.admin:
+                self.btn_acl.pack(side="right", padx=4)
+            if not self.admin:
+                self.pwf.pack(side="left", before=self.state)
+            if self.logged:
+                if self.admin:
+                    self.btn_logout.pack(side="left", padx=4, after=self.state)
+                else:
+                    self.btn_logout.pack(side="left", padx=4, before=self.state)
+            if not self.admin:
+                self.pw_hint.pack(side="left")
+        except (tk.TclError, AttributeError):
+            pass
+        try:
+            st = "normal" if self.admin else "disabled"
+            self.btn_rename.configure(state=st)
+            self.new_name.configure(state="normal" if self.admin else "readonly")
+        except (tk.TclError, AttributeError):
+            pass
+
+    def show_lieu(self):
+        """Sous le nom tapé : localité d'après la norme PAYS-CODE-… (aide au choix du code)."""
+        try:
+            dn = lieu_du_nom(self.app, self.new_name.get())
+            self.lieu_lbl.configure(text=(f"= {dn[1]} ({dn[0]})" if dn and dn[1] else
+                                          f"code {dn[0]} inconnu" if dn else
+                                          "norme : PAYS-CODE-NOM, ex. BE-HRS-EP.tchs.be"))
+        except tk.TclError:
+            pass
+
+    def rename(self):
+        """Renomme le répéteur (set name), puis envoie une annonce pour que le réseau connaisse le nom."""
+        if not self.admin:
+            return
+        new = self.new_name.get().strip()
+        if not new or new == self.name:
+            return
+        if len(new.encode("utf-8")) > 31:
+            messagebox.showwarning("TiltoCore", "Nom trop long : 31 octets au maximum "
+                                   f"(ici {len(new.encode('utf-8'))}).", parent=self.win)
+            return
+        if not messagebox.askyesno("TiltoCore", f"Renommer le répéteur\n\n{self.name}\n→ {new}\n\n"
+                                   "Une annonce (advert) sera envoyée ensuite pour que le réseau connaisse "
+                                   "le nouveau nom.", parent=self.win):
+            return
+        self.pending_advert = True
+        self.run("set name " + new)
 
     def set_owner(self):
         """Écrit l'info propriétaire sur le répéteur (set owner.info, firmware 1.12+) ; texte mémorisé."""
@@ -4972,6 +5382,60 @@ def open_own_firmware(app):
 
 class NodeInfoWindow:
     """Infos sur un nœud du réseau + lien et QR code pour l'ajouter comme contact."""
+
+    def lieu_row(self, left, r, app, name, n, nodes, direct):
+        """Ligne « Localité » : d'après le nom (PAYS-CODE-…) et/ou la position GPS, sans service externe."""
+        ref = reference_position(app, nodes, direct)[0]
+        parts = []
+        dn = lieu_du_nom(app, name)
+        pg = lieu_proche(n.get("lat"), n.get("lon")) if n.get("lat") and n.get("lon") else None
+        if dn and dn[1]:
+            key, nm, la, lo, perso = dn
+            cc = key[:2]
+            txt = f"{nom_lieu(app, ref, cc, nm)} — d'après le nom ({key}" + (", corrigé" if perso else "") + ")"
+            if pg and la is not None:
+                try:
+                    far = distance_km((float(n["lat"]), float(n["lon"])), (la, lo))
+                except (TypeError, ValueError):
+                    far = 0
+                if far > 15:
+                    txt += (f" ; ⚠ la position GPS est à {fmt_km(far)} de là" +
+                            (" : code local ? clique sur « corriger »" if far > 30 and not perso else ""))
+            parts.append(txt)
+        elif dn:
+            parts.append(f"code {dn[0]} inconnu dans la table des localités")
+        if pg:
+            cc, nm, d = pg
+            same = dn and dn[1] and nm.lower() == dn[1].lower()
+            if not same:
+                parts.append(("près de " if d >= 1 else "") + nom_lieu(app, ref, cc, nm)
+                             + (f" ({fmt_km(d)})" if d >= 1 else "") + " — d'après la position GPS")
+            else:
+                parts[-1] = parts[-1].replace(" — d'après le nom", " — d'après le nom et la position GPS")
+        if not parts:
+            return
+        ttk.Label(left, text="Localité :", foreground="#555").grid(row=r, column=0, sticky="nw", pady=1)
+        lf = ttk.Frame(left)
+        lf.grid(row=r, column=1, sticky="w", padx=6, pady=1)
+        ttk.Label(lf, text="\n".join(parts), justify="left").pack(side="left")
+        if dn:
+            fix = tk.Label(lf, text="corriger", fg="#0645ad", cursor="hand2", font=(UI_FONT, 8, "underline"))
+            fix.pack(side="left", padx=(8, 0), anchor="n")
+            fix.bind("<Button-1>", lambda e, k=dn[0]: self.fix_lieu(app, k, dn[1] or ""))
+
+    def fix_lieu(self, app, key, cur):
+        v = simpledialog.askstring("TiltoCore", f"Localité pour le code {key} (vide = table officielle) :",
+                                   initialvalue=cur, parent=self.win)
+        if v is None:
+            return
+        d = app.cfg.setdefault("codes_lieux", {})
+        if v.strip():
+            d[key] = v.strip()
+        else:
+            d.pop(key, None)
+        save_config(app.cfg)
+        messagebox.showinfo("TiltoCore", f"{key} = {v.strip() or 'table officielle'}\n"
+                            "(pris en compte à la prochaine ouverture d'une fiche)", parent=self.win)
 
     def __init__(self, app, node_id, direct_id=None, display_name=None):
         self.app = app
@@ -5112,6 +5576,9 @@ class NodeInfoWindow:
                 except (TypeError, ValueError):
                     pass
             r += 1
+
+        self.lieu_row(left, r, app, name, n, nodes, direct)
+        r += 1
 
         ttk.Label(left, text="Lien contact :", foreground="#555").grid(row=r, column=0, sticky="nw", pady=(8, 1))
         lf = ttk.Frame(left)
@@ -5264,10 +5731,10 @@ class NeighboursWindow:
         ttk.Button(top, text="Effacer la liste", command=self.clear).pack(side="right", padx=4)
         ttk.Button(top, text="Lire les contacts du module", command=self.read_contacts).pack(side="right")
 
-        f1 = ttk.LabelFrame(w, text="Voisins directs (0 saut) — entendus sans relais", padding=4)
+        f1 = ttk.LabelFrame(w, text="Voisins directs (0 saut) — entendus sans relais — double-clic = fiche du nœud", padding=4)
         f1.pack(fill="both", expand=True, padx=6, pady=(6, 3))
         self.t1 = self._tree(f1, self.D_COLS, "d", 7)
-        f2 = ttk.LabelFrame(w, text="Nœuds entendus — double-clic sur une position = carte", padding=4)
+        f2 = ttk.LabelFrame(w, text="Nœuds entendus — double-clic = fiche du nœud, clic droit = autres actions (carte…)", padding=4)
         f2.pack(fill="both", expand=True, padx=6, pady=(3, 3))
         ff = ttk.Frame(f2)
         ff.pack(fill="x", pady=(0, 4))
@@ -5284,7 +5751,8 @@ class NeighboursWindow:
                    command=lambda: self.advert(True)).pack(side="right")
         ttk.Button(ff, text="Annonce 0 saut", command=lambda: self.advert(False)).pack(side="right", padx=4)
         self.t2 = self._tree(f2, self.N_COLS, "n", 12)
-        self.t2.bind("<Double-1>", self.open_map)
+        self.t1.bind("<Double-1>", lambda e: self.open_info(self.t1, "d", e))
+        self.t2.bind("<Double-1>", lambda e: self.open_info(self.t2, "n", e))
         self.menu = tk.Menu(self.win, tearoff=0)
         self.t1.bind("<Button-3>", lambda e: self.popup(e, self.t1, "d"))
         self.t2.bind("<Button-3>", lambda e: self.popup(e, self.t2, "n"))
@@ -5451,6 +5919,23 @@ class NeighboursWindow:
             self.menu.tk_popup(event.x_root, event.y_root)
         finally:
             self.menu.grab_release()
+
+    def open_info(self, tree, which, event):
+        """Double-clic sur une ligne : fiche info du nœud (répéteur, compagnon…)."""
+        iid = tree.identify_row(event.y)
+        if not iid:
+            return
+        if which == "n":
+            NodeInfoWindow(self.app, iid)
+            return
+        nodes, _, _, _ = self.nb.snapshot()
+        cands = [k for k, n in nodes.items()
+                 if (iid.startswith("nom:") and n.get("nom") == iid[4:])
+                 or (not iid.startswith("nom:") and n.get("cle", "").startswith(iid))]
+        if len(cands) > 1:                      # identifiant court partagé : le menu propose le choix
+            self.popup(event, tree, which)
+            return
+        NodeInfoWindow(self.app, cands[0] if cands else None, iid)
 
     def open_map(self, _evt):
         sel = self.t2.selection()
@@ -6428,12 +6913,12 @@ class FirmwareWindow:
             time.sleep(delay)
             v = ""
             for essai in range(1, 5):
-                pwd = RepeaterAdminWindow.PASSWORDS.get(r["key"])
-                if pwd is not None:
-                    try:
-                        w.submit(w.admin_login(r["key"], r["name"], pwd, r["typ"])).result(60)
-                    except Exception:
-                        pass
+                pwd = RepeaterAdminWindow.PASSWORDS.get(r["key"], "")
+                # sans mot de passe si le répéteur connaît déjà la clé du compagnon
+                try:
+                    w.submit(w.admin_login(r["key"], r["name"], pwd, r["typ"])).result(60)
+                except Exception:
+                    pass
                 try:
                     v = (w.submit(w.admin_cmd(r["key"], "ver", r["name"], r["typ"])).result(60) or "")
                 except Exception as e:
@@ -7351,6 +7836,81 @@ def distance_km(a, b):
     return 2 * 6371.0 * math.asin(math.sqrt(min(1.0, h)))
 
 
+# ---------------------------------------------------------------- localités (UN/LOCODE, hors ligne)
+LOCALITES = None
+LIEU_CODE_RX = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]{2})-([A-Za-z0-9]{3})(?=[-_.\s)\]]|$)")
+PAYS = {"BE": "Belgique", "NL": "Pays-Bas", "LU": "Luxembourg", "FR": "France", "DE": "Allemagne"}
+
+
+def localites():
+    """Table des localités (UN/LOCODE : Belgique, Pays-Bas, Luxembourg, régions voisines de France et
+    d'Allemagne) : ({"BE-HRS": (nom, lat, lon)}, [(lat, lon, pays, nom)])."""
+    global LOCALITES
+    if LOCALITES is None:
+        import gzip
+        codes, pts = {}, []
+        if not os.path.exists(os.path.join(APP_DIR, "localites.json.gz")):
+            fetch_data_file("localites.json.gz")
+        try:
+            with gzip.open(os.path.join(APP_DIR, "localites.json.gz"), "rt", encoding="utf-8") as fh:
+                for e in json.load(fh):
+                    cc, code, nm, la, lo = e[:5]
+                    codes.setdefault(f"{cc}-{code}", (nm, la, lo))
+                    if la is not None and len(e) < 6:       # sans les terminaux, ports, aéroports
+                        pts.append((la, lo, cc, nm))
+        except (OSError, ValueError) as ex:
+            log.warning("Table des localités illisible : %s", ex)
+        LOCALITES = (codes, pts)
+    return LOCALITES
+
+
+def lieu_proche(lat, lon):
+    """Localité la plus proche d'une position : (pays, nom, km) ou None (calcul local, sans service)."""
+    try:
+        lat, lon = float(lat), float(lon)
+    except (TypeError, ValueError):
+        return None
+    if not (lat or lon):
+        return None
+    best = None
+    for la, lo, cc, nm in localites()[1]:
+        if abs(la - lat) > 0.4 or abs(lo - lon) > 0.6:
+            continue
+        d = distance_km((lat, lon), (la, lo))
+        if best is None or d < best[2]:
+            best = (cc, nm, d)
+    return best
+
+
+def lieu_du_nom(app, name):
+    """Localité d'après la norme de nommage « PAYS-CODE-… » (ex. BE-HRS-EP.tchs.be = Herstal) :
+    (clé « BE-HRS », nom, lat, lon, corrigé) ou None."""
+    for m in LIEU_CODE_RX.finditer(name or ""):
+        key = f"{m.group(1)}-{m.group(2)}".upper()
+        if key[:2] not in PAYS:
+            continue
+        perso = (app.cfg.get("codes_lieux") or {}).get(key)
+        if perso:
+            return key, perso, None, None, True
+        hit = localites()[0].get(key)
+        if hit:
+            return key, hit[0], hit[1], hit[2], False
+        return key, None, None, None, False
+    return None
+
+
+def pays_maison(app, ref):
+    """Pays de l'utilisateur (d'après sa position de référence), pour ne pas répéter « Belgique »."""
+    if not getattr(app, "_pays_maison", None):
+        p = lieu_proche(*ref) if ref else None
+        app._pays_maison = p[0] if p else "BE"
+    return app._pays_maison
+
+
+def nom_lieu(app, ref, cc, nm):
+    return nm if cc == pays_maison(app, ref) else f"{nm} ({PAYS.get(cc, cc)})"
+
+
 def reference_position(app, nodes, direct):
     """Point de départ des distances : position de mon module, sinon celle de mon répéteur.
     Renvoie ((lat, lon), libellé) ou (None, None)."""
@@ -8265,6 +8825,8 @@ class App:
         root.after(100, self.update_upd_label)
         root.after(20000, self.maybe_check_updates)
         root.after(15000, self.app_update_tick)
+        if not os.path.exists(os.path.join(APP_DIR, "localites.json.gz")):    # table absente : GitHub
+            threading.Thread(target=fetch_data_file, args=("localites.json.gz",), daemon=True).start()
         root.after(60000, self.archive_tick)
         root.after(20000, self.link_tick)
         root.after(100, self.poll_queue)
