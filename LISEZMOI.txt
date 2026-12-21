@@ -1,4 +1,11 @@
-TiltoCore 1.5.1 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.6.0 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+
+NOUVEAUTES 1.6.0 : Mise a jour du firmware MeshCore depuis TiltoCore (dernier firmware
+  officiel sur GitHub, carte choisie d'apres le module) : compagnon par USB ; repeteurs et
+  room servers par USB, par WiFi (ESP32) ou par Bluetooth (nRF52 : RAK4631, T1000-E...),
+  avec verification automatique de la version apres l'installation. Bouton "Sortir du
+  mode DFU". Installation du bootloader OTAFIX (USB ou Bluetooth) pour les nRF52.
+  Boutons "Firmware..." sur les fiches (repeteurs, room servers, compagnon actif).
 
 NOUVEAUTES 1.5.1 : Linux : premier appairage Bluetooth fait par TiltoCore (il demande le
   code PIN du module au lieu de la fenetre du bureau, qui faisait tomber la connexion),
@@ -347,6 +354,57 @@ VOISINS (bouton "Voisins...")
 - Proprietaire (owner info) : au-dessus du terminal, texte envoye avec "set owner.info"
   (firmware 1.12+ ; "|" = retour a la ligne). Par defaut "Tchiniss.net" ; le dernier texte
   envoye est memorise (config.json, "owner_info"). Bouton "Lire" = get owner.info.
+- Bouton "Firmware..." (configuration du repeteur, et fiche d'un repeteur ou room server,
+  a cote de "Configuration (admin)...") : meme fenetre que pour le compagnon, avec le
+  firmware officiel "repeteur" ou "room server". La fiche du compagnon actif (ton propre
+  module) a aussi un bouton "Firmware..." (meme fenetre que "Mon noeud" > "Firmware..."). La version (ver) et la carte (board) sont lues par
+  la radio (se connecter en admin d'abord). Deux methodes :
+  * USB : repeteur branche au PC (ESP32 : esptool ; nRF52 : copie UF2) ;
+  * WiFi a distance (ESP32 seulement, PC a portee WiFi du repeteur, quelques dizaines de
+    metres) : TiltoCore telecharge le firmware, envoie "start ota" ; le repeteur ouvre le
+    WiFi "MeshCore-OTA" (sans mot de passe) ; connecte le PC a ce WiFi : TiltoCore envoie
+    le firmware a http://192.168.4.1/update (programme seul, reglages gardes) et le
+    repeteur redemarre. Reconnecter ensuite le PC a ton WiFi habituel. En cas de refus,
+    le fichier telecharge peut etre envoye a la main sur cette page.
+  * Bluetooth a distance (nRF52 : RAK4631, T1000-E...; PC a portee Bluetooth du
+    repeateur) : TiltoCore telecharge le paquet .zip, envoie "start ota" ; le repeteur
+    redemarre en mode DFU Bluetooth (nom "..._DFU", "..._OTA" ou "AdaDFU") ; TiltoCore
+    le trouve et envoie le firmware (quelques minutes), puis le repeteur redemarre.
+    Le bootloader "OTAFIX" est conseille (flasher.meshcore.io) : en cas d'echec, le
+    repeteur reste en mode DFU et il suffit de relancer l'installation. Si le repeteur
+    ne repond plus a "start ota" parce qu'il est deja en mode DFU, TiltoCore le cherche
+    quand meme. Secours : appli DFU du telephone avec le fichier .zip.
+    Apres une installation a distance, TiltoCore attend le redemarrage (45 s) puis envoie
+    lui-meme "ver" (reconnexion admin automatique si le mot de passe a ete saisi pendant la
+    session) et confirme la nouvelle version. En haut de la fenetre : le nom du repeteur
+    ouvre sa fiche, le bouton "Configuration..." sa fenetre d'administration.
+    Bouton "Annuler" pendant l'installation, et bouton "Sortir du mode DFU" : TiltoCore
+    cherche le repeteur en mode DFU et lui envoie la commande "reset" ; il relance son
+    programme actuel (si l'envoi d'un firmware a deja commence et l'a efface, il reste en
+    mode DFU : relancer l'installation). Fait aussi automatiquement apres deux echecs.
+    En mode DFU, un nRF52 ne relaie plus et ne repond plus par la radio. Dernier recours :
+    couper puis remettre son alimentation.
+- Cadre "Bootloader OTAFIX" (cartes nRF52 : RAK4631, RAK3401, SenseCAP Solar, T1000-E,
+  T114, T-Echo, ThinkNode, Wio Tracker L1, Xiao nRF52...) : dernier bootloader OTAFIX
+  (github.com/oltaco/Adafruit_nRF52_Bootloader_OTAFIX), recommande pour les mises a jour
+  Bluetooth (en cas d'echec, le module reste en mode DFU au lieu d'etre bloque).
+  * "Lire le bootloader (USB)" : module en mode bootloader (double appui sur reset),
+    TiltoCore lit INFO_UF2.TXT et indique si OTAFIX est deja installe et a jour.
+  * "Installer le bootloader OTAFIX + le firmware", selon la Methode choisie :
+    - USB : lit INFO_UF2.TXT ; si OTAFIX n'est pas a jour, copie le fichier
+      "update-..._nosd.uf2", attend que le module revienne en mode bootloader, verifie
+      INFO_UF2.TXT, puis copie le firmware ;
+    - a distance (repeteur) : "start ota" ; si le repeteur en mode DFU porte un nom
+      OTAFIX ("RAK4631_OTA", "4631_DFU"...), le bootloader est deja OTAFIX : seul le
+      firmware est envoye (sa version exacte ne se lit qu'en USB). Sinon ("AdaDFU",
+      bootloader d'origine) : envoi SoftDevice + bootloader (paquet .zip, ~190 Ko), attente
+      du retour en mode DFU, puis envoi du firmware.
+    Si OTAFIX est deja a jour, seul le firmware est installe. Le nouveau bootloader efface
+    le programme (pas les reglages) : le firmware est donc toujours reinstalle juste apres.
+    Risque a distance : une coupure de courant pendant que le module recopie son
+    bootloader peut le bloquer (reprise en USB) ; le faire de preference quand le
+    repeteur est accessible.
+  (choisir "A distance" dans "Methode" : WiFi pour un ESP32, Bluetooth pour un nRF52)
 - Modele de region : liste de commandes envoyees dans l'ordre. Par defaut (region attendue
   "be") : arbre * > eu > be > be-wal / be-vlg, flood autorise partout (y compris le trafic
   sans region "*"), region par defaut et home "be", set flood.max.unscoped 3, region save.
@@ -479,6 +537,21 @@ MON NOEUD (bouton "Mon noeud...")
 - Informations du module connecte : nom, type, ID, firmware et modele, batterie (tension
   et % estime pour un accu LiPo), stockage, radio, position, region, uptime, mesures radio,
   paquets, heure du noeud (ecart avec le PC), capteurs. Bouton "Actualiser".
+- Bouton "Firmware..." (fenetre Mon noeud) : compare le firmware du module a la derniere
+  version compagnon officielle de MeshCore (GitHub meshcore-dev/MeshCore) et l'installe :
+  * la carte est choisie d'apres le modele annonce par le module (a verifier, liste
+    complete disponible) ; firmware "compagnon Bluetooth" ;
+  * ESP32 (Xiao S3, Heltec, T-Beam...) : module branche en USB, choisir le port ; mise a
+    jour du programme seul a 0x10000 (reglages, contacts et canaux gardes) ou, case
+    "Installation complete", fichier merged a 0x0 (efface tout). Outil esptool installe
+    automatiquement la premiere fois ; la connexion Bluetooth est coupee pendant le flash
+    puis reprise ;
+  * nRF52 (T1000-E, RAK, Wio Tracker...) : fichier UF2 ; mettre le module en mode
+    bootloader (double appui sur reset), TiltoCore detecte son lecteur USB et y copie le
+    firmware ;
+  * chaque fichier est verifie (empreinte SHA-256) avant installation ;
+  * bouton "Flasheur web officiel" (https://flasher.meshcore.io, Chrome/Edge) pour les
+    autres cas. Linux : etre dans le groupe "dialout" pour acceder au port USB.
 - Bouton "Renommer..." a cote du nom : change le vrai nom du compagnon connecte (diffuse
   dans ses annonces ; le nom Bluetooth change au prochain redemarrage du module). La liste
   propose les noms deja utilises par ce module (memorises dans son module.json,

@@ -17,6 +17,9 @@ Un projet [Tchiniss.net](https://tchiniss.net/) — Tilto / Pascal Duc.
   des nœuds inconnus grâce aux autres modules et aux journaux radio
 - Configuration à distance des répéteurs : connexion admin, terminal CLI, heure du PC,
   hash 2 octets, modèle de région, propriétaire, détection de boucle, position GPS
+- Mise à jour du firmware MeshCore (dernière version officielle) : compagnon par USB,
+  répéteurs et room servers par USB, WiFi (ESP32) ou Bluetooth (nRF52), installation du
+  bootloader OTAFIX pour les nRF52
 - Fenêtre Radio (paquets reçus décodés), observateur MQTT (ex. ON8AR), macros `&xxx`,
   serveur TCP local optionnel, démarrage avec Windows, icône près de l'horloge
 - Mise à jour intégrée : TiltoCore vérifie les nouvelles versions publiées ici et propose de
