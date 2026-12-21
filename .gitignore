@@ -18,3 +18,7 @@ __pycache__/
 *.zip
 *.avant_modules
 tiltocore-*.pyw
+
+# cles privees de mes noeuds (jamais publiees)
+cles_privees.json
+cles_privees.json.tmp
