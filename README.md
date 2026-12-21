@@ -19,6 +19,9 @@ Un projet [Tchiniss.net](https://tchiniss.net/) — Tilto / Pascal Duc.
   compagnon est connue), terminal CLI, heure du PC, hash 2 octets, modèle de région,
   propriétaire, détection de boucle, position GPS, nom, gestion des accès (droits des clés)
 - Localité des nœuds d'après leur nom (norme PAYS-CODE-…) et leur position GPS, hors ligne
+- Carte publique MeshCore : publication de tes modules (signée par le module, ou par la clé
+  privée d'un nœud que tu gères), clés manquantes reprises de la carte
+- Liste commune des noms de canaux, partagée via ce dépôt
 - Mise à jour du firmware MeshCore (dernière version officielle) : compagnon par USB,
   répéteurs et room servers par USB, WiFi (ESP32) ou Bluetooth (nRF52), installation du
   bootloader OTAFIX pour les nRF52

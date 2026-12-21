@@ -145,9 +145,18 @@ DEFAULT_CONFIG = {
     "maj_app_auto": True,          # vérifie les nouvelles versions de TiltoCore sur GitHub (au démarrage + 1×/jour)
     "depot_github": "Tilto/TiltoCore",
     "maj_app_ignoree": "",         # version que l'utilisateur a choisi d'ignorer
+    "canaux_communs": True,        # ajoute au fichier local les noms de la liste commune (GitHub), 1×/jour
+    "canaux_communs_dernier": "",  # résultat de la dernière synchronisation
+    "cles_carte": True,            # clés manquantes cherchées sur la carte publique MeshCore (tous les 3 jours)
+    "cles_carte_dernier": "",      # résultat de la dernière recherche
+    "cles_carte_date": "",         # date de la dernière recherche (AAAA-MM-JJ HH:MM:SS)
+    "carte_publier": True,         # publie mes modules sur la carte publique MeshCore (1×/jour)
+    "carte_publier_dernier": "",
+    "carte_publier_date": "",
+    "mes_repeteurs": {},           # répéteurs où je me suis connecté en admin : {clé: nom} (publiés sur la carte)
 }
 PUBLIC_KEY = "8b3387e9c5cdea6ac9e5edbaa115cd72"
-VERSION = "1.6.1"
+VERSION = "1.6.2"
 LICENCE = "Creative Commons BY-NC-SA 4.0"
 LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.fr"
 AUTEUR = "Tilto / Pascal Duc"
@@ -223,6 +232,9 @@ def load_config():
             saved["tcp_actif"] = bool(saved.get("tcp_port", 0))
             if not saved.get("tcp_port"):
                 saved.pop("tcp_port", None)
+        if "carte_publier_ok" not in saved:      # nouveau défaut : publication sur la carte cochée
+            saved["carte_publier"] = True
+            saved["carte_publier_ok"] = True
         cfg.update(saved)
     except Exception:
         pass
@@ -901,6 +913,11 @@ def lpp_text(x, with_channel=False):
     return f"Canal {x.get('channel')} : {txt}" if with_channel else txt
 
 
+def name_norm(s):
+    """Nom réduit à ses lettres et chiffres (sans émojis, espaces ni ponctuation), en minuscules."""
+    return "".join(c for c in (s or "").lower() if c.isalnum())
+
+
 class Neighbours:
     """Nœuds entendus par le module (annonces, paquets relayés, contacts, messages)."""
 
@@ -922,6 +939,63 @@ class Neighbours:
             self.since = d.get("depuis", self.since)
         except Exception:
             pass
+        self.merge_named()
+
+    def keyed_for_name(self, name):
+        """Nœud À CLÉ correspondant à un nom vu dans un message de canal : nom actuel, ancien nom, ou même
+        nom aux émojis / espaces / ponctuation près (s'il n'y en a qu'un)."""
+        if not name:
+            return None
+        keyed = [v for k, v in self.nodes.items() if v.get("cle") and not k.startswith("nom:")]
+        for v in keyed:
+            if v.get("nom") == name:
+                return v
+        for v in keyed:
+            if name in (v.get("anciens_noms") or []) or name in (v.get("noms_rapproches") or []):
+                return v
+        nn = name_norm(name)
+        if len(nn) >= 4:
+            hits = [v for v in keyed if name_norm(v.get("nom")) == nn
+                    or any(name_norm(o) == nn for o in v.get("anciens_noms") or [])]
+            if len(hits) == 1:
+                return hits[0]
+        return None
+
+    def _absorb(self, nk, n):
+        """Fusionne la fiche « nom:… » (sans clé) dans le nœud à clé n."""
+        o = self.nodes.pop(nk, None)
+        if not o or o is n:
+            return
+        if o.get("premiere") and o["premiere"] < n.get("premiere", "9"):
+            n["premiere"] = o["premiere"]
+        if o.get("derniere", "") > n.get("derniere", ""):
+            n["derniere"] = o["derniere"]
+        n["paquets"] = n.get("paquets", 0) + o.get("paquets", 0)
+        for src in o.get("sources", []):
+            if src not in n.setdefault("sources", []):
+                n["sources"].append(src)
+        old = nk[4:]
+        if old != n.get("nom") and old not in (n.get("anciens_noms") or []):
+            rp = n.setdefault("noms_rapproches", [])   # rapproché d'après le nom : séparable plus tard
+            if old not in rp:
+                rp.append(old)
+        for f in ("note", "sauts", "sauts_min", "snr"):
+            if f in o and f not in n:
+                n[f] = o[f]
+        log.info("Nœud %s : fiche « %s » (sans clé) fusionnée", (n.get("cle") or "")[:8], old)
+
+    def merge_named(self):
+        """Au chargement : rattache aux nœuds à clé les fiches connues seulement par un nom (messages de canaux)
+        qui leur correspondent (ancien nom, émojis différents…)."""
+        with self.lock:
+            n_ok = 0
+            for nk in [k for k in self.nodes if k.startswith("nom:")]:
+                v = self.keyed_for_name(nk[4:])
+                if v is not None:
+                    self._absorb(nk, v)
+                    n_ok += 1
+        if n_ok:
+            self.save(force=True)
 
     # ---------------------------------------------------------- stockage
     def save(self, force=False):
@@ -972,14 +1046,24 @@ class Neighbours:
             if n is None and name:          # un nœud connu seulement par son nom ?
                 old = self.nodes.pop("nom:" + name, None)
                 n = old or {}
+                for v in self.nodes.values():      # ce nom avait été rapproché d'un AUTRE nœud : on sépare
+                    rp = v.get("noms_rapproches") or []
+                    if name in rp and v.get("cle") != key:
+                        rp.remove(name)
+                        log.info("Nom « %s » : c'est un autre nœud (%s), plus rattaché à %s",
+                                 name, key[:8], v.get("nom"))
             if n is None:
                 n = {}
             self.nodes[key] = n
             n["cle"] = key
         else:
-            n = next((v for v in self.nodes.values() if v.get("nom") == name), None)
+            n = self.keyed_for_name(name) or self.nodes.get("nom:" + name)
+            if n is None:
+                n = next((v for v in self.nodes.values() if v.get("nom") == name), None)
             if n is None:
                 n = self.nodes.setdefault("nom:" + name, {})
+            if n.get("cle"):
+                return n                       # nom d'un message : ne pas renommer le nœud à clé
         if name:
             old = n.get("nom")
             if key and old and old != name:            # même clé, nouveau nom : on garde l'ancien
@@ -990,16 +1074,7 @@ class Neighbours:
                     an.remove(name)
                 log.info("Nœud %s renommé : %s → %s", key[:8], old, name)
             if key and self.nodes.get("nom:" + name) is not None and self.nodes.get("nom:" + name) is not n:
-                o = self.nodes.pop("nom:" + name)      # était connu seulement par son nom : fusion
-                if o.get("premiere") and o["premiere"] < n.get("premiere", "9"):
-                    n["premiere"] = o["premiere"]
-                if o.get("derniere", "") > n.get("derniere", ""):
-                    n["derniere"] = o["derniere"]
-                n["paquets"] = n.get("paquets", 0) + o.get("paquets", 0)
-                for src in o.get("sources", []):
-                    if src not in n.setdefault("sources", []):
-                        n["sources"].append(src)
-                log.info("Nœud %s : fiche « %s » (sans clé) fusionnée", key[:8], name)
+                self._absorb("nom:" + name, n)         # était connu seulement par son nom : fusion
             n["nom"] = name
         n.setdefault("premiere", datetime.datetime.now().strftime(DT_FMT))
         n.setdefault("sources", [])
@@ -1162,6 +1237,8 @@ class Neighbours:
                 n["sauts_route"] = c["out_path_len"]
             # lastmod = heure du module à la réception de l'annonce (plus fiable que
             # last_advert, qui vient de l'horloge du nœud distant)
+            if c.get("last_advert"):
+                n["advert_ts"] = int(c["last_advert"])     # date signée dans l'annonce (horloge du nœud)
             for field, ts in (("derniere_annonce", c.get("lastmod") or c.get("last_advert")),):
                 if ts:
                     try:
@@ -1272,6 +1349,294 @@ def load_candidate_names():
         log.exception("Lecture de noms_canaux.json (liste par défaut utilisée)")
         return list(DEFAULT_NAMES)
 
+
+
+# ---------------------------------------------------------------- clés privées de mes nœuds (Ed25519)
+PRIV_FILE = os.path.join(APP_DIR, "cles_privees.json")     # local seulement : jamais dans le zip ni sur GitHub
+_ED_Q = 2 ** 255 - 19
+_ED_L = 2 ** 252 + 27742317777372353535851937790883648493
+_ED_D = -121665 * pow(121666, _ED_Q - 2, _ED_Q) % _ED_Q
+_ED_I = pow(2, (_ED_Q - 1) // 4, _ED_Q)
+
+
+def _ed_xrecover(y):
+    xx = (y * y - 1) * pow(_ED_D * y * y + 1, _ED_Q - 2, _ED_Q)
+    x = pow(xx, (_ED_Q + 3) // 8, _ED_Q)
+    if (x * x - xx) % _ED_Q:
+        x = x * _ED_I % _ED_Q
+    return _ED_Q - x if x & 1 else x
+
+
+_ED_BY = 4 * pow(5, _ED_Q - 2, _ED_Q) % _ED_Q
+_ED_B = (_ed_xrecover(_ED_BY), _ED_BY, 1, _ed_xrecover(_ED_BY) * _ED_BY % _ED_Q)
+
+
+def _ed_add(P, Q):
+    q = _ED_Q
+    a = (P[1] - P[0]) * (Q[1] - Q[0]) % q
+    b = (P[1] + P[0]) * (Q[1] + Q[0]) % q
+    c = 2 * P[3] * Q[3] * _ED_D % q
+    d = 2 * P[2] * Q[2] % q
+    e, f, g, h = b - a, d - c, d + c, b + a
+    return e * f % q, g * h % q, f * g % q, e * h % q
+
+
+def _ed_mul(P, n):
+    R = (0, 1, 1, 0)
+    while n:
+        if n & 1:
+            R = _ed_add(R, P)
+        P = _ed_add(P, P)
+        n >>= 1
+    return R
+
+
+def _ed_enc(P):
+    zi = pow(P[2], _ED_Q - 2, _ED_Q)
+    x, y = P[0] * zi % _ED_Q, P[1] * zi % _ED_Q
+    return (y | ((x & 1) << 255)).to_bytes(32, "little")
+
+
+def ed_expand(priv_hex):
+    """Clé privée MeshCore : 64 octets (scalaire || préfixe, format exporté par MeshCore) ou graine de 32 octets.
+    Renvoie (scalaire, préfixe, clé publique)."""
+    import hashlib
+    b = bytes.fromhex(re.sub(r"[^0-9a-fA-F]", "", priv_hex or ""))
+    if len(b) == 32:
+        h = bytearray(hashlib.sha512(b).digest())
+        h[0] &= 248
+        h[31] &= 127
+        h[31] |= 64
+        b = bytes(h)
+    if len(b) != 64:
+        raise ValueError("clé privée : 64 octets (128 caractères hexadécimaux) attendus")
+    a = int.from_bytes(b[:32], "little")
+    return a, b[32:], _ed_enc(_ed_mul(_ED_B, a))
+
+
+def ed_sign(msg, priv_hex):
+    """Signature Ed25519 avec une clé privée MeshCore (comme la librairie orlp/ed25519 du firmware)."""
+    import hashlib
+    a, prefix, pub = ed_expand(priv_hex)
+    r = int.from_bytes(hashlib.sha512(prefix + msg).digest(), "little") % _ED_L
+    R = _ed_enc(_ed_mul(_ED_B, r))
+    k = int.from_bytes(hashlib.sha512(R + pub + msg).digest(), "little") % _ED_L
+    return R + ((r + k * a) % _ED_L).to_bytes(32, "little")
+
+
+def priv_keys_load():
+    try:
+        with open(PRIV_FILE, encoding="utf-8") as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def priv_keys_save(d):
+    tmp = PRIV_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(d, fh, indent=1)
+    os.replace(tmp, PRIV_FILE)
+
+
+def make_advert(priv_hex, name, typ, lat=None, lon=None, ts=None):
+    """Annonce (advert) signée, au format radio MeshCore : 0x11 (flood, annonce), chemin vide, puis
+    clé publique, date, signature et données (type, position, nom). Renvoie les octets du paquet."""
+    import struct
+    _, _, pub = ed_expand(priv_hex)
+    flags = (int(typ) if typ in (1, 2, 3, 4) else 2)
+    app = b""
+    if lat is not None and lon is not None and (lat or lon):
+        flags |= 0x10
+        app += struct.pack("<ii", int(round(float(lat) * 1e6)), int(round(float(lon) * 1e6)))
+    nm = (name or "").encode("utf-8")
+    room = 31 - len(app)
+    while len(nm) > room:                       # 32 octets de données au plus
+        nm = nm[:-1]
+    if nm:
+        flags |= 0x80
+        try:
+            nm.decode("utf-8")
+        except UnicodeDecodeError:
+            nm = nm[:-1]
+    app = bytes([flags]) + app + nm
+    tsb = struct.pack("<I", int(ts or time.time()))
+    sig = ed_sign(pub + tsb + app, priv_hex)
+    return bytes([0x11, 0x00]) + pub + tsb + sig + app
+
+
+def map_upload(advert_packet, priv_hex, params):
+    """Envoie une annonce à la carte publique, la demande étant signée avec la clé privée donnée."""
+    import hashlib
+    _, _, pub = ed_expand(priv_hex)
+    data = json.dumps({"params": params, "links": ["meshcore://" + advert_packet.hex()]}, separators=(",", ":"))
+    sig = ed_sign(hashlib.sha256(data.encode("utf-8")).digest(), priv_hex)
+    body = json.dumps({"data": data, "signature": sig.hex(), "publicKey": pub.hex()}).encode("utf-8")
+    req = urllib.request.Request(MAP_UPLOAD_API, data=body, method="POST",
+                                 headers={"User-Agent": "TiltoCore", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            code, txt = r.status, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as he:
+        code, txt = he.code, he.read().decode("utf-8", "replace")
+    try:
+        res = json.loads(txt)
+    except ValueError:
+        res = {"error": txt[:120]}
+    if code == 200 and "error" not in res:
+        return "publié"
+    if res.get("code") == "ERR_ADVERT_DUPLICATE":
+        return "déjà à jour sur la carte"
+    return f"refusé : {res.get('error', '?')} ({res.get('code', code)})"
+
+
+def map_node(key):
+    """Fiche d'un nœud sur la carte publique (dernière annonce connue) ou None s'il n'y est pas."""
+    req = urllib.request.Request(f"https://map.meshcore.io/api/v1/nodes/{key}", headers={"User-Agent": "TiltoCore"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as he:
+        if he.code == 404:
+            return None
+        raise
+
+
+def iso_epoch(s):
+    """« 2026-12-20T21:17:43.000Z » → secondes depuis 1970 (UTC)."""
+    try:
+        return datetime.datetime.strptime(s[:19], "%Y-%m-%dT%H:%M:%S").replace(
+            tzinfo=datetime.timezone.utc).timestamp()
+    except (TypeError, ValueError):
+        return 0
+
+
+MAP_API = "https://map.meshcore.io/api/v1/nodes"
+MAP_UPLOAD_API = "https://map.meshcore.io/api/v1/uploader/node"
+
+
+def map_nodes_stream(wanted, timeout=60, progress=None):
+    """Lit la liste publique des nœuds de la carte MeshCore (~60 Mo, ~80 000 nœuds) objet par objet, sans tout
+    charger en mémoire, et ne garde que ceux dont le nom réduit (name_norm) est dans `wanted`."""
+    import codecs
+    req = urllib.request.Request(MAP_API, headers={"User-Agent": "TiltoCore"})
+    dec, raw = codecs.getincrementaldecoder("utf-8")(), json.JSONDecoder()
+    found, txt, total, step = [], "", 0, 8 << 20
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        while True:
+            chunk = r.read(1 << 18)
+            if not chunk:
+                break
+            total += len(chunk)
+            if progress and total >= step:
+                step += 8 << 20
+                progress(total)
+            txt += dec.decode(chunk)
+            pos, n = 0, len(txt)
+            while True:
+                while pos < n and txt[pos] in " \t\r\n,[]":
+                    pos += 1
+                if pos >= n:
+                    break
+                try:
+                    o, end = raw.raw_decode(txt, pos)
+                except ValueError:
+                    break                        # objet incomplet : on attend la suite
+                pos = end
+                if isinstance(o, dict) and o.get("public_key") and name_norm(o.get("adv_name")) in wanted:
+                    found.append(o)
+            txt = txt[pos:]
+    return found, total
+
+
+def sync_map_keys(nb, ref=None, progress=None):
+    """Fiches connues seulement par leur nom : clé publique cherchée sur la carte publique MeshCore.
+    Rattache seulement si le nom correspond à un seul nœud de la carte (ou, s'il y en a plusieurs, à un seul
+    près de chez nous). Renvoie (trouvées, cherchées, octets lus)."""
+    with nb.lock:
+        names = [k[4:] for k in nb.nodes if k.startswith("nom:")]
+    want = {}
+    for nm in names:
+        nn = name_norm(nm)
+        if len(nn) >= 3:
+            want.setdefault(nn, []).append(nm)
+    if not want:
+        return 0, 0, 0
+    found, total = map_nodes_stream(set(want), progress=progress)
+    by = {}
+    for o in found:
+        by.setdefault(name_norm(o["adv_name"]), []).append(o)
+    ok = 0
+    for nn, cands in by.items():
+        for nm in want.get(nn, []):
+            exact = [o for o in cands if o["adv_name"] == nm]
+            pool = exact or cands
+            if len(pool) > 1 and ref:            # plusieurs nœuds de ce nom : le seul à moins de 150 km
+                near = [o for o in pool if o.get("adv_lat") and o.get("adv_lon")
+                        and distance_km(ref, (o["adv_lat"], o["adv_lon"])) < 150]
+                pool = near
+            if len(pool) != 1:
+                if len(pool) > 1:
+                    log.info("Carte MeshCore : « %s » ambigu (%d nœuds), pas rattaché", nm, len(pool))
+                continue
+            o = pool[0]
+            key = o["public_key"].lower()
+            if len(key) != 64:
+                continue
+            with nb.lock:
+                if ("nom:" + nm) not in nb.nodes:
+                    continue
+                if key in nb.nodes:
+                    n = nb.nodes[key]
+                    nb._absorb("nom:" + nm, n)
+                else:
+                    n = nb._node(key, nm)
+                if n.get("type") is None and o.get("type") in (1, 2, 3, 4):
+                    n["type"] = o["type"]
+                if not n.get("lat") and o.get("adv_lat") and o.get("adv_lon"):
+                    n["lat"], n["lon"] = o["adv_lat"], o["adv_lon"]
+                if "carte" not in n.setdefault("sources", []):
+                    n["sources"].append("carte")
+                ok += 1
+                log.info("Carte MeshCore : « %s » → clé %s", nm, key[:8])
+    if ok:
+        nb.save(force=True)
+    return ok, len(names), total
+
+
+def sync_common_names(timeout=15):
+    """Liste commune des noms de canaux (noms_canaux.json sur GitHub) : les noms absents sont AJOUTÉS au
+    fichier local ; les noms locaux ne sont jamais retirés. Renvoie le nombre de noms ajoutés (ou None)."""
+    repo = "Tilto/TiltoCore"
+    try:
+        with open(os.path.join(APP_DIR, "config.json"), encoding="utf-8") as fh:
+            repo = json.load(fh).get("depot_github") or repo
+    except (OSError, ValueError, AttributeError):
+        pass
+    try:
+        req = urllib.request.Request(f"https://raw.githubusercontent.com/{repo}/main/noms_canaux.json",
+                                     headers={"User-Agent": "TiltoCore"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        names = data.get("noms", []) if isinstance(data, dict) else data
+        names = [n if n.startswith("#") else "#" + n for n in (str(x).strip() for x in names) if n]
+    except Exception as e:
+        log.info("Liste commune des canaux (GitHub) : %s", e)
+        return None
+    if not os.path.exists(NAMES_FILE):
+        load_candidate_names()                   # crée le fichier local
+    try:
+        with open(NAMES_FILE, encoding="utf-8") as fh:
+            d = json.load(fh)
+        have = {str(x).strip().lower().lstrip("#") for x in (d.get("noms", []) if isinstance(d, dict) else d)}
+    except Exception:
+        have = set()
+    new = [n for n in names if n.lower().lstrip("#") not in have]
+    if new:
+        add_names_to_file(new)
+    log.info("Liste commune des canaux : %d nom(s), %d ajouté(s) au fichier local", len(names), len(new))
+    return len(new)
 
 
 def add_names_to_file(names):
@@ -2920,6 +3285,114 @@ class MeshWorker:
         except Exception:
             pass
         return mc.get_contact_by_key_prefix(key[:12]) or ct
+
+    async def publish_to_map(self, rep_keys):
+        """Publie sur la carte publique MeshCore (map.meshcore.io) l'annonce signée de ce compagnon et celles des
+        répéteurs donnés (gardées par le module), comme le fait l'appli mobile : requête signée par le module.
+        Renvoie [(nom, clé, résultat)]."""
+        import hashlib
+        out = []
+        privs = priv_keys_load()
+        si = (self.mc.self_info or {}) if self.is_connected() else {}
+        params = {"freq": si.get("radio_freq", 0), "cr": si.get("radio_cr", 0),
+                  "sf": si.get("radio_sf", 0), "bw": si.get("radio_bw", 0)}
+        cfg = self.cfg if isinstance(self.cfg, dict) else {}
+        if not si.get("radio_freq"):
+            params = cfg.get("carte_params") or params
+        else:
+            cfg["carte_params"] = params
+        # 1) nœuds dont j'ai la clé privée : annonce fabriquée et signée ici (pas besoin d'être à portée)
+        with self.nb.lock:
+            nodes = {k: dict(v) for k, v in self.nb.nodes.items() if k in privs}
+        for key, ent in privs.items():
+            n = nodes.get(key, {})
+            name = n.get("nom") or ent.get("nom") or key[:8]
+            try:
+                res = None
+                # a) la vraie annonce du nœud, si le module l'a : toujours la plus juste (position, GPS…)
+                if self.is_connected():
+                    try:
+                        ev = await self.mc.commands.export_contact(key)
+                        if ev.type == EventType.CONTACT_URI:
+                            pkt = bytes.fromhex(ev.payload["uri"].split("://", 1)[1])
+                            res = await asyncio.to_thread(map_upload, pkt, ent["prive"], params)
+                            res += " (annonce du nœud)"
+                    except Exception as e:
+                        log.info("Carte : annonce de %s pas disponible dans le module (%s)", name, e)
+                if res is None:
+                    # b) sinon : la carte a-t-elle plus récent que la fiche ?
+                    mine_ts = n.get("advert_ts") or 0
+                    if not mine_ts and n.get("derniere_annonce"):
+                        try:
+                            mine_ts = datetime.datetime.strptime(n["derniere_annonce"], DT_FMT).timestamp()
+                        except ValueError:
+                            mine_ts = 0
+                    on_map = await asyncio.to_thread(map_node, key)
+                    map_ts = iso_epoch((on_map or {}).get("last_advert"))
+                    if on_map and map_ts >= mine_ts:
+                        res = ("déjà à jour sur la carte (annonce plus récente que la fiche, du "
+                               f"{datetime.datetime.fromtimestamp(map_ts):%d/%m %H:%M})")
+                        with self.nb.lock:                  # la fiche reprend la position de la carte
+                            fn = self.nb.nodes.get(key)
+                            if fn is not None and on_map.get("adv_lat") and on_map.get("adv_lon"):
+                                fn["lat"], fn["lon"] = on_map["adv_lat"], on_map["adv_lon"]
+                    elif mine_ts or not on_map:
+                        # c) la fiche est la donnée la plus récente (ou le nœud n'est pas sur la carte)
+                        pkt = make_advert(ent["prive"], name, n.get("type") or ent.get("type") or 2,
+                                          n.get("lat", ent.get("lat")), n.get("lon", ent.get("lon")),
+                                          ts=int(mine_ts) or None)
+                        res = await asyncio.to_thread(map_upload, pkt, ent["prive"], params)
+                        res += " (fabriquée d'après la fiche)"
+                    else:
+                        res = "rien à publier (fiche sans date d'annonce)"
+            except Exception as e:
+                res = f"erreur : {e}"
+            out.append((name + " (clé privée)", key, res))
+            log.info("Carte MeshCore, publication de %s (clé privée) : %s", name, res)
+        rep_keys = {k: v for k, v in rep_keys.items() if k not in privs}
+        if not self.is_connected():
+            if not out:
+                raise RuntimeError("module non connecté")
+            return out
+        pub = (si.get("public_key") or "").lower()
+        own = [] if pub in privs else [(None, si.get("name") or self.my_name or "ce compagnon")]
+        for key, name in own + list(rep_keys.items()):
+            try:
+                ev = await self.mc.commands.export_contact(key) if key else await self.mc.commands.export_contact()
+                if ev.type != EventType.CONTACT_URI:
+                    out.append((name, key or pub, "annonce indisponible (pas dans les contacts du module ?)"))
+                    continue
+                data = json.dumps({"params": params, "links": [ev.payload["uri"]]}, separators=(",", ":"))
+                sig = await self.mc.commands.sign(hashlib.sha256(data.encode("utf-8")).digest(), timeout=15)
+                if sig.type != EventType.SIGNATURE:
+                    out.append((name, key or pub, f"signature refusée par le module ({sig.payload})"))
+                    continue
+                body = json.dumps({"data": data, "signature": sig.payload["signature"].hex(),
+                                   "publicKey": pub}).encode("utf-8")
+
+                def post():
+                    req = urllib.request.Request(MAP_UPLOAD_API, data=body, method="POST", headers={
+                        "User-Agent": "TiltoCore", "Content-Type": "application/json"})
+                    try:
+                        with urllib.request.urlopen(req, timeout=20) as r:
+                            return r.status, r.read().decode("utf-8", "replace")
+                    except urllib.error.HTTPError as he:
+                        return he.code, he.read().decode("utf-8", "replace")
+                code, txt = await asyncio.to_thread(post)
+                try:
+                    res = json.loads(txt)
+                except ValueError:
+                    res = {"error": txt[:120]}
+                if code == 200 and "error" not in res:
+                    out.append((name, key or pub, "publié"))
+                elif res.get("code") == "ERR_ADVERT_DUPLICATE":
+                    out.append((name, key or pub, "déjà à jour sur la carte"))
+                else:
+                    out.append((name, key or pub, f"refusé : {res.get('error', '?')} ({res.get('code', code)})"))
+            except Exception as e:
+                out.append((name, key or pub, f"erreur : {e}"))
+            log.info("Carte MeshCore, publication de %s : %s", name, out[-1][2])
+        return out
 
     async def admin_acl(self, key, name, typ=2):
         """Liste des accès du répéteur (requête binaire ACL, admin) : [{"key": 12 hex, "perm": n}] ou None."""
@@ -5008,6 +5481,11 @@ class RepeaterAdminWindow:
             return
         self.logged = ok
         self.admin = ok and "administrateur" in txt
+        if self.admin:
+            mine = self.app.cfg.setdefault("mes_repeteurs", {})
+            if mine.get(self.key) != self.name:
+                mine[self.key] = self.name
+                save_config(self.app.cfg)
         if ok and not self.admin:
             self.state.configure(text="invité (lecture seule)",
                                  foreground="#a15c00")
@@ -5189,6 +5667,9 @@ class RepeaterAdminWindow:
                 if parts[0].lower() == "set" and self.pending_advert:
                     self.pending_advert = False
                     self.win.after(500, lambda: self.run("advert"))
+                    if self.app.cfg.get("carte_publier"):     # la carte suit le nouveau nom
+                        self.write("Publication sur la carte MeshCore dans 1 minute (nouveau nom)…\n", "info")
+                        self.win.after(60000, self.app.map_publish_now)
                 if val != n.get("nom"):
                     old = n.get("nom")
                     nb._node(self.key, val)
@@ -5368,16 +5849,7 @@ def open_own_firmware(app):
     """Fenêtre firmware du compagnon actif, avec ses infos lues sur le module si possible."""
     win = getattr(app, "node_win", None)
     dev = getattr(win, "dev", None) if win else None
-    if dev or not app.worker.mc:
-        FirmwareWindow.open(app, dev or {})
-        return
-    fut = app.worker.submit(app.worker.node_info())
-
-    def done(f):
-        info = None if f.exception() else f.result()
-        d = (info or {}).get("device") or {}
-        app.ui_queue.put(("call", {"fn": lambda: FirmwareWindow.open(app, d)}))
-    fut.add_done_callback(done)
+    FirmwareWindow.open(app, dict(dev or {}))      # sans infos : la fenêtre les lit elle-même (ligne d'état)
 
 
 class NodeInfoWindow:
@@ -5422,6 +5894,69 @@ class NodeInfoWindow:
             fix = tk.Label(lf, text="corriger", fg="#0645ad", cursor="hand2", font=(UI_FONT, 8, "underline"))
             fix.pack(side="left", padx=(8, 0), anchor="n")
             fix.bind("<Button-1>", lambda e, k=dn[0]: self.fix_lieu(app, k, dn[1] or ""))
+
+    def priv_ui(self, key):
+        has = key.lower() in priv_keys_load()
+        self.btn_priv.configure(text="Modifier la clé privée…" if has else "Ajouter la clé privée…")
+        self.lbl_priv.configure(text="clé privée enregistrée (publication sur la carte)" if has else "")
+
+    def edit_priv(self, app, key, name):
+        """Clé privée de ce nœud (le mien) : vérifiée (elle doit donner cette clé publique), gardée dans
+        cles_privees.json, sur ce PC uniquement."""
+        key = key.lower()
+        d = priv_keys_load()
+        dlg = tk.Toplevel(self.win)
+        dlg.title(f"Clé privée — {name}")
+        dlg.transient(self.win)
+        dlg.grab_set()
+        fr = ttk.Frame(dlg, padding=10)
+        fr.pack(fill="both", expand=True)
+        ttk.Label(fr, wraplength=520, justify="left", text=(
+            f"Clé privée de {name} (128 caractères hexadécimaux, tels qu'exportés par MeshCore). Elle sert à publier "
+            "ce nœud sur la carte publique sans être à portée. Gardée seulement sur ce PC (cles_privees.json), jamais "
+            "envoyée : seules les signatures le sont.")).pack(anchor="w")
+        ent = ttk.Entry(fr, width=70, show="•", font=(MONO_FONT, 9))
+        ent.pack(fill="x", pady=(8, 2))
+        if key in d:
+            ent.insert(0, d[key].get("prive", ""))
+        sv = tk.BooleanVar(value=False)
+        ttk.Checkbutton(fr, text="Afficher", variable=sv,
+                        command=lambda: ent.configure(show="" if sv.get() else "•")).pack(anchor="w")
+        msg = ttk.Label(fr, text="", foreground="#c00000", wraplength=520)
+        msg.pack(anchor="w", pady=(4, 0))
+        b = ttk.Frame(fr)
+        b.pack(anchor="w", pady=(8, 0))
+
+        def ok():
+            v = re.sub(r"[^0-9a-fA-F]", "", ent.get()).lower()
+            try:
+                pub = ed_expand(v)[2].hex()
+            except ValueError as e:
+                msg.configure(text=str(e))
+                return
+            if pub != key:
+                msg.configure(text=f"Cette clé privée correspond à la clé publique {pub[:12]}…, pas à celle de ce "
+                                   f"nœud ({key[:12]}…).")
+                return
+            d2 = priv_keys_load()
+            d2[key] = {"prive": v, "nom": name}
+            priv_keys_save(d2)
+            log.info("Clé privée enregistrée pour %s", name)
+            dlg.destroy()
+            self.priv_ui(key)
+
+        def delete():
+            if messagebox.askyesno("TiltoCore", f"Oublier la clé privée de {name} ?", parent=dlg):
+                d2 = priv_keys_load()
+                d2.pop(key, None)
+                priv_keys_save(d2)
+                dlg.destroy()
+                self.priv_ui(key)
+        ttk.Button(b, text="Enregistrer", command=ok).pack(side="left")
+        if key in d:
+            ttk.Button(b, text="Supprimer", command=delete).pack(side="left", padx=4)
+        ttk.Button(b, text="Annuler", command=dlg.destroy).pack(side="left", padx=4)
+        ent.focus_set()
 
     def fix_lieu(self, app, key, cur):
         v = simpledialog.askstring("TiltoCore", f"Localité pour le code {key} (vide = table officielle) :",
@@ -5491,6 +6026,8 @@ class NodeInfoWindow:
         rows = [("Nom", name)]
         if n.get("anciens_noms"):
             rows.append(("Anciens noms", ", ".join(n["anciens_noms"])))
+        if n.get("noms_rapproches"):
+            rows.append(("Vu aussi sous", ", ".join(n["noms_rapproches"]) + "  (rapproché d'après le nom)"))
         rows += [
             ("Type", NODE_TYPES.get(typ, "inconnu")),
             ("ID", key[:2 * nb.hb] if key else (direct_id or "—")),
@@ -5622,6 +6159,14 @@ class NodeInfoWindow:
             elif key:
                 ttk.Button(cbf, text="Message privé…",
                            command=lambda: app.open_private(key, name)).pack(side="left", padx=(6, 0))
+        if key and len(key) == 64:             # clé privée de MES nœuds (publication sur la carte)
+            pk = ttk.Frame(left)
+            pk.grid(row=r + 3, column=1, sticky="w", padx=6, pady=(4, 1))
+            self.btn_priv = ttk.Button(pk, command=lambda: self.edit_priv(app, key, name))
+            self.btn_priv.pack(side="left")
+            self.lbl_priv = ttk.Label(pk, foreground="#777")
+            self.lbl_priv.pack(side="left", padx=6)
+            self.priv_ui(key)
         if not key:                            # nœud sans clé : chercher dans les autres modules / la radio
             pre = direct_id if direct_id and not direct_id.startswith("nom:") else None
             found = foreign_lookup(name if name not in ("?", direct_id) else None, pre)[:5]
@@ -6039,8 +6584,21 @@ def fw_latest_companion():
     return fw_latest("companion")
 
 
+_FW_CACHE = {}
+
+
 def fw_latest(role="companion"):
-    """Dernière version publiée pour ce rôle : {"tag", "version", "page", "assets": [{nom, url, taille, sha256}]}."""
+    """Dernière version publiée pour ce rôle : {"tag", "version", "page", "assets": [{nom, url, taille, sha256}]}.
+    Gardée 30 min en mémoire (rouvrir la fenêtre est alors immédiat)."""
+    hit = _FW_CACHE.get(role)
+    if hit and time.time() - hit[0] < 1800:
+        return hit[1]
+    res = _fw_latest(role)
+    _FW_CACHE[role] = (time.time(), res)
+    return res
+
+
+def _fw_latest(role):
     prefix = FW_ROLES[role][0]
     def get(url):
         req = urllib.request.Request(url, headers={"User-Agent": "TiltoCore", "Accept": "application/vnd.github+json"})
@@ -6051,8 +6609,9 @@ def fw_latest(role="companion"):
                 and not r.get("prerelease") and not r.get("draft")), None)
     if not rel:
         raise RuntimeError(f"aucune version « {prefix}… » trouvée sur GitHub")
-    assets = []
-    for page in range(1, 8):
+    assets = [{"nom": x["name"], "url": x["browser_download_url"], "taille": x.get("size", 0),
+               "sha256": (x.get("digest") or "").replace("sha256:", "").lower()} for x in rel.get("assets") or []]
+    for page in range(1, 8) if not assets else ():  # liste incomplète : on lit les fichiers page par page
         a = get(f"https://api.github.com/repos/{FW_REPO}/releases/{rel['id']}/assets?per_page=100&page={page}")
         if not a:
             break
@@ -6373,13 +6932,19 @@ class FirmwareWindow:
             self.lbl_inst = ttk.Label(row, text="      Firmware installé : lecture par la radio (commande ver)…")
             self.lbl_inst.pack(side="left")
         else:
-            self.v_inst = dev.get("ver", "?") if dev else "? (ouvre « Mon nœud » connecté)"
+            self.v_inst = dev.get("ver", "?") if dev else "…"
             self.lbl_inst = ttk.Label(inf, text=f"Modèle : {dev.get('model', '?')}      Firmware installé : "
                                                 f"{self.v_inst}")
         if not repeater:
             self.lbl_inst.pack(anchor="w")
         self.lbl_latest = ttk.Label(inf, text="Dernière version officielle : recherche sur GitHub…", foreground="#555")
         self.lbl_latest.pack(anchor="w", pady=(4, 0))
+        if True:                             # état de l'interrogation du module (radio ou Bluetooth)
+            self.rdf = ttk.Frame(inf)
+            self.rdf.pack(anchor="w", fill="x", pady=(4, 0))
+            self.rd_lbl = ttk.Label(self.rdf, foreground="#555", wraplength=640, justify="left")
+            self.rd_lbl.pack(side="left")
+            self.rd_btn = ttk.Button(self.rdf, text="Réessayer", command=self.start_read)
 
         cf = ttk.LabelFrame(f, text=f"Firmware à installer ({FW_ROLES[role][2]})", padding=8)
         cf.pack(fill="x", pady=(8, 0))
@@ -6415,8 +6980,11 @@ class FirmwareWindow:
         self.cb_port = ttk.Combobox(r3, textvariable=self.port, width=40)
         self.cb_port.pack(side="left", padx=6)
         ttk.Button(r3, text="Actualiser les ports", command=self.refresh_ports).pack(side="left")
-        self.lbl_file = ttk.Label(cf, text="", foreground="#1a5fb4")
-        self.lbl_file.pack(anchor="w", pady=(6, 0))
+        lff = ttk.Frame(cf)
+        lff.pack(anchor="w", fill="x", pady=(6, 0))
+        self.lbl_file = ttk.Label(lff, text="", foreground="#1a5fb4")
+        self.lbl_file.pack(side="left")
+        self.btn_fw_retry = ttk.Button(lff, text="Réessayer", command=self.reload_fw)
         bf = ttk.Frame(cf)
         bf.pack(fill="x", pady=(8, 0))
         self.btn_flash = ttk.Button(bf, text="Installer ce firmware", command=self.flash, state="disabled")
@@ -6465,16 +7033,94 @@ class FirmwareWindow:
                        "d'accès WiFi « MeshCore-OTA » et un nRF52 (RAK, T1000-E…) passe en mode DFU Bluetooth ; "
                        "le PC doit être à portée (WiFi : quelques dizaines de mètres, Bluetooth : souvent moins). "
                        "Une mise à jour normale garde les réglages du répéteur.\n")
-            threading.Thread(target=self.read_repeater, daemon=True).start()
+            self.start_read()
         else:
             self.write("Le flash se fait par le câble USB (pas par Bluetooth). Une mise à jour normale garde les "
                        "réglages, les contacts et les canaux du module.\n")
+            if dev.get("ver") and dev.get("model"):
+                self.rd_lbl.configure(text="✔ Infos du module déjà lues (fenêtre « Mon nœud »).", foreground="#1a7f37")
+                self.rd_btn.configure(text="Relire")
+                self.rd_btn.pack(side="left", padx=(8, 0))
+            else:
+                self.start_read()
         self.refresh_ports()
         threading.Thread(target=self.load, daemon=True).start()
+
+    def start_read(self):
+        """Lance (ou relance) l'interrogation du répéteur, avec une ligne d'état qui compte les secondes."""
+        if getattr(self, "_reading", False):
+            return
+        self._reading, self._read_t0 = True, time.time()
+        self.rd_btn.pack_forget()
+        self.rd_btn.configure(text="Réessayer")
+        self.rd_lbl.configure(foreground="#a15c00")
+        if self.rep:
+            self.lbl_inst.configure(text="      Firmware installé : interrogation en cours…")
+        self._read_tick()
+        threading.Thread(target=self.read_repeater if self.rep else self.read_companion, daemon=True).start()
+
+    def read_companion(self):
+        """Modèle et version du compagnon connecté (par Bluetooth)."""
+        w = self.app.worker
+        if not self.app.connected:
+            self.ui(lambda: self.read_done(False, "Module non connecté : impossible de lire son modèle et sa "
+                                                  "version (le flash USB reste possible en choisissant la carte)."))
+            return
+        try:
+            info = w.submit(w.node_info()).result(60)
+            d = (info or {}).get("device") or {}
+            err = None if d.get("ver") or d.get("model") else "le module n'a pas donné son modèle ni sa version"
+        except Exception as e:
+            d, err = {}, str(e) or "pas de réponse"
+
+        def done():
+            if err:
+                self.read_done(False, f"Lecture impossible ({err}). Vérifie la connexion du module, puis réessaie.")
+                return
+            self.dev.update(d)
+            self.v_inst = d.get("ver", "?")
+            self.lbl_inst.configure(text=f"Modèle : {d.get('model', '?')}      Firmware installé : {self.v_inst}")
+            self.read_done(True, "")
+            if self.rel:
+                self.loaded(self.rel, None)
+        self.ui(done)
+
+    def _read_tick(self):
+        if not getattr(self, "_reading", False):
+            return
+        try:
+            self.rd_lbl.configure(text=("⏳ Interrogation du répéteur par la radio (connexion, ver, board)… "
+                                        if self.rep else "⏳ Lecture du modèle et de la version du module… ")
+                                  + f"{int(time.time() - self._read_t0)} s")
+            self.win.after(1000, self._read_tick)
+        except tk.TclError:
+            pass
+
+    def read_done(self, ok, msg):
+        self._reading = False
+        try:
+            if ok:
+                self.rd_lbl.configure(text=f"✔ {'Répéteur interrogé' if self.rep else 'Module lu'} "
+                                           f"({int(time.time() - self._read_t0)} s).", foreground="#1a7f37")
+                self.rd_btn.pack_forget()
+            else:
+                self.rd_lbl.configure(text=f"✖ {msg}", foreground="#c00000")
+                self.rd_btn.pack(side="left", padx=(8, 0))
+        except tk.TclError:
+            pass
 
     def read_repeater(self):
         """Version (ver) et carte (board) du répéteur, par la radio (connexion admin conseillée)."""
         w, r = self.app.worker, self.rep
+        if not self.app.connected:
+            self.ui(lambda: (self.lbl_inst.configure(text="      Firmware installé : inconnu"),
+                             self.read_done(False, "Module non connecté : impossible d'interroger le répéteur.")))
+            return
+        try:                                   # connexion (sans mot de passe si la clé du compagnon est connue)
+            w.submit(w.admin_login(r["key"], r["name"], RepeaterAdminWindow.PASSWORDS.get(r["key"], ""),
+                                   r["typ"])).result(60)
+        except Exception:
+            pass
         try:
             ver = w.submit(w.admin_cmd(r["key"], "ver", r["name"], r["typ"])).result(60)
         except Exception as e:
@@ -6488,9 +7134,12 @@ class FirmwareWindow:
             v = (ver or "").lstrip("> ").strip()
             b = (board or "").lstrip("> ").strip()
             if v.startswith("Erreur") or not fw_version(v):
-                self.lbl_inst.configure(text=f"      Firmware installé : illisible ({v[:70]}) — "
-                                             "connecte-toi en admin dans la fenêtre de configuration")
+                self.lbl_inst.configure(text="      Firmware installé : inconnu")
+                self.read_done(False, f"Pas de réponse utilisable du répéteur ({v[:90] or 'rien reçu'}). "
+                                      "Il est peut-être hors de portée, ou il faut se connecter en admin "
+                                      "(bouton « Configuration… »), puis réessayer.")
             else:
+                self.read_done(True, "")
                 self.v_inst = v.split()[0]
                 bt = "" if (not b or b.startswith("Erreur") or "unknown" in b.lower() or "error" in b.lower()) else b
                 if bt:
@@ -6535,13 +7184,32 @@ class FirmwareWindow:
             pref = next((v for v in vals if re.search(r"usb|serial|cp210|ch34|esp|jtag|uart", v, re.I)), vals[0])
             self.port.set(pref)
 
-    def load(self):
+    def reload_fw(self):
+        self.btn_fw_retry.pack_forget()
+        self.lbl_latest.configure(text="Dernière version officielle : recherche sur GitHub…", foreground="#555")
+        threading.Thread(target=self.load, args=(False,), daemon=True).start()
+
+    def _fw_tick(self):
+        if getattr(self, "rel", None) or not getattr(self, "_fw_wait", False):
+            return
+        try:
+            self.lbl_file.configure(text=f"⏳ Recherche du dernier firmware officiel sur GitHub… "
+                                         f"{int(time.time() - self._fw_t0)} s", foreground="#a15c00")
+            self.win.after(1000, self._fw_tick)
+        except tk.TclError:
+            pass
+
+    def load(self, with_otafix=True):
+        self._fw_wait, self._fw_t0 = True, time.time()
+        self.ui(self._fw_tick)
         try:
             rel = fw_latest(self.role) if self.role != "companion" else fw_latest_companion()
             err = None
         except Exception as e:
             rel, err = None, str(e)
         self.ui(lambda: self.loaded(rel, err))
+        if not with_otafix:
+            return
         try:
             ota = otafix_latest()
         except Exception as e:
@@ -6549,9 +7217,14 @@ class FirmwareWindow:
         self.ui(lambda: self.bl_loaded(ota))
 
     def loaded(self, rel, err):
+        self._fw_wait = False
         if not rel:
             self.lbl_latest.configure(text=f"Dernière version : vérification impossible ({err})", foreground="#c00000")
+            self.lbl_file.configure(text="✖ Liste des firmwares non disponible (GitHub injoignable ?).",
+                                    foreground="#c00000")
+            self.btn_fw_retry.pack(side="left", padx=(8, 0))
             return
+        self.lbl_file.configure(foreground="#1a5fb4")
         self.rel = rel
         self.boards = fw_boards(rel["assets"], FW_ROLES[self.role][1])
         latest, inst = fw_version(rel["version"]), fw_version(self.v_inst)
@@ -6640,6 +7313,8 @@ class FirmwareWindow:
 
     def update_choice(self):
         self.bl_update()
+        if not getattr(self, "rel", None):     # liste des firmwares pas encore lue (attente ou erreur affichée)
+            return
         b = self.boards.get(self.board.get()) or {}
         if self.rep:
             esp = ("bin" in b) and "uf2" not in b
@@ -7306,8 +7981,9 @@ class MyNodeWindow:
         ("nom…", "name ", "Change le nom de ton nœud : complète avec le nouveau nom puis Entrée."),
         ("puissance…", "tx ", "Puissance d'émission en dBm : complète avec la valeur "
                               "(ex. tx 22). Demande une confirmation."),
-        ("position…", "coords ", "Position annoncée : complète avec latitude longitude "
-                                 "(ex. coords 50.61 5.49)."),
+        ("position du PC", "@pcpos", "Règle la position du module sur celle du PC (service de localisation), "
+                                     "l'enregistre dans le module, envoie une annonce flood et met la carte "
+                                     "MeshCore à jour. Pour une autre position : tape coords <lat> <lon>."),
         ("radio…", "radio ", "Paramètres radio : fréquence MHz, BW kHz, SF, CR. Sans valeur, affiche "
                              "les réglages actuels. Attention : de mauvais réglages coupent le nœud du réseau."),
         ("région {region}", "region {region}", "Règle la région par défaut du module sur « {region} » "
@@ -7385,9 +8061,10 @@ class MyNodeWindow:
             b = ttk.Button(pf, text=label.format(**subst), width=14,
                            command=lambda t=text.format(**subst): self.preset(t))
             b.grid(row=i // 7, column=i % 7, padx=1, pady=1, sticky="we")
+            Tooltip(b, (label.format(**subst) if text.startswith("@") else text.format(**subst).strip())
+                    + f"\n{tip.format(**subst)}")
         for col in range(7):
             pf.columnconfigure(col, weight=1)
-            Tooltip(b, f"{text.format(**subst).strip()}\n{tip.format(**subst)}")
         ttk.Label(cf, foreground="#888", text="Les boutons remplissent la ligne de commande ; "
                   "complète si besoin puis Entrée. Flèches haut/bas : historique.").pack(anchor="w", pady=(4, 0))
         self.write("TiltoCore — console du nœud. Tape help pour la liste des commandes.\n")
@@ -7432,8 +8109,8 @@ class MyNodeWindow:
         rows.append(("Radio", f"{si.get('radio_freq', '?')} MHz, BW {si.get('radio_bw', '?')} kHz, "
                               f"SF{si.get('radio_sf', '?')}, CR{si.get('radio_cr', '?')}, "
                               f"{si.get('tx_power', '?')} dBm (max {si.get('max_tx_power', '?')})"))
-        if si.get("adv_lat") or si.get("adv_lon"):
-            rows.append(("Position", f"{si.get('adv_lat')}, {si.get('adv_lon')}"))
+        rows.append(("Position", f"{si.get('adv_lat')}, {si.get('adv_lon')}" if si.get("adv_lat") or si.get("adv_lon")
+                     else "non réglée"))
         rows.append(("Région", info.get("scope") or "aucune"))
         if dev and dev.get("max_contacts"):
             rows.append(("Capacité", f"{dev.get('max_contacts')} contacts, {dev.get('max_channels')} canaux"))
@@ -7472,6 +8149,23 @@ class MyNodeWindow:
             r, col = (i, 0) if i < half else (i - half, 2)
             ttk.Label(self.info_box, text=k + " :", foreground="#555").grid(
                 row=r, column=col, sticky="nw", pady=1, padx=(0 if col == 0 else 14, 0))
+            if k == "Position":
+                pf = ttk.Frame(self.info_box)
+                pf.grid(row=r, column=col + 1, sticky="nw", padx=6, pady=1)
+                la, lo = si.get("adv_lat"), si.get("adv_lon")
+                if la or lo:
+                    lk = tk.Label(pf, text=v, fg="#0645ad", cursor="hand2", font=(UI_FONT, 9, "underline"))
+                    lk.bind("<Button-1>", lambda e, a=la, b=lo: webbrowser.open(
+                        f"https://www.openstreetmap.org/?mlat={a}&mlon={b}#map=15/{a}/{b}"))
+                else:
+                    lk = ttk.Label(pf, text=v)
+                lk.pack(side="left")
+                if key:
+                    ck = tk.Label(pf, text="Carte", fg="#0645ad", cursor="hand2", font=(UI_FONT, 9, "underline"))
+                    ck.bind("<Button-1>", lambda e, kk=key: webbrowser.open(
+                        f"https://map.meshcore.io/?public_key={kk}"))
+                    ck.pack(side="left", padx=(10, 0))
+                continue
             if k == "Nom":
                 nf = ttk.Frame(self.info_box)
                 nf.grid(row=r, column=col + 1, sticky="nw", padx=6, pady=1)
@@ -7551,6 +8245,9 @@ class MyNodeWindow:
         self.out.see("end")
 
     def preset(self, text):
+        if text == "@pcpos":
+            self.pc_position_apply()
+            return
         self.cmd.delete(0, "end")
         self.cmd.insert(0, text)
         self.cmd.icursor("end")
@@ -7586,6 +8283,55 @@ class MyNodeWindow:
             except Exception as e:
                 res = f"Erreur : {e}"
             self.app.ui_queue.put(("node_console", {"text": res, "cmd": word}))
+        fut.add_done_callback(done)
+
+    def pc_position_apply(self):
+        """Position du PC → module (coords), annonce flood, puis publication sur la carte MeshCore."""
+        self.write("> position du PC : localisation…\n", "cmd")
+
+        def run():
+            try:
+                lat, lon = pc_position()
+                err = None
+            except Exception as e:
+                lat = lon = None
+                err = str(e)
+            self.app.ui_queue.put(("call", {"fn": lambda: self._pc_pos_got(lat, lon, err)}))
+        threading.Thread(target=run, daemon=True).start()
+
+    def _pc_pos_got(self, lat, lon, err):
+        if err:
+            self.write(f"Erreur : {err}\n\n", "err")
+            return
+        lat, lon = round(lat, 5), round(lon, 5)
+        if not messagebox.askyesno("TiltoCore", f"Position du PC : {lat}, {lon}\n\nL'enregistrer dans le module, "
+                                   "l'annoncer à tout le réseau (annonce flood)" +
+                                   (" et mettre à jour la carte MeshCore" if self.app.cfg.get("carte_publier") else "")
+                                   + " ?", parent=self.win):
+            self.write("Annulé.\n\n")
+            return
+        w = self.app.worker
+
+        async def seq():
+            out = [await w.console(f"coords {lat} {lon}")]
+            if not out[0].startswith("Erreur"):
+                out.append(await w.console("floodadv"))
+            return out
+        fut = w.submit(seq())
+
+        def done(f):
+            try:
+                res = "\n".join(f.result())
+            except Exception as e:
+                res = f"Erreur : {e}"
+            self.app.ui_queue.put(("node_console", {"text": res, "cmd": "coords"}))
+            if not res.startswith("Erreur") and self.app.cfg.get("carte_publier"):
+                def pub():
+                    self.write("Mise à jour de la carte MeshCore…\n", "cmd")
+                    self.app.map_publish_now()
+                    self.win.after(8000, lambda: self.write(
+                        "Carte : " + (self.app.cfg.get("carte_publier_dernier") or "?") + "\n\n"))
+                self.app.ui_queue.put(("call", {"fn": lambda: self.win.after(3000, pub)}))
         fut.add_done_callback(done)
 
     def show_result(self, text, cmd):
@@ -8448,7 +9194,89 @@ class SettingsWindow:
             "redémarrer » télécharge le zip publié sur GitHub, garde une copie de la version actuelle "
             "(dossier « sauvegardes ») et ne touche pas à tes données.")).grid(row=5, column=0, columnspan=2,
                                                                            sticky="w")
-        # 2. composants techniques (information seulement)
+        # 2. données partagées : liste commune des canaux, table des localités
+        fmaj = f
+        f = page("Partage")
+        f.columnconfigure(0, weight=1)
+        fd = ttk.LabelFrame(f, text="  Données partagées (GitHub, carte MeshCore)  ", padding=10)
+        fd.grid(row=0, column=0, sticky="we")
+        fd.columnconfigure(1, weight=1)
+        check(fd, "canaux_communs", "Liste commune des noms de canaux : ajouter à ma liste les noms qu'elle n'a pas "
+                                    "(au démarrage puis 1 fois par jour)").grid(row=0, column=0, columnspan=2,
+                                                                               sticky="w")
+        ttk.Label(fd, text="Dernière synchro :").grid(row=1, column=0, sticky="w", pady=3)
+        sync_lbl = ttk.Label(fd, foreground="#555", text=app.cfg.get("canaux_communs_dernier") or "jamais")
+        sync_lbl.grid(row=1, column=1, sticky="w", padx=6)
+        ttk.Button(fd, text="Synchroniser maintenant",
+                   command=lambda: app.names_sync_now(sync_lbl)).grid(row=2, column=0, sticky="w", pady=(6, 2))
+        ttk.Label(fd, foreground="#777", wraplength=600, justify="left", text=(
+            "Tes noms locaux ne sont jamais retirés ; les canaux inconnus sont réessayés avec les nouveaux "
+            "noms.")).grid(row=3, column=0, columnspan=2, sticky="w")
+        lp = os.path.join(APP_DIR, "localites.json.gz")
+        ttk.Label(fd, text="Table des localités :").grid(row=4, column=0, sticky="w", pady=(10, 3))
+        loc_lbl = ttk.Label(fd, foreground="#555", text=(
+            f"présente ({len(localites()[0])} localités)" if os.path.exists(lp) else "absente"))
+        loc_lbl.grid(row=4, column=1, sticky="w", padx=6, pady=(10, 3))
+        ttk.Button(fd, text="Retélécharger la table des localités",
+                   command=lambda: app.localites_refresh(loc_lbl)).grid(row=5, column=0, columnspan=2,
+                                                                       sticky="w", pady=(4, 2))
+        def map_link(parent, text="map.meshcore.io"):
+            lk = tk.Label(parent, text=text, fg="#0645ad", cursor="hand2", font=(UI_FONT, 9, "underline"))
+            lk.bind("<Button-1>", lambda e: webbrowser.open("https://map.meshcore.io/"))
+            return lk
+        ckf = ttk.Frame(fd)
+        ckf.grid(row=6, column=0, columnspan=2, sticky="w", pady=(12, 0))
+        check(ckf, "cles_carte", "Clés manquantes : chercher sur la carte publique MeshCore").pack(side="left")
+        map_link(ckf).pack(side="left", padx=(4, 0))
+        ttk.Label(ckf, text="les nœuds connus seulement par leur nom (tous les 3 jours)").pack(side="left", padx=(4, 0))
+        ttk.Label(fd, text="Dernière recherche :").grid(row=7, column=0, sticky="w", pady=3)
+        map_lbl = ttk.Label(fd, foreground="#555", text=app.cfg.get("cles_carte_dernier") or "jamais")
+        map_lbl.grid(row=7, column=1, sticky="w", padx=6)
+        ttk.Button(fd, text="Synchroniser les clés maintenant",
+                   command=lambda: app.map_keys_now(map_lbl)).grid(row=8, column=0, sticky="w", pady=(6, 2))
+        ttk.Label(fd, foreground="#777", wraplength=600, justify="left", text=(
+            "Lecture seule (rien n'est envoyé) ; environ 60 Mo téléchargés. Une clé n'est rattachée que si le nom "
+            "correspond à un seul nœud de la carte (ou un seul à moins de 150 km). Seuls les nœuds ajoutés à la "
+            "carte par leur propriétaire y figurent.")).grid(row=9, column=0, columnspan=2, sticky="w")
+        # 3. publication sur la carte publique MeshCore
+        fmt = ttk.Frame(f)
+        ttk.Label(fmt, text=" Publier mes modules sur la carte MeshCore (").pack(side="left")
+        map_link(fmt).pack(side="left")
+        ttk.Label(fmt, text=") ").pack(side="left")
+        fm = ttk.LabelFrame(f, labelwidget=fmt, padding=10)
+        fm.grid(row=1, column=0, sticky="we", pady=(12, 0))
+        fm.columnconfigure(1, weight=1)
+        check(fm, "carte_publier", "Publier ce compagnon et mes répéteurs sur la carte publique (1 fois par jour)").grid(
+            row=0, column=0, columnspan=2, sticky="w")
+        ttk.Label(fm, text="Mes répéteurs :").grid(row=1, column=0, sticky="nw", pady=3)
+        reps = app.cfg.setdefault("mes_repeteurs", {})
+        rl = tk.Listbox(fm, height=4, width=48, exportselection=False)
+        rl.grid(row=1, column=1, sticky="w", padx=6, pady=3)
+        rkeys = list(reps)
+        for k in rkeys:
+            rl.insert("end", f"{reps[k]}  ({k[:8]})")
+
+        def rm_rep():
+            sel = rl.curselection()
+            if sel:
+                k = rkeys.pop(sel[0])
+                reps.pop(k, None)
+                rl.delete(sel[0])
+                save_config(app.cfg)
+        ttk.Button(fm, text="Retirer de la liste", command=rm_rep).grid(row=2, column=1, sticky="w", padx=6)
+        ttk.Label(fm, text="Dernière publication :").grid(row=3, column=0, sticky="nw", pady=3)
+        pub_lbl = ttk.Frame(fm)
+        pub_lbl.grid(row=3, column=1, sticky="w", padx=6)
+        app.render_publish(pub_lbl, app.cfg)
+        ttk.Button(fm, text="Publier maintenant", command=lambda: app.map_publish_now(pub_lbl)).grid(
+            row=4, column=0, sticky="w", pady=(6, 2))
+        ttk.Label(fm, foreground="#777", wraplength=600, justify="left", text=(
+            "Comme « Add me to the Map » de l'appli mobile : l'annonce signée de chaque module (nom, type, "
+            "position, clé publique) est envoyée avec les réglages radio, la demande étant signée par ce compagnon. "
+            "« Mes répéteurs » = ceux où tu t'es connecté en administrateur. La position de tes modules devient "
+            "publique : vérifie-la (décoche pour ne rien publier).")).grid(row=5, column=0, columnspan=2, sticky="w")
+        # 4. composants techniques (information seulement) — onglet Mises à jour
+        f = fmaj
         fl = ttk.LabelFrame(f, text="  Composants techniques : Python et librairies (avancé)  ", padding=10)
         fl.grid(row=1, column=0, sticky="we", pady=(12, 0))
         ttk.Label(fl, foreground="#555", wraplength=600, justify="left", text=(
@@ -8825,6 +9653,9 @@ class App:
         root.after(100, self.update_upd_label)
         root.after(20000, self.maybe_check_updates)
         root.after(15000, self.app_update_tick)
+        root.after(20000, self.names_sync_tick)
+        root.after(60000, self.map_keys_tick)
+        root.after(90000, self.map_publish_tick)
         if not os.path.exists(os.path.join(APP_DIR, "localites.json.gz")):    # table absente : GitHub
             threading.Thread(target=fetch_data_file, args=("localites.json.gz",), daemon=True).start()
         root.after(60000, self.archive_tick)
@@ -9731,6 +10562,189 @@ class App:
         def run():
             found = check_updates()
             self.ui_queue.put(("upd_result", {"found": found}))
+        threading.Thread(target=run, daemon=True).start()
+
+    # ---------------------------------------------------------- liste commune des noms de canaux
+    def names_sync_tick(self):
+        """Au démarrage puis toutes les 24 h : ajoute au fichier local les noms de la liste commune (GitHub)."""
+        self.root.after(24 * 3600 * 1000, self.names_sync_tick)
+        if not self.cfg.get("canaux_communs", True):
+            return
+
+        threading.Thread(target=self._names_sync, daemon=True).start()
+
+    def _names_sync(self):
+        n = sync_common_names()
+        if n is None:
+            res = f"{datetime.datetime.now():%d/%m/%Y %H:%M} — impossible (pas d'accès à GitHub ?)"
+        else:
+            res = f"{datetime.datetime.now():%d/%m/%Y %H:%M} — {n} nom(s) ajouté(s)"
+            if n:
+                sc = self.worker.scan
+                if sc.reload_names_if_changed():
+                    sc.retry_unknown()
+                    sc.save(force=True)
+        self.cfg["canaux_communs_dernier"] = res
+        save_config(self.cfg)
+        return res
+
+    def map_keys_tick(self):
+        """Toutes les 6 h : si la dernière recherche des clés sur la carte publique date de plus de 3 jours."""
+        self.root.after(6 * 3600 * 1000, self.map_keys_tick)
+        if not self.cfg.get("cles_carte", True):
+            return
+        last = self.cfg.get("cles_carte_date") or ""
+        lim = (datetime.datetime.now() - datetime.timedelta(days=3)).strftime(DT_FMT)
+        if last and last > lim:
+            return
+        self.map_keys_now()
+
+    def map_publish_tick(self):
+        """Toutes les 6 h : publication de mes modules sur la carte si la dernière date de plus d'un jour."""
+        self.root.after(6 * 3600 * 1000, self.map_publish_tick)
+        if not self.cfg.get("carte_publier") or (not self.connected and not priv_keys_load()):
+            return
+        lim = (datetime.datetime.now() - datetime.timedelta(days=1)).strftime(DT_FMT)
+        if (self.cfg.get("carte_publier_date") or "") > lim:
+            return
+        self.map_publish_now()
+
+    @staticmethod
+    def render_publish(fr, cfg):
+        """Résultat de la dernière publication : un lien vers la carte pour chaque module accepté."""
+        try:
+            for w in fr.winfo_children():
+                w.destroy()
+        except tk.TclError:
+            return
+        lst = cfg.get("carte_publier_liste") or []
+        head = cfg.get("carte_publier_dernier") or "jamais"
+        if lst:
+            head = head.split(" : ")[0]
+        ttk.Label(fr, text=head, foreground="#555").pack(anchor="w")
+        for name, key, res in lst:
+            row = ttk.Frame(fr)
+            row.pack(anchor="w")
+            if res.startswith(("publié", "déjà à jour")) and key:
+                lk = tk.Label(row, text=name, fg="#0645ad", cursor="hand2", font=(UI_FONT, 9, "underline"))
+                lk.bind("<Button-1>", lambda e, k=key: webbrowser.open(f"https://map.meshcore.io/?public_key={k}"))
+                lk.pack(side="left")
+                ttk.Label(row, text=f" — {res}", foreground="#1a7f37").pack(side="left")
+            else:
+                ttk.Label(row, text=f"{name} — {res}", foreground="#c00000", wraplength=520).pack(side="left")
+
+    def map_publish_now(self, lbl=None):
+        """Publie ce compagnon et mes répéteurs sur la carte publique MeshCore."""
+        def say(t):
+            def show():
+                try:
+                    if lbl is not None:
+                        if t is None:
+                            self.render_publish(lbl, self.cfg)
+                        else:
+                            for w in lbl.winfo_children():
+                                w.destroy()
+                            ttk.Label(lbl, text=t, foreground="#555").pack(anchor="w")
+                except tk.TclError:
+                    pass
+            self.ui_queue.put(("call", {"fn": show}))
+        if not self.connected and not priv_keys_load():
+            say("module non connecté")
+            return
+        say("publication…")
+        reps = dict(self.cfg.get("mes_repeteurs") or {})
+        fut = self.worker.submit(self.worker.publish_to_map(reps))
+
+        def done(f):
+            try:
+                out = f.result()
+                ok = sum(1 for _, _, r in out if r.startswith(("publié", "déjà à jour")))
+                res = (f"{datetime.datetime.now():%d/%m/%Y %H:%M} — {ok}/{len(out)} sur la carte : "
+                       + " ; ".join(f"{n} : {r}" for n, _, r in out))
+                self.cfg["carte_publier_liste"] = [list(x) for x in out]
+            except Exception as e:
+                res = f"{datetime.datetime.now():%d/%m/%Y %H:%M} — impossible ({e})"
+                self.cfg["carte_publier_liste"] = []
+            self.cfg["carte_publier_dernier"] = res
+            self.cfg["carte_publier_date"] = datetime.datetime.now().strftime(DT_FMT)
+            save_config(self.cfg)
+            say(None)
+        fut.add_done_callback(done)
+
+    def map_keys_now(self, lbl=None):
+        """Recherche des clés manquantes sur la carte publique MeshCore (en arrière-plan)."""
+        if getattr(self, "_map_busy", False):
+            return
+        self._map_busy = True
+
+        def say(t):
+            def show():
+                try:
+                    if lbl:
+                        lbl.configure(text=t)
+                except tk.TclError:
+                    pass
+            self.ui_queue.put(("call", {"fn": show}))
+        say("téléchargement de la carte publique…")
+
+        def run():
+            try:
+                nb = self.worker.nb
+                ref = None
+                try:
+                    ref = reference_position(self, nb.snapshot()[0], None)[0]
+                except Exception:
+                    pass
+                ok, n, total = sync_map_keys(nb, ref, progress=lambda b: say(f"lecture de la carte… {b >> 20} Mo"))
+                res = (f"{datetime.datetime.now():%d/%m/%Y %H:%M} — {ok} clé(s) trouvée(s) pour {n} fiche(s) "
+                       f"sans clé ({total >> 20} Mo lus)")
+            except Exception as e:
+                log.warning("Carte MeshCore : %s", e)
+                res = f"{datetime.datetime.now():%d/%m/%Y %H:%M} — impossible ({e})"
+            self.cfg["cles_carte_dernier"] = res
+            self.cfg["cles_carte_date"] = datetime.datetime.now().strftime(DT_FMT)
+            save_config(self.cfg)
+            self._map_busy = False
+            say(res)
+        threading.Thread(target=run, daemon=True).start()
+
+    def names_sync_now(self, lbl=None):
+        """Bouton des Réglages : synchronisation immédiate de la liste commune des canaux."""
+        if lbl:
+            lbl.configure(text="synchronisation…")
+
+        def run():
+            res = self._names_sync()
+
+            def show():
+                try:
+                    if lbl:
+                        lbl.configure(text=res)
+                except tk.TclError:
+                    pass
+            self.ui_queue.put(("call", {"fn": show}))
+        threading.Thread(target=run, daemon=True).start()
+
+    def localites_refresh(self, lbl=None):
+        """Bouton des Réglages : retélécharge la table des localités depuis GitHub."""
+        if lbl:
+            lbl.configure(text="téléchargement…")
+
+        def run():
+            global LOCALITES
+            _FETCHED.discard("localites.json.gz")
+            ok = fetch_data_file("localites.json.gz")
+            LOCALITES = None
+            txt = (f"retéléchargée ({len(localites()[0])} localités)" if ok else
+                   "échec du téléchargement (table actuelle gardée)")
+
+            def show():
+                try:
+                    if lbl:
+                        lbl.configure(text=txt)
+                except tk.TclError:
+                    pass
+            self.ui_queue.put(("call", {"fn": show}))
         threading.Thread(target=run, daemon=True).start()
 
     # ---------------------------------------------------------- mise à jour de TiltoCore (GitHub Releases)

@@ -1,4 +1,12 @@
-TiltoCore 1.6.1 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.6.2 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+
+NOUVEAUTES 1.6.2 : Carte publique MeshCore (map.meshcore.io) : publication de mes modules
+  (compagnon, repeteurs ou je suis admin, noeuds dont j'ai la cle privee), liens vers leur
+  fiche sur la carte, cles manquantes reprises de la carte. Cle privee d'un noeud (fiche).
+  Liste commune des noms de canaux (ajout sans rien retirer). Reglages : onglet "Partage".
+  Fiches sans cle rattachees par ancien nom / nom aux emojis pres. Mon noeud : position
+  cliquable, lien "Carte", bouton "position du PC". Fenetre Firmware : lignes d'attente
+  (GitHub, module) avec "Reessayer", liste des firmwares gardee 30 min.
 
 NOUVEAUTES 1.6.1 : Fiche d'un noeud : ligne "Localite" (d'apres le nom PAYS-CODE-... et la
   position GPS, table UN/LOCODE hors ligne, codes corrigeables). Configuration d'un
@@ -95,6 +103,12 @@ AFFICHAGE
 - Fiche d'un noeud, ligne "Localite" (calcul local, sans service externe) :
   * d'apres le nom, s'il suit la norme PAYS-CODE-... (ex. BE-HRS-EP.tchs.be = Herstal) ;
   * d'apres sa position GPS : localite la plus proche (avec la distance).
+  Liste commune des noms de canaux : au lancement puis toutes les 24 h, TiltoCore lit
+  noms_canaux.json sur GitHub et AJOUTE au fichier local les noms qu'il n'a pas encore ;
+  les noms locaux ne sont jamais retires. Les canaux inconnus sont alors reessayes avec ces
+  nouveaux noms. Reglages > Mises a jour > "Donnees partagees (GitHub)" : case a cocher,
+  date et resultat de la derniere synchro, "Synchroniser maintenant", etat de la table des
+  localites et "Retelecharger la table des localites".
   Si localites.json.gz ou noms_canaux.json manque, TiltoCore le reprend tout seul sur
   GitHub (depot de TiltoCore) ; sans Internet, noms_canaux.json est recree avec la liste
   par defaut.
@@ -106,6 +120,44 @@ AFFICHAGE
   le lien "corriger" enregistre ta propre localite pour ce code (codes_lieux dans
   config.json), utilisee ensuite pour tous les noeuds qui portent ce code.
   Les voisins : double-clic sur une ligne = fiche du noeud.
+- Fiches sans cle : un message de canal ne donne que le NOM de l'expediteur (jamais sa
+  cle). TiltoCore le rattache au noeud a cle qui porte ce nom, un de ses anciens noms, ou
+  le meme nom aux emojis / espaces pres (s'il n'y en a qu'un) ; sinon une fiche « sans
+  cle » est creee, fusionnee des que ce noeud envoie une annonce avec sa cle.
+  Les noms rapproches seulement d'apres l'ecriture (emojis, espaces) sont notes a part
+  ("Vu aussi sous" dans la fiche) : si un AUTRE noeud annonce plus tard ce nom avec sa
+  propre cle, le nom est detache et les messages suivants vont au bon noeud (les compteurs
+  deja additionnes ne sont pas repartis).
+  Cles manquantes via la carte publique MeshCore (map.meshcore.io) : Reglages > Mises a
+  jour > "Cles manquantes" (case cochee par defaut, tous les 3 jours, bouton "Synchroniser
+  les cles maintenant"). TiltoCore lit la liste publique des noeuds (lecture seule, ~60 Mo)
+  et rattache la cle a une fiche sans cle si le nom correspond a un seul noeud de la carte
+  (ou un seul a moins de 150 km). Seuls les noeuds ajoutes a la carte y figurent. La fiche
+  recoit aussi le type et la position publies ; source « carte ».
+- Reglages > onglet "Partage" : liste commune des canaux, table des localites, cles
+  manquantes (ci-dessus) et "Publier mes modules sur la carte MeshCore" : comme « Add me
+  to the Map » de l'appli mobile, TiltoCore envoie a map.meshcore.io l'annonce signee de ce
+  compagnon et de "mes repeteurs" (ceux ou tu t'es connecte en administrateur, liste
+  modifiable), avec les reglages radio ; la demande est signee par le module (sa cle
+  privee ne quitte jamais le module). Case a cocher (cochee par defaut ; la position
+  devient publique), 1 fois par jour, bouton "Publier maintenant", resultat par module.
+  Le lien map.meshcore.io ouvre la carte dans le navigateur. "Derniere publication" : une
+  ligne par module ; le nom de chaque module accepte est un lien vers sa fiche sur la carte
+  (https://map.meshcore.io/?public_key=<cle publique>), les refus sont en rouge. Apres un renommage d'un
+  repeteur (configuration admin), TiltoCore republie sur la carte une minute plus tard
+  (le temps que la nouvelle annonce arrive au module).
+- Cle privee de mes noeuds : fiche d'un noeud > "Ajouter la cle privee..." (devient
+  "Modifier la cle privee..." quand elle est enregistree ; "Supprimer" dans la fenetre).
+  TiltoCore verifie qu'elle donne bien la cle publique du noeud, puis la garde dans
+  cles_privees.json, SUR CE PC SEULEMENT (jamais dans le zip ni sur GitHub, jamais dans le
+  journal). Publication d'un noeud avec cle privee, dans cet ordre :
+  1. la VRAIE annonce du noeud si le module l'a (position reelle : reglee par un admin ou
+     GPS) ;
+  2. sinon, TiltoCore regarde la carte : si elle a une annonce plus recente que la fiche,
+     il ne publie rien et la fiche reprend la position de la carte ;
+  3. sinon seulement (fiche plus recente, ou noeud absent de la carte), il fabrique et
+     signe l'annonce d'apres la fiche (nom, type, position), datee de la derniere annonce
+     recue : jamais plus recente que la realite. Pas besoin d'etre a portee.
 - Un clic sur un canal affiche tout son historique, positionne sur le message le plus recent.
 - Case "Trier par heure d'envoi" : decochee = tri par heure de reception sur le PC
   (utile si l'horloge d'un expediteur est fausse).
@@ -411,6 +463,15 @@ VOISINS (bouton "Voisins...")
     repeteur reste en mode DFU et il suffit de relancer l'installation. Si le repeteur
     ne repond plus a "start ota" parce qu'il est deja en mode DFU, TiltoCore le cherche
     quand meme. Secours : appli DFU du telephone avec le fichier .zip.
+    Recherche du dernier firmware sur GitHub : "Recherche du dernier firmware officiel sur
+    GitHub... N s" pendant l'attente, message en rouge et "Reessayer" en cas d'echec ; la
+    liste est gardee 30 minutes (rouvrir la fenetre est alors immediat).
+    Compagnon : meme ligne d'etat pendant la lecture du modele et de la version (par
+    Bluetooth), avec "Reessayer" en cas d'echec, ou "Relire" si les infos viennent de
+    "Mon noeud".
+    A l'ouverture, une ligne d'etat montre l'interrogation du repeteur par la radio
+    (connexion admin automatique, ver, board) avec les secondes ecoulees ; en cas d'echec,
+    message en rouge et bouton "Reessayer".
     Apres une installation a distance, TiltoCore attend le redemarrage (45 s) puis envoie
     lui-meme "ver" (reconnexion admin automatique si le mot de passe a ete saisi pendant la
     session) et confirme la nouvelle version. En haut de la fenetre : le nom du repeteur
@@ -593,6 +654,12 @@ MON NOEUD (bouton "Mon noeud...")
   dans ses annonces ; le nom Bluetooth change au prochain redemarrage du module). La liste
   propose les noms deja utilises par ce module (memorises dans son module.json,
   reglage "noms_utilises").
+- Position : cliquable (carte OpenStreetMap dans le navigateur) ; a cote, "Carte" ouvre la
+  fiche du module sur la carte MeshCore (https://map.meshcore.io/?public_key=<cle>).
+- Bouton "position du PC" (console) : position du PC (service de localisation) -> apres
+  confirmation, enregistree dans le module (coords), annonce flood, puis mise a jour de la
+  carte MeshCore si la publication est cochee (onglet Partage). Pour une autre position :
+  taper coords <lat> <lon>.
 - "Mon contact" : QR code et lien pour qu'on t'ajoute comme contact.
 - Console : tape une commande puis Entree (fleches haut/bas = historique). Les boutons
   remplissent la ligne de commande avec les commandes courantes.
