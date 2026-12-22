@@ -1,0 +1,33 @@
+{
+ "_info": "Modèles de régions proposés par TiltoCore (configuration d'un répéteur > Modèle de région). Ce fichier est remplacé par la version du dépôt GitHub : tes modèles à toi vont dans modeles_region_perso.json. {region} = région attendue des réglages.",
+ "modeles": {
+  "Belgique (be)": [
+   "region put eu *",
+   "region put be eu",
+   "region put fr eu",
+   "region put lu eu",
+   "region put be-wal be",
+   "region put be-vlg be",
+   "region allowf *",
+   "region allowf eu",
+   "region allowf be",
+   "region allowf fr",
+   "region allowf lu",
+   "region allowf be-wal",
+   "region allowf be-vlg",
+   "region default be",
+   "region home be",
+   "set flood.max.unscoped 3",
+   "region save"
+  ],
+  "Région unique ({region})": [
+   "region put {region}",
+   "region allowf *",
+   "region allowf {region}",
+   "region default {region}",
+   "region home {region}",
+   "set flood.max.unscoped 3",
+   "region save"
+  ]
+ }
+}
