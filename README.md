@@ -21,7 +21,9 @@ Un projet [Tchiniss.net](https://tchiniss.net/) — Tilto / Pascal Duc.
 - Localité des nœuds d'après leur nom (norme PAYS-CODE-…) et leur position GPS, hors ligne
 - Carte publique MeshCore : publication de tes modules (signée par le module, ou par la clé
   privée d'un nœud que tu gères), clés manquantes reprises de la carte
-- Liste commune des noms de canaux, partagée via ce dépôt
+- Liste commune des noms de canaux et des noms de régions, partagée via ce dépôt
+- Région par canal (liste déroulante), régions relayées par les répéteurs proches lues
+  automatiquement, arbre des régions d'un répéteur en administration
 - Ajout de contacts par lien (meshcore://contact/add?…), carte de visite ou clé publique
 - Mise à jour du firmware MeshCore (dernière version officielle) : compagnon par USB,
   répéteurs et room servers par USB, WiFi (ESP32) ou Bluetooth (nRF52), installation du

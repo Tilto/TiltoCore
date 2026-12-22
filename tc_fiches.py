@@ -19,6 +19,110 @@ def node_info_by_name(app, name):
         NodeInfoWindow(app, None, None, display_name=name)
 
 
+HEX_KEY_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])")
+PREFIX_RE = re.compile(r"‹([0-9a-f]{2,16})›|(?:clé|cle)\s+([0-9a-f]{6,16})…|(?<![0-9a-f>])([0-9a-f]{2,8})(?= > | *$)",
+                       re.M)
+
+
+def liens_fiches(app, txt):
+    """Rend cliquable dans un tk.Text tout ce qui a une page : noms de nœuds connus et clés publiques
+    (→ fiche du nœud), canaux (→ fiche du canal), positions GPS (→ carte). À appeler après avoir rempli le texte."""
+    content = txt.get("1.0", "end-1c")
+    nb = app.worker.nb
+    nodes, _, _, _ = nb.snapshot()
+    taken, links = [], []
+
+    def free(a, b):
+        return b > a and not any(a < y and b > x for x, y in taken)
+
+    def add(a, b, fn):
+        if free(a, b):
+            taken.append((a, b))
+            links.append((a, b, fn))
+
+    def by_key(k):
+        return lambda: NodeInfoWindow(app, k)
+
+    def unique_prefix(pre):
+        pre = pre.lower()
+        ks = [k for k, n in nodes.items() if (n.get("cle") or "").startswith(pre)]
+        return ks[0] if len(ks) == 1 else None
+
+    for mo in HEX_KEY_RE.finditer(content):                         # clés publiques complètes
+        k = mo.group(0).lower()
+        if k in nodes or any((n.get("cle") or "") == k for n in nodes.values()):
+            add(mo.start(), mo.end(), by_key(k))
+    for mo in PREFIX_RE.finditer(content):                          # ‹ab›, « clé abcd1234… », chemins ab > cd
+        g = next(i for i in (1, 2, 3) if mo.group(i))
+        if g == 3:                                                 # chemins : seulement sur les lignes « #n … »
+            ls = content.rfind("\n", 0, mo.start()) + 1
+            if not content[ls:].lstrip().startswith("#"):
+                continue
+        k = unique_prefix(mo.group(g))
+        if k:
+            add(mo.start(g), mo.end(g), by_key(k))
+    for a, b, url in find_links(content, app.cfg.get("carte", "google")):     # positions GPS, liens web
+        add(a, b, lambda u=url: app.open_url(u))
+    la = re.search(r"^\s*\w*lat\w*\s+(-?\d+(?:\.\d+)?)\s*$", content, re.M)   # champs adv_lat / adv_lon
+    lo = re.search(r"^\s*\w*lon\w*\s+(-?\d+(?:\.\d+)?)\s*$", content, re.M)
+    if la and lo:
+        try:
+            lat, lon = float(la.group(1)), float(lo.group(1))
+            if (lat or lon) and -90 <= lat <= 90 and -180 <= lon <= 180:
+                for mo in (la, lo):
+                    add(mo.start(1), mo.end(1),
+                        lambda: app.open_url(find_links(f"{lat:.6f},{lon:.6f}", app.cfg.get("carte", "google"))[0][2]))
+        except (ValueError, IndexError):
+            pass
+    try:                                                           # canaux (module, détectés) -> fiche du canal
+        ents = [e for e in app.build_entries() if e.get("name") and not e.get("pv")
+                and (not e.get("det") or e.get("identified"))]
+    except Exception:
+        ents = []
+
+    def chan_fn(e):
+        return lambda: DetectedInfoWindow(app, e) if e.get("det") else InfoWindow(app, e)
+
+    for e in sorted(ents, key=lambda e: len(e["name"]), reverse=True):
+        nm = e["name"]
+        i = content.find(nm)
+        while i >= 0:
+            j = i + len(nm)
+            before = content[i - 1] if i else " "
+            after = content[j] if j < len(content) else " "
+            ok = not (before.isalnum() or after.isalnum() or after in "-_")
+            if ok and not nm.startswith("#"):          # nom sans # (ex. Public) : seulement « Nom : » ou chan_name
+                ls = content.rfind("\n", 0, i) + 1
+                ok = content.startswith(" : ", j) or content[ls:i].strip() == "chan_name"
+            if ok:
+                add(i, j, chan_fn(e))
+            i = content.find(nm, j)
+    names = {}                                                     # noms de nœuds connus, les plus longs d'abord
+    for k, n in nodes.items():
+        for nm in [n.get("nom")] + list(n.get("anciens_noms") or []):
+            if nm and len(nm) >= 3:
+                names.setdefault(nm, n.get("nom") or nm)
+    low = content
+    for nm in sorted(names, key=len, reverse=True):
+        i = low.find(nm)
+        while i >= 0:
+            j = i + len(nm)
+            before = low[i - 1] if i else " "
+            after = low[j] if j < len(low) else " "
+            if not (before.isalnum() or after.isalnum()):
+                add(i, j, lambda x=names[nm]: node_info_by_name(app, x))
+            i = low.find(nm, j)
+    for i, (a, b, fn) in enumerate(links):
+        tag = f"lien{i}"
+        txt.tag_add(tag, f"1.0+{a}c", f"1.0+{b}c")
+        txt.tag_configure(tag, foreground="#0645ad", underline=True)
+        txt.tag_bind(tag, "<Button-1>", lambda e, f=fn: f())
+        txt.tag_bind(tag, "<Enter>", lambda e: txt.configure(cursor="hand2"))
+        txt.tag_bind(tag, "<Leave>", lambda e: txt.configure(cursor=""))
+    txt.liens = links
+    return len(links)
+
+
 def open_sender_relays(app, sender):
     sender = app.worker.nb.alias_map().get(sender.lower(), sender)
     key = ("relais_de", sender)
@@ -409,6 +513,21 @@ class NodeInfoWindow:
                                           f"{fmt(round(moy, 1) if moy is not None else None, ' dB')} ({src})"))
         else:
             rows.append(("Voisin direct", "non observé"))
+        rr = (app.cfg.get("regions_repeteurs") or {}).get(key) if key else None
+        if rr and rr.get("regions") is not None:
+            rows.append(("Régions relayées", (", ".join(rr.get("regions") or []) or "aucune (seulement les messages "
+                                              "sans région)")
+                         + (f" — défaut : {rr['defaut'] or 'aucune'}" if "defaut" in rr else "")
+                         + (f" — maison : {rr['maison']}" if rr.get("maison") else "")
+                         + f"  (lu le {str(rr.get('date', ''))[:16]}"
+                         + (", en administrateur" if rr.get("source") == "admin" else ", demande directe") + ")"))
+        elif typ in (2, 3):
+            rows.append(("Régions relayées", "pas encore lues (demandées automatiquement aux répéteurs entendus "
+                                             "en direct, ou en ouvrant sa configuration)"))
+        if rr and "max_sans_region" in rr:
+            rows.append(("Sans région (max)", max_unscoped_text(rr["max_sans_region"]) + " — flood.max.unscoped"))
+        elif typ in (2, 3) and rr:
+            rows.append(("Sans région (max)", "inconnu (lisible seulement en administrateur : flood.max.unscoped)"))
         rows += [
             ("Première réception", n.get("premiere") or (d or {}).get("premiere") or "—"),
             ("Dernière réception", n.get("derniere") or (d or {}).get("derniere") or "—"),
@@ -905,7 +1024,7 @@ class MyNodeWindow:
         ("annonce flood", "floodadv", "Envoie une annonce relayée par les répéteurs dans tout le réseau. "
                                       "À utiliser avec modération."),
         ("contacts", "contacts 20", "Liste les 20 contacts mis à jour le plus récemment "
-                                    "(change le nombre si besoin)."),
+                                    "(pour un autre nombre : tape contacts <nombre>)."),
         ("canaux", "channels", "Liste les canaux enregistrés dans le module."),
         ("nom…", "name ", "Change le nom de ton nœud : complète avec le nouveau nom puis Entrée."),
         ("puissance…", "tx ", "Puissance d'émission en dBm : complète avec la valeur "
@@ -994,8 +1113,8 @@ class MyNodeWindow:
                     + f"\n{tip.format(**subst)}")
         for col in range(7):
             pf.columnconfigure(col, weight=1)
-        ttk.Label(cf, foreground="#888", text="Les boutons remplissent la ligne de commande ; "
-                  "complète si besoin puis Entrée. Flèches haut/bas : historique.").pack(anchor="w", pady=(4, 0))
+        ttk.Label(cf, foreground="#888", text="Les boutons sans « … » envoient la commande tout de suite ; ceux avec « … » "
+                  "remplissent la ligne : complète puis Entrée. Flèches haut/bas : historique.").pack(anchor="w", pady=(4, 0))
         self.write("TiltoCore — console du nœud. Tape help pour la liste des commandes.\n")
         self.refresh()
         self.cmd.focus_set()
@@ -1154,8 +1273,7 @@ class MyNodeWindow:
                 return
             self.remember_name(cur)
             self.remember_name(new)
-            self.preset("name " + new)
-            self.send()
+            self.send("name " + new)
         ttk.Button(bf, text="Renommer", command=ok, default="active").pack(side="left", padx=4)
         ttk.Button(bf, text="Annuler", command=d.destroy).pack(side="left")
         d.bind("<Return>", ok)
@@ -1180,7 +1298,10 @@ class MyNodeWindow:
         if text == "@pcpos":
             self.pc_position_apply()
             return
-        self.cmd.delete(0, "end")
+        if not text.endswith(" "):          # commande complète : envoyée tout de suite
+            self.send(text)
+            return
+        self.cmd.delete(0, "end")              # commande à compléter : mise dans la ligne
         self.cmd.insert(0, text)
         self.cmd.icursor("end")
         self.cmd.focus_set()
@@ -1194,8 +1315,9 @@ class MyNodeWindow:
             self.cmd.insert(0, self.history[self.hpos])
         return "break"
 
-    def send(self):
-        line = self.cmd.get().strip()
+    def send(self, line=None):
+        direct = line is not None
+        line = (line if direct else self.cmd.get()).strip()
         if not line:
             return
         word = line.split()[0].lower()
@@ -1205,7 +1327,8 @@ class MyNodeWindow:
         if not self.history or self.history[-1] != line:
             self.history.append(line)
         self.hpos = len(self.history)
-        self.cmd.delete(0, "end")
+        if not direct:
+            self.cmd.delete(0, "end")
         self.write(f"> {line}\n", "cmd")
         fut = self.app.worker.submit(self.app.worker.console(line))
 

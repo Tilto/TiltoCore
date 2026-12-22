@@ -83,8 +83,9 @@ from tc_carte import (priv_keys_load, map_upload, map_node, make_advert, sync_ma
 from tc_localites import localites  # noqa: E402
 from tc_mqtt import MqttObserver  # noqa: E402
 from tc_fiches import (NodeInfoWindow, NeighboursWindow, MyNodeWindow, node_info_by_name,  # noqa: E402
-                       open_sender_relays, open_repeater_senders)
+                       open_sender_relays, open_repeater_senders, liens_fiches)
 from tc_reglages import SettingsWindow  # noqa: E402
+from tc_repeteur import regions_repeteurs  # noqa: E402
 
 try:                                   # QR code (optionnel)
     import qrcode
@@ -165,7 +166,7 @@ DEFAULT_CONFIG = {
     "mes_repeteurs": {},           # répéteurs où je me suis connecté en admin : {clé: nom} (publiés sur la carte)
 }
 PUBLIC_KEY = "8b3387e9c5cdea6ac9e5edbaa115cd72"
-VERSION = "1.7.0"
+VERSION = "1.7.1"
 LICENCE = "Creative Commons BY-NC-SA 4.0"
 LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.fr"
 AUTEUR = "Tilto / Pascal Duc"
@@ -2612,6 +2613,7 @@ class MeshWorker:
         log.info("Connecté à %s", name)
         self.post("link", up=True, name=name)
         asyncio.ensure_future(self.resend_interrupted())
+        asyncio.ensure_future(self.regions_voisins_loop())
         self.post("status", text=f"Connecté à {name} — {datetime.datetime.now():%H:%M:%S}")
         return True
 
@@ -3121,10 +3123,88 @@ class MeshWorker:
             ok_t.cancel()
             ko_t.cancel()
 
+    async def read_regions(self, key, timeout=12):
+        """Demande anonyme (sans connexion admin) des régions relayées par un répéteur voisin direct.
+        Renvoie la liste des régions (sans « * »), [] s'il ne relaie que les messages sans région, None sans réponse."""
+        fn = getattr(self.mc.commands, "req_regions_sync", None) if self.mc else None
+        if not fn:
+            return None
+        res = await asyncio.wait_for(fn(key, timeout=timeout, min_timeout=5), timeout=timeout + 15)
+        if res is None:
+            return None
+        return [x for x in dict.fromkeys(t.strip().lstrip("#") for t in str(res).replace("\n", ",").split(","))
+                if x and x != "*" and " " not in x]
+
+    def store_regions(self, key, name, regs, source):
+        """Mémorise (dans le fil de l'interface) les régions relayées par un répéteur."""
+        def apply():
+            allr = self.cfg.setdefault("regions_repeteurs", {})
+            old = (allr.get(key) or {}).get("regions")
+            ent = allr.setdefault(key, {})          # garde ce qui a été lu en admin (limite sans région…)
+            ent.update({"nom": name, "regions": regs, "date": datetime.datetime.now().strftime(DT_FMT),
+                        "source": source})
+            save_config(self.cfg)
+            if regs:
+                add_region_names(regs)
+            if old != regs:
+                log.info("Répéteur %s : régions relayées %s (%s)", name, ", ".join(regs) or "aucune", source)
+            app = getattr(self, "app", None)
+            if app is not None:
+                app.region_refresh()
+        self.post("call", fn=apply)
+
+    async def regions_voisins_loop(self):
+        """Tant que le module est connecté : demande leurs régions aux répéteurs entendus en direct (et aux miens),
+        au plus une fois par jour chacun, une demande à la fois (peu de temps radio)."""
+        gen = self._reg_gen = getattr(self, "_reg_gen", 0) + 1
+        fails = getattr(self, "_reg_fail", {})
+        self._reg_fail = fails
+        await asyncio.sleep(90)                  # laisse finir la lecture des contacts
+        while self.is_connected() and self._reg_gen == gen:
+            try:
+                nodes, direct, _, _ = self.nb.snapshot()
+                cutoff = (datetime.datetime.now() - datetime.timedelta(hours=48)).strftime(DT_FMT)
+                cands = {}
+                for pre, d in direct.items():
+                    if (d.get("derniere") or "") < cutoff:
+                        continue
+                    for k, n in nodes.items():
+                        if n.get("type") in (2, 3) and (n.get("cle") or "").startswith(pre.lower()):
+                            cands[n["cle"]] = n.get("nom") or n["cle"][:8]
+                for k, nm in (self.cfg.get("mes_repeteurs") or {}).items():
+                    cands.setdefault(k, nm)
+                known = self.cfg.get("regions_repeteurs") or {}
+                day = (datetime.datetime.now() - datetime.timedelta(hours=24)).strftime(DT_FMT)
+                for k, nm in cands.items():
+                    if not self.is_connected() or self._reg_gen != gen:
+                        return
+                    if (known.get(k) or {}).get("date", "") > day or time.time() - fails.get(k, 0) < 6 * 3600:
+                        continue
+                    try:
+                        regs = await self.read_regions(k)
+                    except Exception as e:
+                        log.info("Régions de %s : %s", nm, e)
+                        regs = None
+                    if regs is None:
+                        fails[k] = time.time()
+                        log.info("Régions de %s : pas de réponse (pas à portée directe ?)", nm)
+                    else:
+                        self.store_regions(k, nm, regs, "voisin")
+                    await asyncio.sleep(20)
+            except Exception:
+                log.exception("Lecture des régions des répéteurs voisins")
+            await asyncio.sleep(3600)
+
     async def admin_cmd(self, key, cmd, name="", typ=2):
         """Commande CLI envoyée au répéteur ; renvoie sa réponse (texte)."""
         if not self.is_connected():
             return "Erreur : module non connecté."
+        locks = self.__dict__.setdefault("_admin_locks", {})
+        lock = locks.setdefault(key, asyncio.Lock())
+        async with lock:                       # une commande à la fois par répéteur (sinon réponses mélangées)
+            return await self._admin_cmd1(key, cmd, name, typ)
+
+    async def _admin_cmd1(self, key, cmd, name="", typ=2):
         mc = self.mc
         ct = await self.admin_contact(key, name, typ)
         waiter = asyncio.ensure_future(mc.dispatcher.wait_for_event(
@@ -4172,13 +4252,17 @@ class InfoWindow:
         ttk.Label(left, text="Région du canal :", foreground="#555").grid(row=r, column=0, sticky="w", pady=(8, 1))
         rf = ttk.Frame(left)
         rf.grid(row=r, column=1, sticky="w", padx=6, pady=(8, 1))
-        self.region = tk.StringVar(value=app.cfg.get("regions", {}).get(e["key"], ""))
-        ent = ttk.Entry(rf, textvariable=self.region, width=12)
-        ent.pack(side="left")
+        self.region = tk.StringVar(value=app.cfg.get("regions", {}).get(e["key"], ""))   # "", "*" ou un nom
         self.scope = (scope or "").lstrip("#")
-        hint = (f"vide = région du module ({self.scope})" if self.scope else "vide = aucune (pas de région sur le module)")
-        ttk.Label(rf, text=f"({hint} ; * = aucune)", foreground="#888").pack(side="left", padx=4)
-        self.region.trace_add("write", lambda *a: self.update_link(save=True))
+        self.reg_show = tk.StringVar(value=app.region_label(self.region.get()))
+        self.reg_cb = ttk.Combobox(rf, textvariable=self.reg_show, width=22, state="readonly",
+                                   values=app.region_values(),
+                                   postcommand=lambda: self.reg_cb.configure(values=app.region_values()))
+        self.reg_cb.pack(side="left")
+        self.reg_cb.bind("<<ComboboxSelected>>", self.on_region_pick)
+        ttk.Label(rf, text="(mémorisée pour ce canal, aussi dans la fenêtre principale)",
+                  foreground="#888").pack(side="left", padx=4)
+        w.info_obj = self
 
         ttk.Label(left, text="Lien de partage :", foreground="#555").grid(row=r + 1, column=0, sticky="nw", pady=(8, 1))
         lf = ttk.Frame(left)
@@ -4201,15 +4285,22 @@ class InfoWindow:
             self.btn_png.configure(state="disabled")
         self.update_link()
 
+    def on_region_pick(self, _e=None):
+        reg = self.app.region_from_label(self.reg_show.get(), parent=self.win)
+        if reg is not None:
+            self.region.set(reg)
+            self.app.region_set(self.e["key"], reg)      # mémorise + liste de la fenêtre principale
+        self.region_sync()
+        self.reg_cb.selection_clear()
+
+    def region_sync(self):
+        """Relit la région mémorisée (changée ici ou dans la fenêtre principale) et met le lien à jour."""
+        self.region.set(str((self.app.cfg.get("regions") or {}).get(self.e["key"], "") or ""))
+        self.reg_show.set(self.app.region_label(self.region.get()))
+        self.update_link()
+
     def update_link(self, save=False):
         reg = self.region.get().strip()
-        regs = self.app.cfg.setdefault("regions", {})
-        if save and regs.get(self.e["key"], "") != reg:
-            if reg:
-                regs[self.e["key"]] = reg
-            else:
-                regs.pop(self.e["key"], None)
-            save_config(self.app.cfg)
         if not self.secret:
             self.url.set("indisponible : clé inconnue")
             self.qr_label.configure(image="", text="(pas de QR code)")
@@ -5047,7 +5138,14 @@ class PacketWindow:
         lines += ["", "Paquet brut (hex) :", r["brut"]]
         self.txt.configure(state="normal")
         self.txt.delete("1.0", "end")
+        for t in self.txt.tag_names():
+            if t.startswith("lien"):
+                self.txt.tag_delete(t)
         self.txt.insert("1.0", "\n".join(lines))
+        try:
+            liens_fiches(self.app, self.txt)      # noms, clés → fiche ; positions → carte
+        except Exception:
+            log.exception("Liens du paquet")
         self.txt.configure(state="disabled")
 
     def try_region(self):
@@ -5140,6 +5238,9 @@ class RadioWindow:
         at_end = self.tree.yview()[1] >= 0.999
         iid = str(r["n"])
         self.recs[iid] = r
+        if self.tree.exists(iid):                # déjà affiché (fenêtre ouverte pendant son arrivée)
+            self.tree.item(iid, values=self.row(r))
+            return
         self.tree.insert("", "end", iid=iid, values=self.row(r), tags=(f"t{r['type']}",))
         kids = self.tree.get_children()
         mx = self.app.worker.radio.items.maxlen
@@ -5211,6 +5312,7 @@ class App:
         if import_old_automations(self.cfg):
             save_config(self.cfg)
         self.worker.cfg = self.cfg
+        self.worker.app = self
         # canaux refusés : on ne garde plus leurs messages (nettoyage de ceux enregistrés avant)
         self.worker.scan.refused = set(self.cfg.get("canaux_refuses", []))
         dropped = sum(self.worker.scan.drop_messages(d) for d in self.worker.scan.refused)
@@ -5256,8 +5358,7 @@ class App:
         self.btn_connect = ttk.Button(self.conn_frame, text="Connecter", command=self.on_connect)
         self.btn_disconnect = ttk.Button(self.conn_frame, text="Déconnecter", command=self.on_disconnect)
         self.set_conn_buttons(False)
-        ttk.Button(top, text="Macros…", command=self.open_macros).pack(side="left", padx=(8, 2))
-        ttk.Button(top, text="Voisins…", command=self.open_nb).pack(side="left", padx=2)
+        ttk.Button(top, text="Voisins…", command=self.open_nb).pack(side="left", padx=(8, 2))
         ttk.Button(top, text="Radio…", command=self.open_radio).pack(side="left", padx=2)
         ttk.Button(top, text="Mon nœud…", command=self.open_node).pack(side="left", padx=2)
         self.node_win = None
@@ -5321,6 +5422,17 @@ class App:
         for txt, bg in (("reçu", "#ffffff"), ("émis", "#e3eefc"), ("nouveau", "#fff1a8")):
             tk.Label(legend, text=f" {txt} ", bg=bg, relief="solid", bd=1,
                      font=(UI_FONT, 8)).pack(side="left", padx=(0, 4))
+        self.reg_lbl = ttk.Label(legend, text="Région :", font=(UI_FONT, 8))
+        self.reg_lbl.pack(side="left", padx=(10, 2))
+        self.reg_var = tk.StringVar()
+        self.reg_cb = ttk.Combobox(legend, textvariable=self.reg_var, width=20, state="disabled",
+                                   font=(UI_FONT, 8), postcommand=self.region_choices)
+        self.reg_cb.pack(side="left")
+        self.reg_cb.bind("<<ComboboxSelected>>", self.on_region_pick)
+        Tooltip(self.reg_cb, "Région des messages que tu envoies sur ce canal (mémorisée par canal).\n"
+                             "« Par défaut » = région par défaut du module ; « Aucune région » = message relayé "
+                             "partout.\nLes répéteurs ne relaient un message avec région que s'ils ont cette région.\n"
+                             "En haut : les régions relayées par tes répéteurs (lues dans leur configuration).")
         txt_frame = ttk.Frame(right)
         txt_frame.pack(fill="both", expand=True)
         self.txt = tk.Text(txt_frame, wrap="word", state="disabled", font=(UI_FONT, 10))
@@ -5386,6 +5498,7 @@ class App:
         self.entry_box.bind("<Return>", lambda e: self.on_send())
         self.count_var = tk.StringVar(value="")
         ttk.Label(bottom, textvariable=self.count_var, width=8).pack(side="left")
+        ttk.Button(bottom, text="Macros…", command=self.open_macros).pack(side="left", padx=(0, 4))
         self.btn_send = ttk.Button(bottom, text="Envoyer", command=self.on_send, state="disabled")
         self.btn_send.pack(side="left")
         self.msg_var.trace_add("write", lambda *a: self.update_count())
@@ -5685,7 +5798,11 @@ class App:
                 start = self.txt.index("end-1c")
                 self.txt.insert("end", f"{when:%H:%M} ", "time")
                 if m["sortant"]:
-                    self.txt.insert("end", f"{m['de']} : ", "me")
+                    tag = f"nk{len(self.link_urls)}"            # moi : clic droit = mon nœud, paquet relayé
+                    self.link_urls[tag] = m["de"]
+                    self.txt.insert("end", m["de"], ("me", tag))
+                    self.txt.tag_bind(tag, "<Button-3>", lambda ev, mm=m: self.my_menu(ev, mm) or "break")
+                    self.txt.insert("end", " : ", "me")
                 else:
                     # nom cliquable : insère @[nom] dans la zone de saisie
                     tag = f"nk{len(self.link_urls)}"
@@ -5837,6 +5954,23 @@ class App:
                 mnu.add_command(label=f"Voir le paquet radio… ({reg})", command=lambda: PacketWindow(self, pk[0], pk))
             else:
                 mnu.add_command(label="Paquet radio : pas dans le journal", state="disabled")
+        mnu.tk_popup(ev.x_root, ev.y_root)
+
+    def my_menu(self, ev, m):
+        """Clic droit sur mon nom (message que j'ai envoyé) : mon nœud et le paquet tel que relayé."""
+        mnu = tk.Menu(self.root, tearoff=0)
+        mnu.add_command(label="Mon nœud… (infos, console)", command=self.open_node)
+        if not (self.entry(self.cur) or {}).get("pv"):
+            pk = paquets_du_message(self.worker, m)
+            mnu.add_separator()
+            if pk:
+                reg = region_paquet(self.worker, pk[0])
+                reg = "sans région" if not reg else "région inconnue" if reg == "?" else f"région : {reg}"
+                mnu.add_command(label=f"Voir le paquet radio… (entendu relayé {len(pk)} fois, {reg})",
+                                command=lambda: PacketWindow(self, pk[0], pk))
+            else:
+                mnu.add_command(label="Paquet radio : pas entendu relayé (aucun répéteur ne l'a renvoyé "
+                                      "à portée)", state="disabled")
         mnu.tk_popup(ev.x_root, ev.y_root)
 
     def ask_ble_pin(self, target):
@@ -6059,6 +6193,87 @@ class App:
                             "chemin": j.get("chemin")})
         return out
 
+    REG_AUCUNE, REG_AUTRE = "Aucune région", "Autre région…"
+
+    def region_default_label(self):
+        ds = str(self.worker.default_scope or "").strip().lstrip("#")
+        return f"Par défaut ({ds or 'aucune'})"
+
+    REG_SEP = "──────────────"
+
+    def region_values(self):
+        """Choix des listes « Région » : défaut du module, régions relayées par les répéteurs connus,
+        séparateur, toutes les régions connues (ordre alphabétique), autre…, aucune."""
+        rel = regions_repeteurs(self)
+        names = sorted(dict.fromkeys(n for n in regions_a_essayer(self.worker) if n not in rel), key=str.lower)
+        return ([self.region_default_label()] + rel + ([self.REG_SEP] if rel else [])
+                + names + [self.REG_AUTRE, self.REG_AUCUNE])    # « aucune » en dernier : à éviter
+
+    def region_label(self, reg):
+        """Valeur mémorisée ("" = défaut, "*" = aucune, nom) -> texte affiché dans la liste."""
+        reg = str(reg or "").strip()
+        return self.region_default_label() if not reg else self.REG_AUCUNE if reg == "*" else reg.lstrip("#")
+
+    def region_from_label(self, v, parent=None):
+        """Texte choisi -> valeur à mémoriser ; None si « Autre région… » est annulé (ou séparateur)."""
+        if v == self.REG_SEP:
+            return None
+        if v == self.REG_AUTRE:
+            v = simpledialog.askstring("TiltoCore — région", "Nom de la région (ex. be-lg) :",
+                                       parent=parent or self.root)
+            v = (v or "").strip().lstrip("#")
+            if not v:
+                return None
+            add_region_names([v])
+        return "" if v.startswith("Par défaut") else "*" if v == self.REG_AUCUNE else v
+
+    def region_set(self, key, reg):
+        """Mémorise la région d'un canal et met à jour la liste de la fenêtre principale et la fiche du canal."""
+        regs = self.cfg.setdefault("regions", {})
+        if regs.get(key, "") != reg:
+            if reg:
+                regs[key] = reg
+            else:
+                regs.pop(key, None)
+            save_config(self.cfg)
+            log.info("Canal %s : région %s", key, reg or "par défaut")
+        self.region_refresh()
+        w = (self.__dict__.get("detail_wins") or {}).get(("canal", key))
+        info = getattr(w, "info_obj", None)
+        try:
+            if info and w.winfo_exists():
+                info.region_sync()
+        except tk.TclError:
+            pass
+
+    def region_choices(self):
+        self.reg_cb.configure(values=self.region_values())
+        if self.reg_var.get().startswith("Par défaut"):          # région du module changée entre-temps
+            self.reg_var.set(self.region_default_label())
+
+    def region_refresh(self):
+        """Affiche la région mémorisée du canal courant (canaux du module seulement)."""
+        e = self.entry(self.cur) if self.cur else None
+        if not e or e.get("det") or e.get("pv"):
+            self.reg_var.set("")
+            self.reg_cb.configure(state="disabled")
+            return
+        self.reg_cb.configure(state="readonly")
+        self.region_choices()
+        self.reg_var.set(self.region_label((self.cfg.get("regions") or {}).get(e["key"], "")))
+
+    def on_region_pick(self, _e=None):
+        e = self.entry(self.cur) if self.cur else None
+        if not e:
+            return
+        reg = self.region_from_label(self.reg_var.get())
+        if reg is None:
+            self.region_refresh()
+            return
+        self.region_set(e["key"], reg)
+        self.reg_cb.selection_clear()
+        self.entry_box.focus_set()
+
     def show_channel(self, key):
         self.build_entries()
         e = self.entry(key)
@@ -6080,6 +6295,7 @@ class App:
         self.render()
         self.redraw_list()
         self.update_buttons()
+        self.region_refresh()
         self.entry_box.focus_set()
 
     def pick_default(self):
@@ -6964,7 +7180,8 @@ class App:
                  if self.tray.ok and self.cfg.get("reduire_dans_zone_notif", True) else "dans la barre des tâches")
         ttk.Label(d, padding=(16, 14, 16, 6), justify="left", wraplength=380, text=(
             f"Réduire TiltoCore {where} ? Il reste connecté et continue de recevoir les messages.\n\n"
-            "Ou quitter complètement l'application ?")).pack()
+            "Ou quitter complètement l'application ?\n\n« Fermer les boîtes » ferme toutes les fenêtres "
+            "secondaires et revient à la fenêtre principale.")).pack()
         bf = ttk.Frame(d, padding=(16, 6, 16, 14))
         bf.pack(fill="x")
 
@@ -6975,16 +7192,27 @@ class App:
         def quit_(*_):
             d.destroy()
             self.on_close()
+
+        def boxes_(*_):                  # comme le clic sur l'icône : fermer les fenêtres secondaires
+            d.destroy()
+            self.close_secondary()
+            self.show_window()
+        n_box = len([w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel) and w is not d])
+        ttk.Button(bf, text="Quitter", command=quit_).pack(side="left")
+        # près de la croix (à droite) : Réduire, le choix habituel
         b_red = ttk.Button(bf, text="Réduire", command=reduce_, default="active")
-        b_red.pack(side="left")
-        ttk.Button(bf, text="Annuler", command=d.destroy).pack(side="left", padx=8)
-        ttk.Button(bf, text="Quitter", command=quit_).pack(side="right")
+        b_red.pack(side="right")
+        ttk.Button(bf, text=f"Fermer les boîtes ({n_box})" if n_box else "Fermer les boîtes", command=boxes_,
+                   state="normal" if n_box else "disabled").pack(side="right", padx=8)
+        ttk.Button(bf, text="Annuler", command=d.destroy).pack(side="right")
         d.bind("<Return>", reduce_)
         d.bind("<Escape>", lambda e: d.destroy())
         d.update_idletasks()
-        x = self.root.winfo_rootx() + (self.root.winfo_width() - d.winfo_reqwidth()) // 2
-        y = self.root.winfo_rooty() + (self.root.winfo_height() - d.winfo_reqheight()) // 3
-        d.geometry(f"+{max(0, x)}+{max(0, y)}")
+        # en haut à droite de la fenêtre principale, sous la croix : moins de trajet pour la souris
+        x = self.root.winfo_rootx() + self.root.winfo_width() - d.winfo_reqwidth() - 8
+        y = self.root.winfo_rooty() + 4
+        sw = self.root.winfo_screenwidth()
+        d.geometry(f"+{max(0, min(x, sw - d.winfo_reqwidth()))}+{max(0, y)}")
         d.grab_set()
         b_red.focus_set()
 
@@ -7011,12 +7239,28 @@ class App:
         except Exception:
             pass
         try:
-            while True:
-                kind, d = self.ui_queue.get_nowait()
-                self.handle(kind, d)
-        except queue.Empty:
-            pass
-        self.root.after(100, self.poll_queue)
+            for _ in range(2000):                # une erreur sur un message ne bloque jamais les suivants
+                try:
+                    kind, d = self.ui_queue.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    self.handle(kind, d)
+                except tk.TclError:
+                    if not self._root_alive():          # fermeture / redémarrage en cours : on arrête
+                        return
+                    log.exception("Erreur interface (%s)", kind)
+                except Exception:
+                    log.exception("Erreur interface (%s)", kind)
+        finally:
+            if self._root_alive():
+                self.root.after(100, self.poll_queue)
+
+    def _root_alive(self):
+        try:
+            return bool(self.root.winfo_exists())
+        except tk.TclError:
+            return False
 
     def handle(self, kind, d):
         if kind == "call":                       # fonction à exécuter dans le fil de l'interface

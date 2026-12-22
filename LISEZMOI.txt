@@ -1,4 +1,16 @@
-TiltoCore 1.7.0 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.7.1 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+
+NOUVEAUTES 1.7.1 : Liste "Region" par canal (a cote de recu / emis / nouveau, et dans la fiche du
+  canal) : par defaut du module, regions relayees par les repeteurs proches en tete, puis toutes
+  les regions connues ; "Aucune region" en dernier. Regions des repeteurs voisins demandees
+  automatiquement (sans mot de passe) ; en admin, "Lire les regions" montre l'arbre avec
+  flood.max.unscoped, region default et region home. Noms de regions partages
+  (noms_regions.json). Detail d'un paquet radio : noms, cles, canaux et positions cliquables.
+  Clic droit sur son propre nom : Mon noeud et paquet relaye. Mon noeud : boutons sans
+  argument envoyes directement. Modele de region : fr et lu sous eu. Bouton Macros a cote
+  d'Envoyer. Fermeture : Reduire pres de la croix, "Fermer les boites". Une seule fenetre par
+  noeud. Corrections : affichage bloque apres une erreur (fenetre Firmware en attente),
+  commandes d'administration melangees.
 
 NOUVEAUTES 1.7.0 : Programme decoupe en plusieurs fichiers (a garder ensemble dans le dossier) :
   tiltocore.pyw (fichier a lancer, fenetre principale) + tc_commun.py, tc_carte.py (carte,
@@ -225,9 +237,28 @@ AFFICHAGE
   souvent..." = liste des premiers relais de ses messages (le repeteur qui l'a recu en
   direct), avec nombre et %, le plus frequent en tete. Double-clic sur un relais :
   emetteurs partis par ce relais. Base : historique, canaux detectes et journal radio.
+  Clic droit sur TON nom (tes messages) : "Mon noeud..." et "Voir le paquet radio..." quand un
+  repeteur a renvoye ton message a portee de ton module (sinon grise).
   "Voir le paquet radio..." = detail du paquet de ce message, avec la region mise par
   l'emetteur (indiquee aussi dans le menu). Grise si le paquet n'est pas dans le journal
   radio (message recu pendant que TiltoCore etait ferme, ou paquet deja efface).
+- Liste "Region :" a cote des etiquettes recu / emis / nouveau : region des messages que tu
+  envoies sur ce canal, memorisee par canal. "Par defaut (be)" = region par defaut du module,
+  "Aucune region" = relaye partout, "Autre region..." = taper un nom (ajoute a noms_regions.json).
+  La meme liste est dans la fiche du canal (Infos) : les deux restent synchronisees.
+  En haut de la liste : les regions relayees par les repeteurs proches. TiltoCore les demande
+  tout seul (demande anonyme, sans mot de passe) aux repeteurs entendus en direct ces 48 h et a
+  tes repeteurs, une fois par jour chacun ; aussi lues quand tu ouvres la configuration d'un
+  repeteur en administrateur ("Lire les regions" lit aussi flood.max.unscoped : nombre de sauts
+  maximum des messages SANS region ; 64 = reglage d'usine, sans limite). Fiche du repeteur :
+  lignes "Regions relayees" (avec la region maison) et "Sans region (max)". Puis
+  une barre de separation et toutes les regions connues par ordre alphabetique ; "Aucune
+  region" est en dernier (a eviter : le message est relaye partout).
+  Un message ne porte qu'une region ; pour couvrir plusieurs zones, utiliser une region parente
+  (ex. be) configuree sur les repeteurs.
+  Dans le detail d'un paquet, ce qui est souligne en bleu est cliquable : noms de noeuds,
+  cles et identifiants de relais connus (-> fiche du noeud), canaux (-> fiche du canal),
+  positions GPS (-> carte).
 - Clic sur "N sauts" (souligne) : chemin suivi par le message, du premier repeteur au
   dernier, avec le nom des repeteurs connus (double-clic = leur fiche). Disponible pour
   les messages recus depuis cette version (le chemin et le RSSI sont enregistres).

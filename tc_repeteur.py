@@ -305,7 +305,7 @@ class RepeaterAdminWindow:
                  "Il doit correspondre à celui utilisé par le réseau. Firmware 1.14 ou plus récent."),
                 ("Lire le hash", "get path.hash.mode", None),
                 ("Modèle de région…", None, None),
-                ("Lire les régions", "region", None),
+                ("Lire les régions", "@regions", None),
                 ("Annonce flood", "advert", None),
                 ("Redémarrer", "reboot", "Redémarrer le répéteur ?"),
                 ("Firmware…", None, "fw")]
@@ -410,11 +410,12 @@ class RepeaterAdminWindow:
 
     def default_model(self):
         reg = str(self.app.cfg.get("region_attendue", "be") or "be").lstrip("#").lower()
-        if reg == "be":                        # arbre belge : * > eu > be > be-wal / be-vlg
-            return ["region put eu *", "region put be eu", "region put be-wal be", "region put be-vlg be",
-                    "region allowf *", "region allowf eu", "region allowf be", "region allowf be-wal",
-                    "region allowf be-vlg", "region default be", "region home be",
-                    "set flood.max.unscoped 3", "region save"]
+        if reg == "be":                        # arbre belge : * > eu > (be > be-wal / be-vlg), fr, lu
+            return ["region put eu *", "region put be eu", "region put fr eu", "region put lu eu",
+                    "region put be-wal be", "region put be-vlg be",
+                    "region allowf *", "region allowf eu", "region allowf be", "region allowf fr",
+                    "region allowf lu", "region allowf be-wal", "region allowf be-vlg",
+                    "region default be", "region home be", "set flood.max.unscoped 3", "region save"]
         return [f"region put {reg}", "region allowf *", f"region allowf {reg}", f"region default {reg}",
                 f"region home {reg}", "set flood.max.unscoped 3", "region save"]
 
@@ -479,8 +480,22 @@ class RepeaterAdminWindow:
             self.PASSWORDS[self.key] = pwd
         self.admin_ui()
         log.info("Administration %s : %s", self.name, txt)
+        if self.admin:                         # lecture discrète des régions relayées (listes « Région »)
+            w = self.app.worker
+
+            async def quiet():
+                for c in REGION_READ:
+                    try:
+                        res = await w.admin_cmd(self.key, c, self.name, self.typ)
+                    except Exception:
+                        return
+                    self.ui(lambda c=c, res=res: self.learn(c, res, quiet=True))
+            w.submit(quiet())
 
     def run(self, cmd, confirm=None):
+        if cmd == "@regions":                  # régions + limite des messages sans région
+            self.read_regions()
+            return
         if cmd == "@heure_pc":                 # heure du PC au moment du clic (UTC, secondes)
             cmd = f"time {int(time.time())}"
             self.write(f"(heure du PC : {datetime.datetime.now():%d/%m/%Y %H:%M:%S})\n", "info")
@@ -580,9 +595,49 @@ class RepeaterAdminWindow:
         except tk.TclError:
             pass
 
-    def learn(self, cmd, res):
+    def learn(self, cmd, res, quiet=False):
         """Réponse d'un get/set name, lat, lon : met à jour le nœud dans TiltoCore (voisins.json)."""
         if not res or res.startswith("Erreur"):
+            return
+        low = " ".join(cmd.strip().lower().split())
+        if low in ("get flood.max.unscoped", ) or low.startswith("set flood.max.unscoped "):
+            v = res.strip().lstrip(">").strip() if low.startswith("get") else (
+                low.split()[-1] if res.strip().upper().startswith("OK") else "")
+            if v.isdigit():
+                allr = self.app.cfg.setdefault("regions_repeteurs", {})
+                ent = allr.setdefault(self.key, {"nom": self.name})
+                ent["max_sans_region"] = int(v)
+                save_config(self.app.cfg)
+                if not quiet:
+                    self.write(f"  → messages sans région : {max_unscoped_text(v)}\n", "info")
+            return
+        if low in ("region default", "region home"):
+            v = parse_scope_reply(res, "default scope is" if low.endswith("default") else "home is")
+            if v is not None:
+                allr = self.app.cfg.setdefault("regions_repeteurs", {})
+                ent = allr.setdefault(self.key, {"nom": self.name})
+                ent["defaut" if low.endswith("default") else "maison"] = v
+                save_config(self.app.cfg)
+            return
+        if cmd.strip().lower() == "region":                  # régions relayées par ce répéteur
+            regs = parse_regions(res)
+            if regs:
+                allr = self.app.cfg.setdefault("regions_repeteurs", {})
+                old = (allr.get(self.key) or {}).get("regions")
+                ent = allr.setdefault(self.key, {})
+                ent.update({"nom": self.name, "regions": regs,
+                            "date": datetime.datetime.now().strftime(DT_FMT), "source": "admin"})
+                home = parse_home(res)
+                if home:
+                    ent["maison"] = home
+                save_config(self.app.cfg)
+                add_region_names(regs)
+                if old != regs:
+                    log.info("Répéteur %s : régions relayées %s", self.name, ", ".join(regs))
+                try:
+                    self.app.region_refresh()
+                except Exception:
+                    pass
             return
         parts = cmd.strip().split(None, 2)
         if len(parts) < 2 or parts[0].lower() not in ("get", "set"):
@@ -770,6 +825,8 @@ class RepeaterAdminWindow:
     def region_model(self):
         """Applique le modèle de région (liste de commandes, modifiable et mémorisée dans config.json)."""
         model = self.app.cfg.get("modele_region") or self.default_model()
+        if model == ANCIEN_MODELE_BE:          # ancien modèle par défaut jamais modifié : le nouveau (fr, lu)
+            model = self.default_model()
         if reuse_window(self.app, ("modele_region", self.key)):
             return
         d = tk.Toplevel(self.win)
@@ -781,7 +838,7 @@ class RepeaterAdminWindow:
         ttk.Label(f, wraplength=440, justify="left", text=(
             "Commandes envoyées au répéteur, une par ligne, dans l'ordre. Modifie-les si besoin : "
             "le modèle est mémorisé pour les prochains répéteurs.")).pack(anchor="w")
-        t = tk.Text(f, width=56, height=9, font=(MONO_FONT, 10))
+        t = tk.Text(f, width=56, height=17, font=(MONO_FONT, 10))
         t.pack(fill="both", expand=True, pady=6)
         t.insert("1.0", "\n".join(model))
         bf = ttk.Frame(f)
@@ -804,6 +861,45 @@ class RepeaterAdminWindow:
         ttk.Button(bf, text="Annuler", command=d.destroy).pack(side="left")
         d.grab_set()
 
+    def read_regions(self):
+        """Affiche l'arbre des régions du répéteur, avec flood.max.unscoped sur la ligne « * »."""
+        if not self.app.connected:
+            messagebox.showinfo("TiltoCore", "Module non connecté.", parent=self.win)
+            return
+        self.write("> region\n", "cmd")
+        w = self.app.worker
+
+        async def seq():
+            res = {}
+            for c in REGION_READ:
+                res[c] = await w.admin_cmd(self.key, c, self.name, self.typ)
+            self.ui(lambda: self.show_regions(res))
+        w.submit(seq())
+
+    def show_regions(self, res):
+        for c, r in res.items():
+            self.learn(c, r, quiet=True)
+        mx, rg = res.get("get flood.max.unscoped", ""), res.get("region", "")
+        dft = parse_scope_reply(res.get("region default", ""), "default scope is")
+        home = parse_scope_reply(res.get("region home", ""), "home is")
+        v = mx.strip().lstrip(">").strip()
+        v = v if v.isdigit() else "?"
+        if rg.startswith("Erreur"):
+            self.write(rg + "\n\n", "err")
+            return
+        out, done = [], False
+        for line in rg.strip("\n").splitlines():
+            t = (line[2:] if line.startswith("> ") else line.lstrip(">")).rstrip()
+            if not done and t.strip().startswith("*"):
+                t += f" ( .unscoped = {v} )"
+                done = True
+            out.append(t)
+        if not done:
+            out.insert(0, f"( .unscoped = {v} )")
+        out.append(f"region default {dft if dft else '<null>' if dft == '' else '?'}")
+        out.append(f"region home {home or '?'}")
+        self.write("\n".join(out) + "\n\n")
+
     def run_sequence(self, cmds, title="modèle de région"):
         """Envoie plusieurs commandes l'une après l'autre (attend chaque réponse)."""
         if not self.app.connected:
@@ -824,6 +920,77 @@ class RepeaterAdminWindow:
     def close(self):
         self.app.detail_wins.pop(("admin", self.key), None)
         self.win.destroy()
+
+
+def parse_regions(res):
+    """Réponse de la commande « region » d'un répéteur -> régions où il relaie les messages (flood autorisé),
+    dans l'ordre de sa liste (parents avant enfants). Lignes : un espace par niveau, nom, ^ = maison, F = flood."""
+    out = []
+    for line in (res or "").splitlines():
+        t = line.strip()
+        if t.startswith(">"):
+            t = t[1:].strip()
+        if not t.endswith(" F"):
+            continue
+        name = t[:-2].strip().rstrip("^").strip().lstrip("#")
+        if name and name != "*" and " " not in name and name not in out:
+            out.append(name)
+    return out
+
+
+ANCIEN_MODELE_BE = ["region put eu *", "region put be eu", "region put be-wal be", "region put be-vlg be",
+                    "region allowf *", "region allowf eu", "region allowf be", "region allowf be-wal",
+                    "region allowf be-vlg", "region default be", "region home be",
+                    "set flood.max.unscoped 3", "region save"]
+
+
+REGION_READ = ("get flood.max.unscoped", "region default", "region home", "region")
+
+
+def parse_scope_reply(res, marker):
+    """« default scope is be » / « home is be » -> "be" ; "" pour <null> ; None si réponse non comprise."""
+    t = (res or "").strip().lstrip(">").strip()
+    if marker not in t:
+        return None
+    v = t.split(marker, 1)[1].strip().lstrip("#")
+    return "" if v in ("<null>", "") else v
+
+
+def parse_home(res):
+    """Région « maison » (marquée ^) dans la réponse de « region », ou None."""
+    for line in (res or "").splitlines():
+        t = line.strip().lstrip(">").strip()
+        if t.endswith(" F"):
+            t = t[:-2].strip()
+        if t.endswith("^"):
+            return t[:-1].strip().lstrip("#") or None
+    return None
+
+
+def max_unscoped_text(v):
+    """Explication de flood.max.unscoped (nombre de sauts des messages sans région)."""
+    try:
+        v = int(v)
+    except (TypeError, ValueError):
+        return "inconnu"
+    if v >= 64:
+        return f"{v} (réglage d'usine : les messages sans région sont relayés sans limite)"
+    if v == 0:
+        return "0 (les messages sans région ne sont plus relayés du tout)"
+    return f"{v} (les messages sans région sont relayés jusqu'à {v} saut(s), au-delà seulement avec une région)"
+
+
+def regions_repeteurs(app):
+    """Régions relayées par les répéteurs dont on a lu la liste (les miens d'abord), sans doublon."""
+    known = app.cfg.get("regions_repeteurs") or {}
+    mine = app.cfg.get("mes_repeteurs") or {}
+    keys = [k for k in known if k in mine] + [k for k in known if k not in mine]
+    out = []
+    for k in keys:
+        for r in (known[k] or {}).get("regions") or []:
+            if r not in out:
+                out.append(r)
+    return out
 
 
 def open_own_firmware(app):
