@@ -1,7 +1,7 @@
 {
  "_info": "Modèles de régions proposés par TiltoCore (configuration d'un répéteur > Modèle de région). Ce fichier est remplacé par la version du dépôt GitHub : tes modèles à toi vont dans modeles_region_perso.json. {region} = région attendue des réglages.",
  "modeles": {
-  "Belgique (be)": [
+  "Belgique Tchiniss.net": [
    "region put eu *",
    "region put be eu",
    "region put fr eu",
