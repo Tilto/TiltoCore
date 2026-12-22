@@ -251,8 +251,8 @@ class SettingsWindow:
         fd = ttk.LabelFrame(f, text="  Données partagées (GitHub, carte MeshCore)  ", padding=10)
         fd.grid(row=0, column=0, sticky="we")
         fd.columnconfigure(1, weight=1)
-        check(fd, "canaux_communs", "Noms de canaux et de régions communs : ajouter à mes listes les noms qui manquent "
-                                    "(au démarrage puis 1 fois par jour)").grid(row=0, column=0, columnspan=2,
+        check(fd, "canaux_communs", "Noms de canaux et de régions, modèles de région communs : mettre à jour depuis "
+                                    "GitHub (au démarrage puis 1 fois par jour)").grid(row=0, column=0, columnspan=2,
                                                                                sticky="w")
         ttk.Label(fd, text="Dernière synchro :").grid(row=1, column=0, sticky="w", pady=3)
         sync_lbl = ttk.Label(fd, foreground="#555", text=app.cfg.get("canaux_communs_dernier") or "jamais")
@@ -260,8 +260,10 @@ class SettingsWindow:
         ttk.Button(fd, text="Synchroniser maintenant",
                    command=lambda: app.names_sync_now(sync_lbl)).grid(row=2, column=0, sticky="w", pady=(6, 2))
         ttk.Label(fd, foreground="#777", wraplength=600, justify="left", text=(
-            "Fichiers noms_canaux.json et noms_regions.json. Tes noms locaux ne sont jamais retirés ; les "
-            "canaux inconnus sont réessayés avec les nouveaux noms.")).grid(row=3, column=0, columnspan=2, sticky="w")
+            "Fichiers noms_canaux.json et noms_regions.json : les noms qui manquent sont ajoutés, tes noms ne sont "
+            "jamais retirés ; les canaux inconnus sont réessayés avec les nouveaux noms. modeles_region.json : "
+            "remplacé par la version de GitHub (tes modèles perso sont dans modeles_region_perso.json, jamais "
+            "touchés).")).grid(row=3, column=0, columnspan=2, sticky="w")
         lp = os.path.join(APP_DIR, "localites.json.gz")
         ttk.Label(fd, text="Table des localités :").grid(row=4, column=0, sticky="w", pady=(10, 3))
         loc_lbl = ttk.Label(fd, foreground="#555", text=(

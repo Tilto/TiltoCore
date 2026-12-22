@@ -1,4 +1,15 @@
-TiltoCore 1.7.1 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.8.0 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+
+NOUVEAUTES 1.8.0 : Bouton "Outils..." (fenetre Outils, fichier tc_outils.py) avec "Firmware du
+  module". Mise a jour du compagnon nRF52 par Bluetooth (methode "Bluetooth", plus lente que
+  l'USB) ; la console dit si la carte est un nRF52 (Bluetooth possible) ou un ESP32 (USB
+  obligatoire) et guide le double appui sur RESET (nRF52) ou BOOT + RESET (ESP32). Modeles
+  de region nommes : communs (modeles_region.json, repris de GitHub, dont "Belgique
+  Tchiniss.net") et perso (modeles_region_perso.json, jamais remplaces). Voisins : bouton
+  "M'annoncer" (0 saut puis flood). "+ Canal #" : bouton "Ajouter a la liste" (nom decode
+  sans l'installer, canaux inconnus reessayes) ; clic droit "Supprimer" sur une suggestion
+  ou un canal detecte. Correction : canaux inconnus qui partagent le meme code (1 octet) ne
+  sont plus melanges a l'identification.
 
 NOUVEAUTES 1.7.1 : Liste "Region" par canal (a cote de recu / emis / nouveau, et dans la fiche du
   canal) : par defaut du module, regions relayees par les repeteurs proches en tete, puis toutes
@@ -7,7 +18,8 @@ NOUVEAUTES 1.7.1 : Liste "Region" par canal (a cote de recu / emis / nouveau, et
   flood.max.unscoped, region default et region home. Noms de regions partages
   (noms_regions.json). Detail d'un paquet radio : noms, cles, canaux et positions cliquables.
   Clic droit sur son propre nom : Mon noeud et paquet relaye. Mon noeud : boutons sans
-  argument envoyes directement. Modele de region : fr et lu sous eu. Bouton Macros a cote
+  argument envoyes directement. Modeles de region nommes : communs (GitHub, mis a jour) et
+  perso (modeles_region_perso.json) ; fr et lu sous eu. Bouton Macros a cote
   d'Envoyer. Fermeture : Reduire pres de la croix, "Fermer les boites". Une seule fenetre par
   noeud. Corrections : affichage bloque apres une erreur (fenetre Firmware en attente),
   commandes d'administration melangees.
@@ -16,7 +28,7 @@ NOUVEAUTES 1.7.0 : Programme decoupe en plusieurs fichiers (a garder ensemble da
   tiltocore.pyw (fichier a lancer, fenetre principale) + tc_commun.py, tc_carte.py (carte,
   cles privees), tc_firmware.py (mise a jour firmware, DFU), tc_localites.py, tc_mqtt.py
   (observateur), tc_repeteur.py (administration d'un repeteur), tc_reglages.py (reglages),
-  tc_fiches.py (fiche d'un noeud, voisins, mon noeud). La mise a jour automatique installe
+  tc_fiches.py (fiche d'un noeud, voisins, mon noeud), tc_outils.py (fenetre Outils). La mise a jour automatique installe
   tous les fichiers. Fenetre Firmware : la ligne du bootloader OTAFIX indique la derniere
   version meme avant le choix de la carte.
 
@@ -344,6 +356,15 @@ NOMS DE CANAUX ESSAYES (noms_canaux.json)
   La boite "+ Canal #" propose aussi ces noms (en bleu, "suggestion") : ils ne sont pas
   forcement utilises dans ta region. Les noms deja sur le module, detectes ou refuses
   n'y sont pas repetes.
+  Bouton "Ajouter a la liste" (boite "+ Canal #") : met le nom tape dans noms_canaux.json
+  SANS l'installer sur le module ; ses messages captes a la radio seront decodes. Les
+  canaux inconnus deja captes sont aussitot reessayes avec ce nom, et TiltoCore dit s'il
+  en a reconnu un.
+  Clic droit dans cette liste : "Supprimer" une suggestion (retiree de noms_canaux.json et
+  notee dans "retires" : la liste commune de GitHub ne la remet plus, "Ajouter a la liste"
+  oui ; quand ce nom n'est plus dans la liste de GitHub, il est oublie definitivement),
+  ou un canal detecte / inconnu (ses messages ou paquets captes sont effaces ; il
+  reapparait s'il est encore capte).
 
 CANAUX DETECTES A LA RADIO
 - Quand le module capte des messages d'un canal qui n'est pas sur le module, ce canal
@@ -563,11 +584,15 @@ VOISINS (bouton "Voisins...")
     bootloader peut le bloquer (reprise en USB) ; le faire de preference quand le
     repeteur est accessible.
   (choisir "A distance" dans "Methode" : WiFi pour un ESP32, Bluetooth pour un nRF52)
-- Modele de region : liste de commandes envoyees dans l'ordre. Par defaut (region attendue
-  "be") : arbre * > eu > be > be-wal / be-vlg, flood autorise partout (y compris le trafic
-  sans region "*"), region par defaut et home "be", set flood.max.unscoped 3, region save.
-  Modifiable avant l'envoi ; memorise dans config.json ("modele_region") pour les
-  repeteurs suivants ; bouton "Modele par defaut" pour revenir a celui-ci.
+- Modele de region : liste de commandes envoyees dans l'ordre, a choisir dans la liste
+  "Modele". Modeles communs (fichier modeles_region.json) : repris de GitHub avec les noms de
+  canaux, chaque nouvelle version publiee remplace l'ancienne. "Belgique Tchiniss.net" : arbre
+  * > eu > (be > be-wal / be-vlg), fr, lu ; flood autorise partout (y compris le trafic sans
+  region "*"), region par defaut et home "be", set flood.max.unscoped 3, region save.
+  "Region unique ({region})" : {region} = region attendue des reglages. Modeles perso (fichier
+  modeles_region_perso.json) : "Enregistrer comme modele perso...", ou en appliquant un
+  modele commun modifie ; jamais remplaces par une mise a jour ; "Supprimer" pour en retirer
+  un. Le dernier modele utilise est repropose.
 - Noeud inconnu dans le module actuel (pas de cle) : sa fiche cherche dans les AUTRES
   modules (leurs voisins.json) et dans les journaux radio de tous les modules (annonces
   recues). Si UNE seule cle correspond, la jonction est faite automatiquement (cle, type
@@ -691,6 +716,12 @@ VERSIONS ET MISES A JOUR
 - Librairies non testees : MettreAJour_librairies.bat (a tes risques ; Installer.bat
   pour revenir en arriere).
 
+OUTILS (bouton "Outils...", a cote de "Mon noeud...")
+- Fenetre qui regroupe les outils ponctuels, un bouton par outil avec son explication.
+  "Firmware du module..." : version installee, derniere version officielle, mise a jour
+  par USB ou Bluetooth (DFU), bootloader OTAFIX. D'autres outils viendront s'y ajouter.
+  (fichier tc_outils.py)
+
 MON NOEUD (bouton "Mon noeud...")
 - Informations du module connecte : nom, type, ID, firmware et modele, batterie (tension
   et % estime pour un accu LiPo), stockage, radio, position, region, uptime, mesures radio,
@@ -699,14 +730,24 @@ MON NOEUD (bouton "Mon noeud...")
   version compagnon officielle de MeshCore (GitHub meshcore-dev/MeshCore) et l'installe :
   * la carte est choisie d'apres le modele annonce par le module (a verifier, liste
     complete disponible) ; firmware "compagnon Bluetooth" ;
-  * ESP32 (Xiao S3, Heltec, T-Beam...) : module branche en USB, choisir le port ; mise a
+  * ESP32 (Xiao S3, Heltec, T-Beam...) : USB obligatoire (pas de mise a jour par
+    Bluetooth pour un compagnon ESP32), choisir le port ; mise a
     jour du programme seul a 0x10000 (reglages, contacts et canaux gardes) ou, case
     "Installation complete", fichier merged a 0x0 (efface tout). Outil esptool installe
     automatiquement la premiere fois ; la connexion Bluetooth est coupee pendant le flash
-    puis reprise ;
-  * nRF52 (T1000-E, RAK, Wio Tracker...) : fichier UF2 ; mettre le module en mode
-    bootloader (double appui sur reset), TiltoCore detecte son lecteur USB et y copie le
-    firmware ;
+    puis reprise. Si esptool ne se connecte pas : maintenir BOOT, appuyer sur RESET,
+    relacher BOOT, puis relancer ;
+  * nRF52 (T1000-E, RAK, Wio Tracker...), methode "USB" (la plus rapide) : fichier UF2 ;
+    brancher le module, appuyer DEUX FOIS rapidement sur RESET (mode bootloader : un
+    lecteur USB apparait), TiltoCore detecte ce lecteur et y copie le firmware (rappel
+    toutes les 30 s si le lecteur n'apparait pas) ;
+  * nRF52, methode "Bluetooth" (plus lente, quelques minutes) : TiltoCore coupe la liaison
+    MeshCore, fait passer le module en mode DFU Bluetooth (service DFU du firmware, appareil
+    appaire), envoie le firmware puis se reconnecte. En cas d'echec : nouvel essai ou
+    "Sortir du mode DFU", sinon passer par l'USB. Le bootloader OTAFIX peut aussi etre
+    installe par Bluetooth ;
+  * la console noire dit selon la carte choisie si le Bluetooth est possible (nRF52) ou si
+    l'USB est obligatoire (ESP32) ;
   * chaque fichier est verifie (empreinte SHA-256) avant installation ;
   * bouton "Flasheur web officiel" (https://flasher.meshcore.io, Chrome/Edge) pour les
     autres cas. Linux : etre dans le groupe "dialout" pour acceder au port USB.

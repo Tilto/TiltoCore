@@ -85,7 +85,8 @@ from tc_mqtt import MqttObserver  # noqa: E402
 from tc_fiches import (NodeInfoWindow, NeighboursWindow, MyNodeWindow, node_info_by_name,  # noqa: E402
                        open_sender_relays, open_repeater_senders, liens_fiches)
 from tc_reglages import SettingsWindow  # noqa: E402
-from tc_repeteur import regions_repeteurs  # noqa: E402
+from tc_outils import ToolsWindow  # noqa: E402
+from tc_repeteur import regions_repeteurs, sync_modeles_communs, modeles_communs, modeles_perso  # noqa: E402
 
 try:                                   # QR code (optionnel)
     import qrcode
@@ -166,7 +167,7 @@ DEFAULT_CONFIG = {
     "mes_repeteurs": {},           # répéteurs où je me suis connecté en admin : {clé: nom} (publiés sur la carte)
 }
 PUBLIC_KEY = "8b3387e9c5cdea6ac9e5edbaa115cd72"
-VERSION = "1.7.1"
+VERSION = "1.8.0"
 LICENCE = "Creative Commons BY-NC-SA 4.0"
 LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.fr"
 AUTEUR = "Tilto / Pascal Duc"
@@ -1396,16 +1397,79 @@ def sync_common_names(timeout=15):
         have = {str(x).strip().lower().lstrip("#") for x in (d.get("noms", []) if isinstance(d, dict) else d)}
     except Exception:
         have = set()
+    have |= retired_names()                  # noms retirés à la main : pas remis par la liste commune
     new = [n for n in names if n.lower().lstrip("#") not in have]
     if new:
         add_names_to_file(new)
+    prune_retired({n.lower().lstrip("#") for n in names})
     log.info("Liste commune des canaux : %d nom(s), %d ajouté(s) au fichier local", len(names), len(new))
     return len(new)
 
 
-def add_names_to_file(names):
+def retire_name(name):
+    """Retire un nom de noms_canaux.json et le note dans « retires » : la liste commune (GitHub) et les
+    ajouts automatiques ne le remettent plus (seul « Ajouter à la liste » le remet)."""
+    low = name.lower().lstrip("#")
+    try:
+        with open(NAMES_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            data = {"noms": data}
+        data["noms"] = [x for x in data.get("noms", []) if str(x).strip().lower().lstrip("#") != low]
+        ret = data.setdefault("retires", [])
+        if low not in {str(x).lower().lstrip("#") for x in ret}:
+            ret.append(name.lower())
+            ret.sort()
+        tmp = NAMES_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, NAMES_FILE)
+        log.info("noms_canaux.json : retiré %s", name)
+        return True
+    except Exception:
+        log.exception("Retrait d'un nom de noms_canaux.json")
+        return False
+
+
+def prune_retired(common):
+    """Noms retirés qui ne sont plus dans la liste commune (GitHub) : rien ne les remettra, ils sont
+    oubliés définitivement (effacés de « retires »)."""
+    try:
+        with open(NAMES_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict) or not data.get("retires"):
+            return 0
+        keep = [x for x in data["retires"] if str(x).lower().lstrip("#") in common]
+        gone = len(data["retires"]) - len(keep)
+        if not gone:
+            return 0
+        data["retires"] = keep
+        if not keep:
+            del data["retires"]
+        tmp = NAMES_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, NAMES_FILE)
+        log.info("noms_canaux.json : %d nom(s) retiré(s) absent(s) de la liste commune, oublié(s)", gone)
+        return gone
+    except Exception:
+        log.exception("Nettoyage des noms retirés")
+        return 0
+
+
+def retired_names():
+    try:
+        with open(NAMES_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        return {str(x).lower().lstrip("#") for x in (data.get("retires", []) if isinstance(data, dict) else [])}
+    except Exception:
+        return set()
+
+
+def add_names_to_file(names, force=False):
     """Ajoute à noms_canaux.json les canaux # installés qui n'y sont pas encore
-    (les canaux privés n'y sont jamais mis : leur clé ne se déduit pas du nom)."""
+    (les canaux privés n'y sont jamais mis : leur clé ne se déduit pas du nom).
+    Les noms retirés à la main ne sont remis que si force (bouton « Ajouter à la liste »)."""
     names = [n for n in names if n.startswith("#") and len(n) > 1]
     if not names:
         return
@@ -1416,8 +1480,14 @@ def add_names_to_file(names):
             data = {"noms": data}
         lst = data.setdefault("noms", [])
         have = {str(x).strip().lower().lstrip("#") for x in lst}
+        ret = data.get("retires", [])
+        if force:
+            lows = {n.lower().lstrip("#") for n in names}
+            data["retires"] = [x for x in ret if str(x).lower().lstrip("#") not in lows]
+        else:
+            have |= {str(x).lower().lstrip("#") for x in ret}
         new = [n for n in names if n.lower().lstrip("#") not in have]
-        if not new:
+        if not new and len(data.get("retires", [])) == len(ret):
             return
         lst.extend(new)
         lst.sort(key=lambda x: str(x).lower().lstrip("#"))      # liste gardée en ordre alphabétique
@@ -1648,16 +1718,24 @@ class ChannelScanner:
         d = self.det.pop(det_id)
         new = self.det.setdefault(name, {"nom": name, "hash": d["hash"], "premier": d["premier"],
                                          "nb": 0, "messages": []})
-        new["nb"] += d.get("nb", 0)
+        # le code du canal n'a qu'un octet : d'autres canaux peuvent avoir le même. Seuls les paquets qui
+        # s'ouvrent avec la clé de ce nom vont dans ce canal ; les autres restent dans le canal inconnu.
+        mine = [pk for pk in d.get("paquets", []) if self.mac_ok(key, pk[0], pk[1])]
+        rest = [pk for pk in d.get("paquets", []) if not self.mac_ok(key, pk[0], pk[1])]
+        lost = max(0, d.get("nb", 0) - len(d.get("paquets", [])))   # anciens paquets non gardés (limite de 30)
+        new["nb"] += len(mine) + (lost if not rest else 0)
         new["dernier"] = d.get("dernier", new.get("dernier"))
-        for mac, cr in d.get("paquets", []):
-            if self.mac_ok(key, mac, cr):
-                dec = self.decrypt(key, cr)
-                if dec:
-                    ts, txt = dec
-                    de, _, msg = txt.partition(": ") if ": " in txt else ("?", "", txt)
-                    new["messages"].append({"date_envoi": datetime.datetime.fromtimestamp(ts).strftime(DT_FMT),
-                                            "date_reception": d.get("dernier"), "expediteur": de, "texte": msg})
+        if rest:
+            self.det[det_id] = dict(d, paquets=rest, nb=len(rest) + lost)
+            log.info("Canal ‹%s› : %d paquet(s) de %s, %d d'un autre canal (même code)", d["hash"], len(mine),
+                     name, len(rest))
+        for mac, cr in mine:
+            dec = self.decrypt(key, cr)
+            if dec:
+                ts, txt = dec
+                de, _, msg = txt.partition(": ") if ": " in txt else ("?", "", txt)
+                new["messages"].append({"date_envoi": datetime.datetime.fromtimestamp(ts).strftime(DT_FMT),
+                                        "date_reception": d.get("dernier"), "expediteur": de, "texte": msg})
         log.info("Canal détecté identifié : %s", name)
 
     def drop_messages(self, det_id):
@@ -1679,10 +1757,12 @@ class ChannelScanner:
             for det_id, d in list(self.det.items()):
                 if d.get("nom"):
                     continue
-                for n, (k, h) in list(self.cands.items()):
+                for n, (k, h) in list(self.cands.items()):    # plusieurs canaux peuvent partager ce code
+                    d = self.det.get(det_id)
+                    if not d:
+                        break
                     if h == d["hash"] and any(self.mac_ok(k, mac, cr) for mac, cr in d.get("paquets", [])):
                         self._identify(det_id, n, k)
-                        break
 
     def snapshot(self):
         with self.lock:
@@ -1991,7 +2071,15 @@ def regions_a_essayer(worker):
     """Noms de régions à essayer, ceux des réglages d'abord."""
     cfg = worker.cfg or {}
     out = [worker.default_scope, cfg.get("region_attendue"), *(cfg.get("regions") or {}).values()]
-    out += [c.split()[2] for c in cfg.get("modele_region") or [] if c.startswith("region put ") and len(c.split()) > 2]
+    reg0 = str(cfg.get("region_attendue", "be") or "be").lstrip("#")
+    cmds = list(cfg.get("modele_region") or [])
+    try:
+        for mods in (modeles_communs(), modeles_perso()):
+            for c in mods.values():
+                cmds += [x.replace("{region}", reg0) for x in c]
+    except Exception:
+        pass
+    out += [c.split()[2] for c in cmds if c.startswith("region put ") and len(c.split()) > 2]
     out = [str(x).strip().lstrip("#") for x in out if x]
     return [x for x in dict.fromkeys(out + load_region_names()) if x and x not in ("*", "0", "None")]
 
@@ -4711,11 +4799,17 @@ class AddChannelDialog:
         sb.pack(side="right", fill="y")
         self.lst.bind("<<ListboxSelect>>", self.on_pick)
         self.lst.bind("<Double-1>", lambda e: self.install())
+        self.lst.bind("<Button-3>", self.list_menu)
 
         b = ttk.Frame(f)
         b.pack(fill="x", pady=(8, 0))
         self.btn_install = ttk.Button(b, text="Installer sur le module", command=self.install, state="disabled")
         self.btn_install.pack(side="left")
+        self.btn_list = ttk.Button(b, text="Ajouter à la liste", command=self.add_to_list, state="disabled")
+        self.btn_list.pack(side="left", padx=(6, 0))
+        Tooltip(self.btn_list, "Ajoute ce nom # aux noms à essayer (noms_canaux.json) SANS l'installer sur le module : "
+                               "ses messages captés à la radio seront décodés. Les canaux inconnus déjà captés "
+                               "sont revérifiés avec ce nom.")
         self.btn_unignore = ttk.Button(b, text="Ne plus refuser", command=self.unignore, state="disabled")
         self.btn_unignore.pack(side="left", padx=6)
         ttk.Button(b, text="Fermer", command=w.destroy).pack(side="right")
@@ -4817,9 +4911,65 @@ class AddChannelDialog:
             self.hint.configure(foreground="#a15c00", text=f"Canal inconnu ‹{d.get('hash', '?')}› : tape le nom "
                                 "supposé (#…) ou colle son lien de partage")
 
+    def list_name(self):
+        """Nom # à mettre dans noms_canaux.json pour le texte tapé, ou None (vide, lien de contact, canal privé)."""
+        t = self.var.get().strip()
+        if not t:
+            return None
+        try:
+            if parse_contact_link(t):
+                return None
+        except ValueError:
+            return None
+        try:
+            r = parse_channel_url(t)
+        except ValueError:
+            return None
+        if r:
+            return r[0].lower() if r[0].startswith("#") and not r[0].startswith("#public") else None
+        name = (t if t.startswith("#") else "#" + t).lower()
+        return name if len(name) > 1 and " " not in name and name != "#public" else None
+
+    def add_to_list(self):
+        """Ajoute le nom à noms_canaux.json (sans l'installer) et réessaie les canaux inconnus captés."""
+        name = self.list_name()
+        if not name:
+            return
+        sc = self.app.worker.scan
+        before = sc.snapshot()
+        unknown = {k: d for k, d in before.items() if not d.get("nom")}
+        had = name in {n.lower() for n in load_candidate_names()}
+        if not had:
+            add_names_to_file([name], force=True)
+        sc.reload_names_if_changed()
+        sc.add_candidate(name)
+        sc.retry_unknown()
+        sc.save(force=True)
+        after = sc.snapshot()
+        found = [k for k in unknown if k not in after]          # canaux inconnus devenus identifiés
+        d = after.get(name) or {}
+        if found and d:
+            res = (f"Bonne pioche : {name} correspond au canal inconnu ‹{d.get('hash', '?')}› capté à la radio. "
+                   f"Ses messages sont maintenant décodés ({d.get('nb', 0)} message(s)).")
+        elif d and before.get(name, {}).get("nom"):
+            res = f"{name} était déjà reconnu parmi les canaux captés ({d.get('nb', 0)} message(s))."
+        else:
+            res = ((f"{name} ne correspond à aucun des {len(unknown)} canaux inconnus captés à la radio. "
+                    if len(unknown) > 1 else f"{name} ne correspond pas au canal inconnu capté à la radio. "
+                    if unknown else "Aucun canal inconnu capté en attente pour l'instant. ")
+                   + "S'il est utilisé près de toi, ses messages seront décodés dès qu'ils seront captés.")
+        res = (f"{name} était déjà dans la liste des noms (noms_canaux.json).\n\n" if had else
+               f"{name} ajouté à la liste des noms (noms_canaux.json), sans l'installer sur le module.\n\n") + res
+        log.info("Ajouter à la liste : %s (%s)", name, "identifie " + ", ".join(found) if found else "aucun inconnu")
+        self.app.redraw_list()
+        self.fill()
+        self.update_hint()
+        messagebox.showinfo("TiltoCore — liste des noms", res, parent=self.win)
+
     def update_hint(self):
         t = self.var.get().strip()
         self.btn_install.configure(state="disabled")
+        self.btn_list.configure(state="normal" if self.list_name() else "disabled")
         try:
             is_ct = parse_contact_link(t)
         except ValueError:
@@ -4897,6 +5047,57 @@ class AddChannelDialog:
             return
         if self.app.install_channel(name, secret, region):
             self.win.destroy()
+
+    def list_menu(self, ev):
+        """Clic droit sur une suggestion ou un canal détecté / inconnu : Supprimer."""
+        i = self.lst.nearest(ev.y)
+        if i < 0 or i >= len(self.items):
+            return
+        kind, det_id, d = self.items[i]
+        if kind not in ("sug", "det"):
+            return
+        self.lst.selection_clear(0, "end")
+        self.lst.selection_set(i)
+        self.on_pick()
+        m = tk.Menu(self.win, tearoff=0)
+        if kind == "sug":
+            m.add_command(label=f"Supprimer {det_id} de la liste des noms", command=lambda: self.del_sug(det_id))
+        elif d.get("nom"):
+            m.add_command(label=f"Supprimer {d['nom']} des canaux détectés (et ses messages)",
+                          command=lambda: self.del_det(det_id, d))
+        else:
+            m.add_command(label=f"Supprimer le canal inconnu ‹{d.get('hash', '?')}› (ses paquets captés)",
+                          command=lambda: self.del_det(det_id, d))
+        m.tk_popup(ev.x_root, ev.y_root)
+
+    def del_sug(self, name):
+        if not retire_name(name):
+            messagebox.showerror("TiltoCore", "Impossible de modifier noms_canaux.json (voir le journal).",
+                                 parent=self.win)
+            return
+        sc = self.app.worker.scan
+        with sc.lock:
+            for n in {name, name.lower()}:
+                sc.cands.pop(n, None)
+            sc._names_mtime = sc.names_mtime()
+        self.fill()
+        self.hint.configure(foreground="#666", text=f"{name} retiré de la liste des noms (la liste commune ne le "
+                                                    "remettra pas ; « Ajouter à la liste » le remet).")
+
+    def del_det(self, det_id, d):
+        what = d.get("nom") or f"le canal inconnu ‹{d.get('hash', '?')}›"
+        if not messagebox.askyesno("TiltoCore", f"Supprimer {what} des canaux détectés ?\n\n"
+                                   "Ses messages ou paquets captés sont effacés. S'il est encore utilisé, il "
+                                   "réapparaîtra au prochain message capté.", parent=self.win):
+            return
+        self.app.worker.scan.forget(det_id)
+        if self.app.cur == "det:" + det_id:     # il était affiché : on revient au premier canal
+            ents = [e for e in self.app.build_entries() if e["key"] != self.app.cur]
+            if ents:
+                self.app.show_channel(ents[0]["key"])
+        self.app.redraw_list()
+        self.fill()
+        self.var.set("")
 
     def unignore(self):
         sel = self.lst.curselection()
@@ -5361,6 +5562,7 @@ class App:
         ttk.Button(top, text="Voisins…", command=self.open_nb).pack(side="left", padx=(8, 2))
         ttk.Button(top, text="Radio…", command=self.open_radio).pack(side="left", padx=2)
         ttk.Button(top, text="Mon nœud…", command=self.open_node).pack(side="left", padx=2)
+        ttk.Button(top, text="Outils…", command=lambda: ToolsWindow(self)).pack(side="left", padx=2)
         self.node_win = None
         self.macros_win = None
         self.nb_win = None
@@ -6661,6 +6863,7 @@ class App:
     def _names_sync(self):
         """Noms de canaux et de régions, ensemble."""
         n, nr = sync_common_names(), sync_common_regions()
+        nm = sync_modeles_communs()
         if n:
             sc = self.worker.scan
             if sc.reload_names_if_changed():
@@ -6671,6 +6874,8 @@ class App:
         else:
             res = " · ".join(f"{t} : " + ("liste non disponible" if x is None else f"{x} ajouté(s)")
                              for t, x in (("canaux", n), ("régions", nr)))
+            if nm is not None:
+                res += f" · modèles de région : {nm}"
         res = f"{datetime.datetime.now():%d/%m/%Y %H:%M} — {res}"
         self.cfg["canaux_communs_dernier"] = res
         save_config(self.cfg)

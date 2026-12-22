@@ -24,8 +24,10 @@ Un projet [Tchiniss.net](https://tchiniss.net/) — Tilto / Pascal Duc.
 - Liste commune des noms de canaux et des noms de régions, partagée via ce dépôt
 - Région par canal (liste déroulante), régions relayées par les répéteurs proches lues
   automatiquement, arbre des régions d'un répéteur en administration
+- Modèles de région nommés, partagés via ce dépôt (`modeles_region.json`)
 - Ajout de contacts par lien (meshcore://contact/add?…), carte de visite ou clé publique
-- Mise à jour du firmware MeshCore (dernière version officielle) : compagnon par USB,
+- Mise à jour du firmware MeshCore (dernière version officielle) : compagnon par USB (ou Bluetooth
+  pour un nRF52),
   répéteurs et room servers par USB, WiFi (ESP32) ou Bluetooth (nRF52), installation du
   bootloader OTAFIX pour les nRF52
 - Fenêtre Radio (paquets reçus décodés), observateur MQTT (ex. ON8AR), macros `&xxx`,
@@ -58,7 +60,7 @@ Le mode d'emploi complet est dans [LISEZMOI.txt](LISEZMOI.txt).
 fichiers séparés du même dossier : `tc_commun.py` (base commune), `tc_carte.py` (carte MeshCore,
 clés privées), `tc_firmware.py` (mise à jour firmware, DFU), `tc_localites.py`, `tc_mqtt.py`
 (observateur MQTT), `tc_repeteur.py` (administration d'un répéteur), `tc_reglages.py` (réglages)
-et `tc_fiches.py` (fiche d'un nœud, voisins, mon nœud).
+`tc_fiches.py` (fiche d'un nœud, voisins, mon nœud) et `tc_outils.py` (fenêtre Outils).
 
 ## Licence
 

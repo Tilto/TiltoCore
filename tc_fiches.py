@@ -755,10 +755,14 @@ class NeighboursWindow:
         top = ttk.Frame(w, padding=(6, 6, 6, 0))
         top.pack(fill="x")
         self.info = tk.StringVar()
-        ttk.Label(top, textvariable=self.info, foreground="#555").pack(side="left")
         ttk.Button(top, text="Fermer", command=self.close).pack(side="right")
         ttk.Button(top, text="Effacer la liste", command=self.clear).pack(side="right", padx=4)
         ttk.Button(top, text="Lire les contacts du module", command=self.read_contacts).pack(side="right")
+        b0 = ttk.Button(top, text="M'annoncer", command=self.advert_both)
+        b0.pack(side="right", padx=(0, 12))
+        Tooltip(b0, "Envoie l'annonce de ton module aux voisins directs (0 saut, pas relayée), puis, quelques "
+                    "secondes plus tard, à tout le réseau (flood, relayée par les répéteurs).")
+        ttk.Label(top, textvariable=self.info, foreground="#555").pack(side="left", fill="x", expand=True)
 
         f1 = ttk.LabelFrame(w, text="Voisins directs (0 saut) — entendus sans relais — double-clic = fiche du nœud", padding=4)
         f1.pack(fill="both", expand=True, padx=6, pady=(6, 3))
@@ -778,7 +782,6 @@ class NeighboursWindow:
         self.filt_info.pack(side="left", padx=8)
         ttk.Button(ff, text="Annonce flood (tout le réseau)",
                    command=lambda: self.advert(True)).pack(side="right")
-        ttk.Button(ff, text="Annonce 0 saut", command=lambda: self.advert(False)).pack(side="right", padx=4)
         self.t2 = self._tree(f2, self.N_COLS, "n", 12)
         self.t1.bind("<Double-1>", lambda e: self.open_info(self.t1, "d", e))
         self.t2.bind("<Double-1>", lambda e: self.open_info(self.t2, "n", e))
@@ -992,6 +995,30 @@ class NeighboursWindow:
             self.app.ui_queue.put(("status", {"text": f"{res} — {datetime.datetime.now():%H:%M:%S}"}))
         fut.add_done_callback(done)
         log.info("Annonce %s demandée depuis la fenêtre Voisins", "flood" if flood else "0 saut")
+
+    def advert_both(self):
+        """M'annoncer : annonce 0 saut (voisins directs), puis annonce flood (tout le réseau)."""
+        if not self.app.connected:
+            messagebox.showinfo("TiltoCore", "Module non connecté.", parent=self.win)
+            return
+        self.info.set("Annonce 0 saut, puis flood…")
+        w = self.app.worker
+
+        async def seq():
+            r0 = await w.console("advert")
+            await asyncio.sleep(3)                 # laisse passer la première avant d'occuper la radio
+            r1 = await w.console("floodadv")
+            return f"Annonce 0 saut : {r0} · flood : {r1}"
+        fut = w.submit(seq())
+
+        def done(f):
+            try:
+                res = f.result()
+            except Exception as e:
+                res = f"Erreur : {e}"
+            self.app.ui_queue.put(("status", {"text": f"{res} — {datetime.datetime.now():%H:%M:%S}"}))
+        fut.add_done_callback(done)
+        log.info("M'annoncer (0 saut puis flood) demandé depuis la fenêtre Voisins")
 
     def read_contacts(self):
         if not self.app.connected:

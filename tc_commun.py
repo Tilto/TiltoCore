@@ -45,7 +45,7 @@ try:
 except Exception:                       # pragma: no cover
     EventType = None
 
-MODULES_SEPARES = ("tc_carte", "tc_mqtt", "tc_firmware", "tc_localites", "tc_repeteur", "tc_reglages", "tc_fiches")
+MODULES_SEPARES = ("tc_carte", "tc_mqtt", "tc_firmware", "tc_localites", "tc_repeteur", "tc_reglages", "tc_fiches", "tc_outils")
 
 
 def reuse_window(app, key):

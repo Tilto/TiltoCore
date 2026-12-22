@@ -408,16 +408,18 @@ class RepeaterAdminWindow:
         else:
             self.pwd.focus_set()
 
+    def region_attendue(self):
+        return str(self.app.cfg.get("region_attendue", "be") or "be").lstrip("#").lower()
+
     def default_model(self):
-        reg = str(self.app.cfg.get("region_attendue", "be") or "be").lstrip("#").lower()
-        if reg == "be":                        # arbre belge : * > eu > (be > be-wal / be-vlg), fr, lu
-            return ["region put eu *", "region put be eu", "region put fr eu", "region put lu eu",
-                    "region put be-wal be", "region put be-vlg be",
-                    "region allowf *", "region allowf eu", "region allowf be", "region allowf fr",
-                    "region allowf lu", "region allowf be-wal", "region allowf be-vlg",
-                    "region default be", "region home be", "set flood.max.unscoped 3", "region save"]
-        return [f"region put {reg}", "region allowf *", f"region allowf {reg}", f"region default {reg}",
-                f"region home {reg}", "set flood.max.unscoped 3", "region save"]
+        """Modèle conseillé : le premier modèle commun fait pour la région attendue (region default <région>),
+        sinon le premier modèle commun avec {region}."""
+        com = modeles_communs()
+        reg = self.region_attendue()
+        name = next((n for n in com if not any("{region}" in c for c in com[n])
+                     and f"region default {reg}" in com[n]), None) or \
+            next((n for n in com if any("{region}" in c for c in com[n])), None) or next(iter(com))
+        return modele_cmds(com[name], reg)
 
     def write(self, text, tag=None):
         try:
@@ -823,42 +825,120 @@ class RepeaterAdminWindow:
         self.run("set owner.info " + txt)
 
     def region_model(self):
-        """Applique le modèle de région (liste de commandes, modifiable et mémorisée dans config.json)."""
-        model = self.app.cfg.get("modele_region") or self.default_model()
-        if model == ANCIEN_MODELE_BE:          # ancien modèle par défaut jamais modifié : le nouveau (fr, lu)
-            model = self.default_model()
+        """Modèles de région : communs (GitHub, remplacés par leur nouvelle version) et perso (jamais touchés)."""
         if reuse_window(self.app, ("modele_region", self.key)):
             return
+        reg = self.region_attendue()
         d = tk.Toplevel(self.win)
         register_window(self.app, ("modele_region", self.key), d)
         d.title("Modèle de région")
         d.transient(self.win)
         f = ttk.Frame(d, padding=10)
         f.pack(fill="both", expand=True)
-        ttk.Label(f, wraplength=440, justify="left", text=(
-            "Commandes envoyées au répéteur, une par ligne, dans l'ordre. Modifie-les si besoin : "
-            "le modèle est mémorisé pour les prochains répéteurs.")).pack(anchor="w")
+        ttk.Label(f, wraplength=480, justify="left", text=(
+            "Commandes envoyées au répéteur, une par ligne, dans l'ordre. Les modèles communs viennent de "
+            "GitHub (mis à jour avec les noms de canaux) ; tes modifications s'enregistrent comme modèle "
+            "perso.")).pack(anchor="w")
+        top = ttk.Frame(f)
+        top.pack(fill="x", pady=(6, 0))
+        ttk.Label(top, text="Modèle :").pack(side="left")
+        var = tk.StringVar()
+        cb = ttk.Combobox(top, textvariable=var, state="readonly", width=40)
+        cb.pack(side="left", padx=4)
+        kind = ttk.Label(f, foreground="#888")
+        kind.pack(anchor="w")
         t = tk.Text(f, width=56, height=17, font=(MONO_FONT, 10))
         t.pack(fill="both", expand=True, pady=6)
-        t.insert("1.0", "\n".join(model))
-        bf = ttk.Frame(f)
-        bf.pack(anchor="e")
+        st = {"labels": {}, "cur": None}
+
+        def load_list(select=None):
+            com, per = modeles_communs(), modeles_perso(self.app)
+            labels = {}
+            for n, c in com.items():
+                labels[n.replace("{region}", reg)] = ("c", n, modele_cmds(c, reg), c)
+            for n, c in per.items():
+                labels[f"{n} (perso)"] = ("p", n, modele_cmds(c, reg), c)
+            st["labels"] = labels
+            cb.configure(values=list(labels))
+            want = select or self.app.cfg.get("modele_region_choisi")
+            lab = next((k for k, v in labels.items() if f"{v[0]}:{v[1]}" == want), None)
+            if lab is None and want == "c:Belgique (be)":        # ancien nom du modèle belge
+                lab = next((k for k, v in labels.items() if v[0] == "c" and v[3] == MODELE_BE), None)
+            if lab is None:                    # par défaut : le modèle conseillé
+                dm = self.default_model()
+                lab = next((k for k, v in labels.items() if v[2] == dm), None) or next(iter(labels))
+            var.set(lab)
+            show(lab)
+
+        def show(lab):
+            k, n, cmds, _raw = st["labels"][lab]
+            st["cur"] = lab
+            t.delete("1.0", "end")
+            t.insert("1.0", "\n".join(cmds))
+            kind.configure(text="Modèle commun (GitHub) : une nouvelle version publiée le remplace."
+                           if k == "c" else "Modèle perso (modeles_region_perso.json) : jamais remplacé.")
+            btn_del.configure(state="normal" if k == "p" else "disabled")
+
+        def text_cmds():
+            return [x.strip() for x in t.get("1.0", "end").splitlines() if x.strip()]
+
+        def save_perso(cmds, name=None):
+            k, n, _, raw = st["labels"][st["cur"]]
+            if name is None:
+                name = simpledialog.askstring("TiltoCore — modèle perso", "Nom du modèle perso :",
+                                              initialvalue=n if k == "p" else f"{n.replace('{region}', reg)} — moi",
+                                              parent=d)
+                name = (name or "").strip()
+                if not name:
+                    return None
+            per = modeles_perso(self.app)
+            if any("{region}" in c for c in raw):   # modèle générique : garder {region}
+                rx = re.compile(r"(?<![\w-])" + re.escape(reg) + r"(?![\w-])")
+                cmds = [rx.sub("{region}", c) for c in cmds]
+            per[name] = cmds
+            save_modeles_perso(per)
+            load_list(select=f"p:{name}")
+            return name
+
+        def delete():
+            k, n, _, _r = st["labels"][st["cur"]]
+            if k != "p" or not messagebox.askyesno("TiltoCore", f"Supprimer le modèle perso « {n} » ?", parent=d):
+                return
+            per = modeles_perso(self.app)
+            per.pop(n, None)
+            save_modeles_perso(per)
+            load_list()
 
         def apply():
-            cmds = [x.strip() for x in t.get("1.0", "end").splitlines() if x.strip()]
+            cmds = text_cmds()
             if not cmds:
                 return
+            k, n, orig, _r = st["labels"][st["cur"]]
+            if cmds != orig:                   # modifié : à garder comme modèle perso
+                if k == "p":
+                    save_perso(cmds, name=n)
+                elif messagebox.askyesno("TiltoCore", f"Tu as modifié le modèle commun « {st['cur']} ».\n\n"
+                                         "L'enregistrer comme modèle perso (pour le retrouver tel quel) ?",
+                                         parent=d):
+                    if save_perso(cmds) is None:
+                        return
+            k, n, _, _r = st["labels"][st["cur"]]
+            self.app.cfg["modele_region_choisi"] = f"{k}:{n}"
             self.app.cfg["modele_region"] = cmds
             save_config(self.app.cfg)
             d.destroy()
             self.run_sequence(cmds)
 
-        def reset():
-            t.delete("1.0", "end")
-            t.insert("1.0", "\n".join(self.default_model()))
-        ttk.Button(bf, text="Modèle par défaut", command=reset).pack(side="left")
-        ttk.Button(bf, text="Appliquer au répéteur", command=apply).pack(side="left", padx=6)
-        ttk.Button(bf, text="Annuler", command=d.destroy).pack(side="left")
+        bf = ttk.Frame(f)
+        bf.pack(fill="x")
+        ttk.Button(bf, text="Enregistrer comme modèle perso…", command=lambda: save_perso(text_cmds())).pack(
+            side="left")
+        btn_del = ttk.Button(bf, text="Supprimer", command=delete)
+        btn_del.pack(side="left", padx=4)
+        ttk.Button(bf, text="Annuler", command=d.destroy).pack(side="right")
+        ttk.Button(bf, text="Appliquer au répéteur", command=apply).pack(side="right", padx=6)
+        cb.bind("<<ComboboxSelected>>", lambda e: show(var.get()))
+        load_list()
         d.grab_set()
 
     def read_regions(self):
@@ -936,6 +1016,111 @@ def parse_regions(res):
         if name and name != "*" and " " not in name and name not in out:
             out.append(name)
     return out
+
+
+MODELES_FILE = os.path.join(APP_DIR, "modeles_region.json")              # communs : repris de GitHub
+MODELES_PERSO_FILE = os.path.join(APP_DIR, "modeles_region_perso.json")  # les miens : jamais écrasés
+MODELE_BE = ["region put eu *", "region put be eu", "region put fr eu", "region put lu eu",
+             "region put be-wal be", "region put be-vlg be",
+             "region allowf *", "region allowf eu", "region allowf be", "region allowf fr",
+             "region allowf lu", "region allowf be-wal", "region allowf be-vlg",
+             "region default be", "region home be", "set flood.max.unscoped 3", "region save"]
+MODELE_UNIQUE = ["region put {region}", "region allowf *", "region allowf {region}", "region default {region}",
+                 "region home {region}", "set flood.max.unscoped 3", "region save"]
+MODELES_INTEGRES = {"Belgique Tchiniss.net": MODELE_BE, "Région unique ({region})": MODELE_UNIQUE}
+MODELES_INFO = ("Modèles de régions proposés par TiltoCore (configuration d'un répéteur > Modèle de région). "
+                "Ce fichier est remplacé par la version du dépôt GitHub : tes modèles à toi vont dans "
+                "modeles_region_perso.json. {region} = région attendue des réglages.")
+
+
+def _lire_modeles(path):
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+    mods = data.get("modeles", {}) if isinstance(data, dict) else {}
+    return {str(k): [str(c).strip() for c in v if str(c).strip()] for k, v in mods.items()
+            if isinstance(v, list) and v}
+
+
+def modeles_communs():
+    """Modèles communs (modeles_region.json, repris de GitHub s'il manque) ; sinon ceux du programme."""
+    if not os.path.exists(MODELES_FILE):
+        fetch_data_file("modeles_region.json")
+    try:
+        mods = _lire_modeles(MODELES_FILE)
+        if mods:
+            return mods
+    except FileNotFoundError:
+        pass
+    except Exception:
+        log.exception("Lecture de modeles_region.json (modèles du programme utilisés)")
+    return dict(MODELES_INTEGRES)
+
+
+def modeles_perso(app=None):
+    """Mes modèles (modeles_region_perso.json). Première fois : reprend le modèle modifié de config.json."""
+    if not os.path.exists(MODELES_PERSO_FILE):
+        old = (app.cfg.get("modele_region") if app else None) or []
+        if old and old not in (ANCIEN_MODELE_BE, MODELE_BE):
+            save_modeles_perso({"Mon modèle": old})
+            log.info("Modèle de région de config.json repris comme modèle perso « Mon modèle »")
+        else:
+            return {}
+    try:
+        return _lire_modeles(MODELES_PERSO_FILE)
+    except Exception:
+        log.exception("Lecture de modeles_region_perso.json")
+        return {}
+
+
+def save_modeles_perso(mods):
+    tmp = MODELES_PERSO_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"_info": "Mes modèles de régions (TiltoCore ne remplace jamais ce fichier). "
+                            "{region} = région attendue des réglages.", "modeles": mods},
+                  fh, ensure_ascii=False, indent=1)
+    os.replace(tmp, MODELES_PERSO_FILE)
+
+
+def sync_modeles_communs(timeout=15):
+    """Remplace modeles_region.json par la version du dépôt GitHub (les modèles communs écrasent leur ancienne
+    version ; les modèles perso ne sont pas touchés). Renvoie le nombre de modèles, ou None."""
+    repo = app_repo()
+    try:
+        req = urllib.request.Request(f"https://raw.githubusercontent.com/{repo}/main/modeles_region.json",
+                                     headers={"User-Agent": "TiltoCore"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read()
+        data = json.loads(raw.decode("utf-8"))
+        mods = data.get("modeles") if isinstance(data, dict) else None
+        if not isinstance(mods, dict) or not mods:
+            raise ValueError("pas de modèles dans le fichier")
+    except Exception as e:
+        log.info("Modèles de région communs (GitHub) : %s", e)
+        return None
+    try:
+        with open(MODELES_FILE, "rb") as fh:
+            same = fh.read() == raw
+    except OSError:
+        same = False
+    if not same:
+        tmp = MODELES_FILE + ".tmp"
+        with open(tmp, "wb") as fh:
+            fh.write(raw)
+        os.replace(tmp, MODELES_FILE)
+        log.info("modeles_region.json mis à jour depuis GitHub : %s", ", ".join(mods))
+    return len(mods)
+
+
+def app_repo():
+    try:
+        with open(os.path.join(APP_DIR, "config.json"), encoding="utf-8") as fh:
+            return json.load(fh).get("depot_github") or "Tilto/TiltoCore"
+    except (OSError, ValueError, AttributeError):
+        return "Tilto/TiltoCore"
+
+
+def modele_cmds(cmds, region):
+    return [c.replace("{region}", region) for c in cmds]
 
 
 ANCIEN_MODELE_BE = ["region put eu *", "region put be eu", "region put be-wal be", "region put be-vlg be",
