@@ -119,7 +119,8 @@ AFFICHAGE
   Liste commune des noms de canaux : au lancement puis toutes les 24 h, TiltoCore lit
   noms_canaux.json sur GitHub et AJOUTE au fichier local les noms qu'il n'a pas encore ;
   les noms locaux ne sont jamais retires. Les canaux inconnus sont alors reessayes avec ces
-  nouveaux noms. Reglages > Mises a jour > "Donnees partagees (GitHub)" : case a cocher,
+  nouveaux noms. Les noms de regions (noms_regions.json) sont synchronises en meme temps,
+  de la meme facon. Reglages > Partage > "Donnees partagees (GitHub)" : case a cocher,
   date et resultat de la derniere synchro, "Synchroniser maintenant", etat de la table des
   localites et "Retelecharger la table des localites".
   Si localites.json.gz ou noms_canaux.json manque, TiltoCore le reprend tout seul sur
@@ -224,6 +225,9 @@ AFFICHAGE
   souvent..." = liste des premiers relais de ses messages (le repeteur qui l'a recu en
   direct), avec nombre et %, le plus frequent en tete. Double-clic sur un relais :
   emetteurs partis par ce relais. Base : historique, canaux detectes et journal radio.
+  "Voir le paquet radio..." = detail du paquet de ce message, avec la region mise par
+  l'emetteur (indiquee aussi dans le menu). Grise si le paquet n'est pas dans le journal
+  radio (message recu pendant que TiltoCore etait ferme, ou paquet deja efface).
 - Clic sur "N sauts" (souligne) : chemin suivi par le message, du premier repeteur au
   dernier, avec le nom des repeteurs connus (double-clic = leur fiche). Disponible pour
   les messages recus depuis cette version (le chemin et le RSSI sont enregistres).
@@ -261,7 +265,7 @@ publique (4 caracteres hexa, ex. modules\7cc6) :
   modules\7cc6\voisins.json, canaux_detectes.json, radio.json
 Restent communs a tous les modules (a la racine) : config.json (affichage, notifications,
 serveur TCP, mises a jour, archives, macros, dernier module utilise), noms_canaux.json,
-notes.json (notes rangees par cle publique) et tiltocore.log.
+noms_regions.json, notes.json (notes rangees par cle publique) et tiltocore.log.
 - A la connexion, TiltoCore lit la cle du module et charge son dossier (cree vide pour un
   nouveau module ; la liste des canaux est relue sur le module). Au demarrage, avant la
   connexion, il affiche les donnees du dernier module utilise.
@@ -386,6 +390,11 @@ de canal, message prive, annonce de noeud, accuse, retour de chemin, traceroute.
   l'identifiant d'1 octet), contenu chiffre.
 Filtre par type, recherche, Pause, Effacer. Double-clic : detail complet (chemin avec le
 nom des repeteurs, tous les champs, paquet brut copiable).
+Colonne "Region" : celle mise par l'emetteur ; vide = sans region, ? = nom inconnu. Le nom
+ne circule pas en clair (seulement un code) : TiltoCore essaie les noms qu'il connait. Pour
+un "?", detail du paquet > "Essayer un nom de region..." ; s'il correspond, il est ajoute
+a noms_regions.json (liste des noms essayes, modifiable a la main, relue automatiquement ;
+completee depuis GitHub en meme temps que noms_canaux.json).
 
 VOISINS (bouton "Voisins...")
 - Voisins directs (0 saut) : noeuds entendus sans relais par ton module. Viennent des
@@ -630,8 +639,8 @@ VERSIONS ET MISES A JOUR
   "Ignorer cette version", "Voir sur GitHub". La mise a jour telecharge le zip, verifie
   son empreinte SHA-256, sauvegarde les fichiers actuels (dossier "sauvegardes"),
   remplace les fichiers du programme, met a jour les librairies si requirements.txt a
-  change, puis redemarre. Tes donnees ne sont pas touchees ; noms_canaux.json est
-  complete (tes noms ajoutes sont gardes). Reglages > Mises a jour, cadre "TiltoCore (le
+  change, puis redemarre. Tes donnees ne sont pas touchees ; noms_canaux.json et
+  noms_regions.json sont completes (tes noms ajoutes sont gardes). Reglages > Mises a jour, cadre "TiltoCore (le
   programme)" : version installee, derniere version connue, recherche automatique
   ("maj_app_auto"), depot ("depot_github"), "Rechercher une nouvelle version maintenant".
   Le cadre "Composants techniques" concerne seulement les librairies Python (voir

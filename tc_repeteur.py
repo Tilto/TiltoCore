@@ -770,7 +770,10 @@ class RepeaterAdminWindow:
     def region_model(self):
         """Applique le modèle de région (liste de commandes, modifiable et mémorisée dans config.json)."""
         model = self.app.cfg.get("modele_region") or self.default_model()
+        if reuse_window(self.app, ("modele_region", self.key)):
+            return
         d = tk.Toplevel(self.win)
+        register_window(self.app, ("modele_region", self.key), d)
         d.title("Modèle de région")
         d.transient(self.win)
         f = ttk.Frame(d, padding=10)

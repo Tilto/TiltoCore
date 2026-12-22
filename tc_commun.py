@@ -48,6 +48,38 @@ except Exception:                       # pragma: no cover
 MODULES_SEPARES = ("tc_carte", "tc_mqtt", "tc_firmware", "tc_localites", "tc_repeteur", "tc_reglages", "tc_fiches")
 
 
+def reuse_window(app, key):
+    """Une seule fenêtre par objet : si celle de `key` (type, identifiant…) est déjà ouverte, la remettre au
+    premier plan et la renvoyer ; sinon None (l'appelant ouvre la sienne, puis register_window)."""
+    w = app.__dict__.setdefault("detail_wins", {}).get(key)
+    if w is None:
+        return None
+    win = getattr(w, "win", w)
+    try:
+        if win.winfo_exists():
+            win.deiconify()
+            win.lift()
+            win.focus_force()
+            return win
+    except tk.TclError:
+        pass
+    app.detail_wins.pop(key, None)
+    return None
+
+
+def register_window(app, key, w):
+    """Retient la fenêtre ouverte pour `key` (un Toplevel ou un objet avec .win) ; oublie les fenêtres fermées."""
+    reg = app.__dict__.setdefault("detail_wins", {})
+    for k, x in list(reg.items()):
+        try:
+            alive = getattr(x, "win", x).winfo_exists()
+        except tk.TclError:
+            alive = False
+        if not alive:
+            del reg[k]
+    reg[key] = w
+
+
 def relier_modules(ns):
     """Relie les modules séparés et le fichier principal (espace de noms `ns`) dans les deux sens :
     le principal reçoit les fonctions et classes des modules, chaque module reçoit celles du principal

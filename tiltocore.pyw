@@ -154,7 +154,7 @@ DEFAULT_CONFIG = {
     "maj_app_auto": True,          # vérifie les nouvelles versions de TiltoCore sur GitHub (au démarrage + 1×/jour)
     "depot_github": "Tilto/TiltoCore",
     "maj_app_ignoree": "",         # version que l'utilisateur a choisi d'ignorer
-    "canaux_communs": True,        # ajoute au fichier local les noms de la liste commune (GitHub), 1×/jour
+    "canaux_communs": True,        # ajoute aux fichiers locaux les noms de canaux et de régions communs (GitHub), 1×/jour
     "canaux_communs_dernier": "",  # résultat de la dernière synchronisation
     "cles_carte": True,            # clés manquantes cherchées sur la carte publique MeshCore (tous les 3 jours)
     "cles_carte_dernier": "",      # résultat de la dernière recherche
@@ -684,7 +684,7 @@ def check_updates():
 
 
 # ---------------------------------------------------------------- mise à jour de l'application (GitHub)
-APP_FILES_KEEP = {"noms_canaux.json"}        # fichier partagé : fusionné, jamais écrasé
+APP_FILES_KEEP = {"noms_canaux.json", "noms_regions.json"}   # fichiers partagés : fusionnés, jamais écrasés
 
 
 def check_app_release(repo):
@@ -709,7 +709,7 @@ def check_app_release(repo):
 
 def install_app_update(info, progress=lambda t: None):
     """Télécharge le zip de la release, vérifie son empreinte, sauvegarde les fichiers actuels puis les
-    remplace. noms_canaux.json est fusionné (les noms ajoutés par l'utilisateur sont gardés).
+    remplace. noms_canaux.json et noms_regions.json sont fusionnés (les noms ajoutés par l'utilisateur sont gardés).
     Met à jour les librairies si requirements.txt a changé. Renvoie un texte de résumé."""
     import io
     import subprocess
@@ -1362,22 +1362,28 @@ def load_candidate_names():
         return list(DEFAULT_NAMES)
 
 
-def sync_common_names(timeout=15):
-    """Liste commune des noms de canaux (noms_canaux.json sur GitHub) : les noms absents sont AJOUTÉS au
-    fichier local ; les noms locaux ne sont jamais retirés. Renvoie le nombre de noms ajoutés (ou None)."""
+def liste_commune(fname, timeout=15):
+    """Lit la liste « noms » d'un fichier partagé (noms_canaux.json, noms_regions.json) sur GitHub, sans rien
+    écrire. Lève une exception si elle n'est pas accessible."""
     repo = "Tilto/TiltoCore"
     try:
         with open(os.path.join(APP_DIR, "config.json"), encoding="utf-8") as fh:
             repo = json.load(fh).get("depot_github") or repo
     except (OSError, ValueError, AttributeError):
         pass
+    req = urllib.request.Request(f"https://raw.githubusercontent.com/{repo}/main/{fname}",
+                                 headers={"User-Agent": "TiltoCore"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = json.loads(r.read().decode("utf-8"))
+    names = data.get("noms", []) if isinstance(data, dict) else data
+    return [n for n in (str(x).strip() for x in names) if n]
+
+
+def sync_common_names(timeout=15):
+    """Liste commune des noms de canaux (noms_canaux.json sur GitHub) : les noms absents sont AJOUTÉS au
+    fichier local ; les noms locaux ne sont jamais retirés. Renvoie le nombre de noms ajoutés (ou None)."""
     try:
-        req = urllib.request.Request(f"https://raw.githubusercontent.com/{repo}/main/noms_canaux.json",
-                                     headers={"User-Agent": "TiltoCore"})
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            data = json.loads(r.read().decode("utf-8"))
-        names = data.get("noms", []) if isinstance(data, dict) else data
-        names = [n if n.startswith("#") else "#" + n for n in (str(x).strip() for x in names) if n]
+        names = [n if n.startswith("#") else "#" + n for n in liste_commune("noms_canaux.json", timeout)]
     except Exception as e:
         log.info("Liste commune des canaux (GitHub) : %s", e)
         return None
@@ -1902,6 +1908,122 @@ class RadioLog:
             self.items.clear()
             self._dirty = True
         self.save(force=True)
+
+
+# --- région d'un paquet : elle ne circule pas en clair, seulement un code calculé avec son nom et le contenu
+# du paquet. On essaie donc les noms connus : réglages et noms_regions.json.
+REGIONS_SECOURS = ["be", "be-wal", "be-vlg", "eu", "nl", "de", "fr", "lu"]     # si noms_regions.json manque
+REGIONS_FILE = os.path.join(APP_DIR, "noms_regions.json")
+_regions_cache = {"vu": 0, "mtime": None, "noms": list(REGIONS_SECOURS)}
+_regions_lock = threading.RLock()
+
+
+def load_region_names():
+    """Noms de régions à essayer (noms_regions.json, modifiable à la main, relu s'il change). Le fichier est
+    créé avec la liste de secours s'il n'existe pas ; la synchronisation GitHub le complète ensuite."""
+    c = _regions_cache
+    if time.time() - c["vu"] < 1:
+        return c["noms"]
+    with _regions_lock:
+        c["vu"] = time.time()
+        try:
+            if not os.path.exists(REGIONS_FILE):
+                _write_region_names({"_info": "Noms de regions que TiltoCore essaie pour reconnaitre la region mise "
+                                              "par l'emetteur d'un paquet radio. Ajoutez ou retirez des noms.",
+                                     "noms": REGIONS_SECOURS})
+            mt = os.path.getmtime(REGIONS_FILE)
+            if mt != c["mtime"]:
+                c["mtime"] = mt
+                with open(REGIONS_FILE, encoding="utf-8") as f:
+                    data = json.load(f)
+                names = data.get("noms", []) if isinstance(data, dict) else data
+                c["noms"] = [n for n in (str(x).strip().lstrip("#") for x in names) if n]
+                log.info("noms_regions.json : %d nom(s)", len(c["noms"]))
+        except Exception:
+            log.exception("Lecture de noms_regions.json (liste précédente gardée)")
+        return c["noms"]
+
+
+def _write_region_names(data):
+    tmp = REGIONS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, REGIONS_FILE)
+
+
+def add_region_names(names):
+    """Ajoute à noms_regions.json les noms qui n'y sont pas encore. Renvoie le nombre de noms ajoutés."""
+    with _regions_lock:
+        load_region_names()                      # crée le fichier s'il manque
+        try:
+            with open(REGIONS_FILE, encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                data = {"noms": data}
+            lst = data.setdefault("noms", [])
+            have = {str(x).strip().lstrip("#") for x in lst}
+            new = [n for n in dict.fromkeys(str(x).strip().lstrip("#") for x in names) if n and n not in have]
+            if new:
+                data["noms"] = sorted(lst + new, key=lambda x: str(x).lower())
+                _write_region_names(data)
+                _regions_cache.update(vu=0, mtime=None)
+                log.info("noms_regions.json : ajouté %s", ", ".join(new))
+            return len(new)
+        except Exception:
+            log.exception("Mise à jour de noms_regions.json (fichier laissé tel quel)")
+            return 0
+
+
+def sync_common_regions(timeout=15):
+    """Comme sync_common_names, pour les régions (noms_regions.json sur GitHub)."""
+    try:
+        names = liste_commune("noms_regions.json", timeout)
+    except Exception as e:
+        log.info("Liste commune des régions (GitHub) : %s", e)
+        return None
+    n = add_region_names(names)
+    log.info("Liste commune des régions : %d nom(s), %d ajouté(s) au fichier local", len(names), n)
+    return n
+
+
+def regions_a_essayer(worker):
+    """Noms de régions à essayer, ceux des réglages d'abord."""
+    cfg = worker.cfg or {}
+    out = [worker.default_scope, cfg.get("region_attendue"), *(cfg.get("regions") or {}).values()]
+    out += [c.split()[2] for c in cfg.get("modele_region") or [] if c.startswith("region put ") and len(c.split()) > 2]
+    out = [str(x).strip().lstrip("#") for x in out if x]
+    return [x for x in dict.fromkeys(out + load_region_names()) if x and x not in ("*", "0", "None")]
+
+
+def region_correspond(nom, r):
+    """Le code de région du paquet `r` (journal radio) est-il celui de la région `nom` ?"""
+    ch = r.get("champs") or {}
+    try:
+        code, body = bytes.fromhex(ch["transport_code"])[:2], bytes.fromhex(ch["pkt_payload"])
+        cle = hashlib.sha256(("#" + nom).encode("utf-8")).digest()[:16]
+        c = hmac.digest(cle, bytes([r["type"]]) + body, "sha256")[:2]
+    except (KeyError, TypeError, ValueError):
+        return False
+    return code == {b"\x00\x00": b"\x01\x00", b"\xff\xff": b"\xfe\xff"}.get(c, c)
+
+
+def region_paquet(worker, r):
+    """Région mise par l'émetteur : son nom, "?" (région présente mais nom inconnu) ou "" (sans région)."""
+    if not (r.get("champs") or {}).get("transport_code"):
+        return ""
+    return next((n for n in regions_a_essayer(worker) if region_correspond(n, r)), "?")
+
+
+def paquets_du_message(worker, m):
+    """Paquets radio (toutes les copies captées, dans l'ordre d'arrivée) d'un message de canal reçu."""
+    txt = (m.get("texte") or "").strip()
+    cands = [r for r in worker.radio.snapshot() if r["type"] == 5 and r.get("de") == m["de"]
+             and (r.get("texte") or "").strip() == txt and abs((r["heure"] - m["recu"]).total_seconds()) < 900]
+    if not cands:
+        return []
+    # même texte envoyé plusieurs fois : garder l'envoi le plus proche (même contenu chiffré)
+    ref = min(cands, key=lambda r: abs((r["heure"] - m["recu"]).total_seconds()))["champs"].get("pkt_payload")
+    return [r for r in cands if r["champs"].get("pkt_payload") == ref]
 
 
 # ======================================================================
@@ -3921,11 +4043,16 @@ class DetectedInfoWindow:
     """Fiche d'un canal capté à la radio mais absent du module."""
 
     def __init__(self, app, e):
+        wkey = ("canal_detecte", e["det"])
+        self.win = reuse_window(app, wkey)
+        if self.win:                           # déjà ouverte pour le même objet
+            return
         self.app, self.e = app, e
         d = app.worker.scan.snapshot().get(e["det"], {})
         nom = d.get("nom")
         cle = ChannelScanner.key_of(nom)[0].hex() if nom else ""
         w = self.win = tk.Toplevel(app.root)
+        register_window(app, wkey, w)
         w.title(f"TiltoCore — {e['name']}")
         w.resizable(False, False)
         f = ttk.Frame(w, padding=12)
@@ -3992,6 +4119,10 @@ class InfoWindow:
     """Fenêtre d'informations sur un canal (clé, lien de partage, QR code)."""
 
     def __init__(self, app, e):
+        wkey = ("canal", e["key"])
+        self.win = reuse_window(app, wkey)
+        if self.win:                           # déjà ouverte pour le même objet
+            return
         # vérifie directement dans la liste des canaux lue dans le module
         c = next((ch for ch in app.channels if not ch["empty"] and chan_key(ch) == e["key"]), None)
         e = dict(e, idx=c["idx"] if c else None)
@@ -4002,6 +4133,7 @@ class InfoWindow:
         name = e["name"]
         self.secret = channel_secret_hex(name, (c or {}).get("secret", ""))
         w = self.win = tk.Toplevel(app.root)
+        register_window(app, wkey, w)
         w.title(f"TiltoCore — infos {name}")
         w.resizable(False, False)
         body = ttk.Frame(w, padding=10)
@@ -4451,9 +4583,14 @@ class AddChannelDialog:
     """Ajouter un canal : par nom, par lien de partage, ou parmi les canaux détectés / refusés."""
 
     def __init__(self, app, preset="", select=None):
+        wkey = ("ajout_canal", preset.lower(), select)
+        self.win = reuse_window(app, wkey)
+        if self.win:                           # déjà ouverte pour le même objet
+            return
         self.app = app
         self.sel_det = None        # canal détecté sélectionné dans la liste
         w = self.win = tk.Toplevel(app.root)
+        register_window(app, wkey, w)
         w.title("TiltoCore — ajouter un canal")
         w.transient(app.root)
         w.geometry("620x440")
@@ -4732,10 +4869,15 @@ class PathWindow:
     """Chemin suivi par un message : liste des répéteurs traversés."""
 
     def __init__(self, app, m):
+        wkey = ("chemin", m["de"], m["envoi"], m["texte"], tuple(m["chemin"]))
+        self.win = reuse_window(app, wkey)
+        if self.win:                           # déjà ouverte pour le même objet
+            return
         self.app = app
         nb = app.worker.nb
         nodes, _, _, _ = nb.snapshot()
         w = self.win = tk.Toplevel(app.root)
+        register_window(app, wkey, w)
         w.title("TiltoCore — chemin du message")
         w.transient(app.root)
         f = ttk.Frame(w, padding=10)
@@ -4849,6 +4991,79 @@ class PathWindow:
         mnu.tk_popup(e.x_root, e.y_root)
 
 
+class PacketWindow:
+    """Détail d'un paquet radio ; `copies` : les autres réceptions du même message (autres chemins)."""
+
+    def __init__(self, app, r, copies=()):
+        self.app, self.r, self.copies = app, r, copies
+        wkey = ("paquet", r["n"], r["heure"])
+        self.win = reuse_window(app, wkey)
+        if self.win:
+            return
+        d = self.win = tk.Toplevel(app.root)
+        register_window(app, wkey, d)
+        d.title(f"TiltoCore — paquet #{r['n']} — {r['type_nom'][1]}")
+        d.geometry("760x520")
+        bf = ttk.Frame(d)
+        bf.pack(side="bottom", fill="x")
+        ttk.Button(bf, text="Copier le paquet brut",
+                   command=lambda: (d.clipboard_clear(), d.clipboard_append(r["brut"]))).pack(side="left", padx=6,
+                                                                                            pady=6)
+        ttk.Button(bf, text="Fermer", command=d.destroy).pack(side="right", padx=6, pady=6)
+        self.btn_reg = ttk.Button(bf, text="Essayer un nom de région…", command=self.try_region)
+        self.txt = tk.Text(d, wrap="word", font=(MONO_FONT, 9))
+        self.txt.pack(fill="both", expand=True)
+        self.fill()
+
+    def fill(self):
+        r, w = self.r, self.app.worker
+        rl = w.radio
+        reg = region_paquet(w, r)
+        if reg == "?":
+            self.btn_reg.pack(side="left", pady=6)
+        else:
+            self.btn_reg.pack_forget()
+        mine = r.get("de") and r["de"] == w.my_name
+        lines = [f"Reçu le      : {r['heure']:%d/%m/%Y %H:%M:%S}",
+                 f"Type         : {r['type_nom'][0]} — {r['type_nom'][1]}",
+                 f"Route        : {r['route']}",
+                 "Région       : " + ("aucune (envoyé sans région)" if not reg else
+                                      f"inconnue (code {r['champs']['transport_code'][:4]}, aucun nom connu ne correspond)"
+                                      if reg == "?" else f"{reg}  (mise par l'émetteur)"),
+                 f"Réception    : SNR {r['snr']} dB, RSSI {r['rssi']} dBm, {r['taille']} octets",
+                 f"Décodage     : {'↩ TON message, relayé — ' if mine else ''}{r['decodage']}",
+                 f"Sauts        : {r['sauts']} (identifiants de {r['hash_size']} octet(s))"]
+        for i, h in enumerate(r["chemin"], 1):
+            lines.append(f"   {i:2d}. {rl.names(h)}")
+        if len(self.copies) > 1:
+            lines += ["", f"Message capté {len(self.copies)} fois (copies relayées) :"]
+            for c in self.copies:
+                lines.append(f"   #{c['n']}  {c['heure']:%H:%M:%S}  SNR {c['snr']} dB  "
+                             f"{' > '.join(c['chemin']) or 'direct'}" + ("   <- ce paquet" if c is r else ""))
+        lines += ["", "Champs :"]
+        for k, v in sorted(r["champs"].items()):
+            if k not in ("scope", "scope_matches"):      # remplacés par la ligne « Région »
+                lines.append(f"   {k:18s} {v}")
+        lines += ["", "Paquet brut (hex) :", r["brut"]]
+        self.txt.configure(state="normal")
+        self.txt.delete("1.0", "end")
+        self.txt.insert("1.0", "\n".join(lines))
+        self.txt.configure(state="disabled")
+
+    def try_region(self):
+        """Région inconnue : essayer un nom ; s'il correspond, il est retenu pour les prochains paquets."""
+        nom = simpledialog.askstring("TiltoCore — région", "Nom de région à essayer (ex. be-wal) :", parent=self.win)
+        nom = (nom or "").strip().lstrip("#")
+        if not nom:
+            return
+        ok = next((n for n in (nom, nom.lower()) if region_correspond(n, self.r)), None)
+        if not ok:
+            messagebox.showinfo("TiltoCore", f"Ce n'est pas « {nom} » : le code ne correspond pas.", parent=self.win)
+            return
+        add_region_names([ok])
+        self.fill()
+
+
 class RadioWindow:
     """Paquets radio reçus par le module, en direct, avec leur type et leur décodage."""
 
@@ -4880,7 +5095,7 @@ class RadioWindow:
 
         fr = ttk.Frame(w, padding=(8, 0, 8, 4))
         fr.pack(fill="both", expand=True)
-        cols = (("n", "#", 50), ("h", "Heure", 70), ("t", "Type", 150), ("r", "Route", 95), ("s", "Sauts", 45),
+        cols = (("n", "#", 50), ("h", "Heure", 70), ("t", "Type", 150), ("r", "Route", 95), ("reg", "Région", 60), ("s", "Sauts", 45),
                 ("snr", "SNR", 50), ("rssi", "RSSI", 50), ("o", "Octets", 50), ("d", "Décodage", 560))
         t = self.tree = ttk.Treeview(fr, columns=[c[0] for c in cols], show="headings")
         for cid, title, width in cols:
@@ -4913,7 +5128,8 @@ class RadioWindow:
         return ("↩ TON message, relayé — " if mine else "") + r["decodage"]
 
     def row(self, r):
-        return (r["n"], r["heure"].strftime("%H:%M:%S"), r["type_nom"][1], r["route"], r["sauts"],
+        return (r["n"], r["heure"].strftime("%H:%M:%S"), r["type_nom"][1], r["route"], region_paquet(self.app.worker, r),
+                r["sauts"],
                 "" if r["snr"] is None else f"{r['snr']:g}", "" if r["rssi"] is None else r["rssi"],
                 r["taille"], self.decodage(r))
 
@@ -4961,30 +5177,7 @@ class RadioWindow:
         if not sel or sel[0] not in self.recs:
             return
         r = self.recs[sel[0]]
-        d = tk.Toplevel(self.win)
-        d.title(f"Paquet #{r['n']} — {r['type_nom'][1]}")
-        d.geometry("760x520")
-        txt = tk.Text(d, wrap="word", font=(MONO_FONT, 9))
-        txt.pack(fill="both", expand=True)
-        rl = self.app.worker.radio
-        lines = [f"Reçu le      : {r['heure']:%d/%m/%Y %H:%M:%S}",
-                 f"Type         : {r['type_nom'][0]} — {r['type_nom'][1]}",
-                 f"Route        : {r['route']}" + (f" (région {r['region']})" if r["region"] else ""),
-                 f"Réception    : SNR {r['snr']} dB, RSSI {r['rssi']} dBm, {r['taille']} octets",
-                 f"Décodage     : {self.decodage(r)}",
-                 f"Sauts        : {r['sauts']} (identifiants de {r['hash_size']} octet(s))"]
-        for i, h in enumerate(r["chemin"], 1):
-            lines.append(f"   {i:2d}. {rl.names(h)}")
-        lines += ["", "Champs :"]
-        for k, v in sorted(r["champs"].items()):
-            lines.append(f"   {k:18s} {v}")
-        lines += ["", "Paquet brut (hex) :", r["brut"]]
-        txt.insert("1.0", "\n".join(lines))
-        txt.configure(state="disabled")
-        ttk.Button(d, text="Copier le paquet brut",
-                   command=lambda: (d.clipboard_clear(), d.clipboard_append(r["brut"]))).pack(side="left", padx=6,
-                                                                                            pady=6)
-        ttk.Button(d, text="Fermer", command=d.destroy).pack(side="right", padx=6, pady=6)
+        PacketWindow(self.app, r)
 
     def close(self):
         self.app.radio_win = None
@@ -5012,6 +5205,9 @@ class App:
         self.worker = MeshWorker(self.ui_queue, self.store)
         self.worker.nb = Neighbours(self.cfg.get("hash_octets", 2))
         self.cfg.setdefault("regions", {})
+        if self.cfg.get("regions_connues"):       # ancien emplacement : maintenant dans noms_regions.json
+            add_region_names(self.cfg.pop("regions_connues"))
+            save_config(self.cfg)
         if import_old_automations(self.cfg):
             save_config(self.cfg)
         self.worker.cfg = self.cfg
@@ -5496,7 +5692,7 @@ class App:
                     self.link_urls[tag] = m["de"]
                     self.txt.insert("end", m["de"], ("sender", "nick", tag))
                     self.txt.tag_bind(tag, "<Button-1>", lambda ev, n=m["de"]: self.mention(n) or "break")
-                    self.txt.tag_bind(tag, "<Button-3>", lambda ev, n=m["de"]: self.nick_menu(ev, n) or "break")
+                    self.txt.tag_bind(tag, "<Button-3>", lambda ev, mm=m: self.nick_menu(ev, mm["de"], mm) or "break")
                     self.txt.insert("end", " : ", "sender")
                 start = self.txt.index("end-1c")
                 self.insert_rich(m["texte"])
@@ -5625,13 +5821,22 @@ class App:
             mnu.tk_popup(ev.x_root, ev.y_root)
         return "break"
 
-    def nick_menu(self, ev, name):
+    def nick_menu(self, ev, name, m=None):
         mnu = tk.Menu(self.root, tearoff=0)
         mnu.add_command(label="Infos… (fiche, note)", command=lambda: node_info_by_name(self, name))
         mnu.add_command(label=f"Mentionner @[{name}]", command=lambda: self.mention(name))
         mnu.add_command(label="Message privé…", command=lambda: self.open_private_by_name(name))
         mnu.add_command(label="Relais d'où il émet le plus souvent…",
                         command=lambda: open_sender_relays(self, name))
+        if m:
+            pk = paquets_du_message(self.worker, m)
+            mnu.add_separator()
+            if pk:
+                reg = region_paquet(self.worker, pk[0])
+                reg = "sans région" if not reg else "région inconnue" if reg == "?" else f"région : {reg}"
+                mnu.add_command(label=f"Voir le paquet radio… ({reg})", command=lambda: PacketWindow(self, pk[0], pk))
+            else:
+                mnu.add_command(label="Paquet radio : pas dans le journal", state="disabled")
         mnu.tk_popup(ev.x_root, ev.y_root)
 
     def ask_ble_pin(self, target):
@@ -5673,7 +5878,10 @@ class App:
 
     def add_contact_dialog(self, preset=""):
         """« + Contact » : lien meshcore://contact/add?…, carte de visite meshcore://…, ou clé publique."""
+        if reuse_window(self, ("ajout_contact", preset)):
+            return
         d = tk.Toplevel(self.root)
+        register_window(self, ("ajout_contact", preset), d)
         d.title("TiltoCore — ajouter un contact")
         d.transient(self.root)
         f = ttk.Frame(d, padding=10)
@@ -6227,7 +6435,7 @@ class App:
 
     # ---------------------------------------------------------- liste commune des noms de canaux
     def names_sync_tick(self):
-        """Au démarrage puis toutes les 24 h : ajoute au fichier local les noms de la liste commune (GitHub)."""
+        """Au démarrage puis toutes les 24 h : ajoute aux fichiers locaux les noms (canaux, régions) des listes communes (GitHub)."""
         self.root.after(24 * 3600 * 1000, self.names_sync_tick)
         if not self.cfg.get("canaux_communs", True):
             return
@@ -6235,16 +6443,19 @@ class App:
         threading.Thread(target=self._names_sync, daemon=True).start()
 
     def _names_sync(self):
-        n = sync_common_names()
-        if n is None:
-            res = f"{datetime.datetime.now():%d/%m/%Y %H:%M} — impossible (pas d'accès à GitHub ?)"
+        """Noms de canaux et de régions, ensemble."""
+        n, nr = sync_common_names(), sync_common_regions()
+        if n:
+            sc = self.worker.scan
+            if sc.reload_names_if_changed():
+                sc.retry_unknown()
+                sc.save(force=True)
+        if n is None and nr is None:
+            res = "impossible (pas d'accès à GitHub ?)"
         else:
-            res = f"{datetime.datetime.now():%d/%m/%Y %H:%M} — {n} nom(s) ajouté(s)"
-            if n:
-                sc = self.worker.scan
-                if sc.reload_names_if_changed():
-                    sc.retry_unknown()
-                    sc.save(force=True)
+            res = " · ".join(f"{t} : " + ("liste non disponible" if x is None else f"{x} ajouté(s)")
+                             for t, x in (("canaux", n), ("régions", nr)))
+        res = f"{datetime.datetime.now():%d/%m/%Y %H:%M} — {res}"
         self.cfg["canaux_communs_dernier"] = res
         save_config(self.cfg)
         return res
@@ -6370,7 +6581,7 @@ class App:
         threading.Thread(target=run, daemon=True).start()
 
     def names_sync_now(self, lbl=None):
-        """Bouton des Réglages : synchronisation immédiate de la liste commune des canaux."""
+        """Bouton des Réglages : synchronisation immédiate des listes communes (canaux et régions)."""
         if lbl:
             lbl.configure(text="synchronisation…")
 
@@ -6455,7 +6666,10 @@ class App:
         info = self.app_upd
         if not info:
             return
+        if reuse_window(self, ("maj_app",)):
+            return
         d = tk.Toplevel(self.root)
+        register_window(self, ("maj_app",), d)
         d.title("TiltoCore — nouvelle version")
         d.transient(self.root)
         f = ttk.Frame(d, padding=12)
@@ -6521,7 +6735,10 @@ class App:
         found = self.cfg.get("maj_disponibles") or []
         libs = [f for f in found if not f["nom"].startswith("python")]
         py = [f for f in found if f["nom"].startswith("python")]
+        if reuse_window(self, ("maj_librairies",)):
+            return
         d = tk.Toplevel(self.root)
+        register_window(self, ("maj_librairies",), d)
         d.title("TiltoCore — librairies Python")
         d.transient(self.root)
         d.resizable(False, False)

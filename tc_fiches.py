@@ -19,30 +19,17 @@ def node_info_by_name(app, name):
         NodeInfoWindow(app, None, None, display_name=name)
 
 
-def _reuse_window(app, key):
-    """Fenêtre de détail déjà ouverte pour ce nœud : la remettre au premier plan au lieu d'en ouvrir une autre."""
-    reg = app.__dict__.setdefault("detail_wins", {})
-    w = reg.get(key)
-    if w is not None and w.win.winfo_exists():
-        w.win.deiconify()
-        w.win.lift()
-        w.win.focus_force()
-        return True
-    reg.pop(key, None)
-    return False
-
-
 def open_sender_relays(app, sender):
     sender = app.worker.nb.alias_map().get(sender.lower(), sender)
     key = ("relais_de", sender)
-    if not _reuse_window(app, key):
-        app.detail_wins[key] = SenderRelaysWindow(app, sender)
+    if not reuse_window(app, key):
+        register_window(app, key, SenderRelaysWindow(app, sender))
 
 
 def open_repeater_senders(app, rid, name):
     key = ("emetteurs", (rid or "").lower()[:2 * app.worker.nb.hb])
-    if not _reuse_window(app, key):
-        app.detail_wins[key] = RepeaterSendersWindow(app, rid, name)
+    if not reuse_window(app, key):
+        register_window(app, key, RepeaterSendersWindow(app, rid, name))
 
 
 class SenderRelaysWindow:
@@ -377,7 +364,12 @@ class NodeInfoWindow:
         is_mine = bool(key and mine and key.lower() == mine.lower())
         if is_mine and typ is None:
             typ = 1                            # le compagnon actif lui-même
+        wkey = ("noeud", (key or node_id or direct_id or f"nom:{name}").lower())
+        self.win = reuse_window(app, wkey)
+        if self.win:                           # fiche de ce nœud déjà ouverte
+            return
         w = self.win = tk.Toplevel(app.root)
+        register_window(app, wkey, w)
         w.title(f"TiltoCore — {name}")
         w.resizable(False, False)
         body = ttk.Frame(w, padding=10)
@@ -1134,7 +1126,10 @@ class MyNodeWindow:
         """Renommer le compagnon connecté (vrai nom du module, diffusé dans ses annonces)."""
         cur = getattr(self, "cur_name", "") or ""
         known = [x for x in reversed(self.app.cfg.get("noms_utilises", [])) if x]
+        if reuse_window(self.app, ("renommer",)):
+            return
         d = tk.Toplevel(self.win)
+        register_window(self.app, ("renommer",), d)
         d.title("Renommer mon nœud")
         d.transient(self.win)
         d.resizable(False, False)
