@@ -1,58 +1,111 @@
 # TiltoCore
 
-Application Windows, Linux et macOS pour **MeshCore** : elle se connecte en Bluetooth à un module compagnon
-MeshCore et permet de lire et d'écrire sur les canaux, de suivre les voisins et les relais,
-et d'administrer les répéteurs à distance.
+**Client MeshCore de bureau** pour Windows, Linux et macOS, pour ceux qui veulent voir ce qui se passe
+derrière les messages : par où ils passent, quels relais les portent, ce que la radio capte. TiltoCore
+permet aussi d'administrer les répéteurs à distance et de mettre à jour le firmware des modules.
 
-Un projet [Tchiniss.net](https://tchiniss.net/) — Tilto / Pascal Duc.
+Il se connecte en **Bluetooth** à un module MeshCore *Companion* ; l'USB ne sert qu'à flasher les modules.
 
-## Fonctions principales
+**[⬇ Télécharger la dernière version](https://github.com/Tilto/TiltoCore/releases/latest)** ·
+licence CC BY-NC-SA 4.0 · un projet [Tchiniss.net](https://tchiniss.net/) /
+[Liège Hackerspace](https://wiki.liegehacker.space/books/developpements/page/client-meshcore-tiltocore) —
+Tilto / Pascal Duc
 
-- Messages sur les canaux (# publics, canaux privés), détection des canaux inconnus,
-  canaux `#nom` cliquables, notifications du système
-- Messages privés avec accusé de réception et renvoi
-- Voisins directs et nœuds entendus, chemins des messages avec distances,
-  relais d'où un compagnon émet, émetteurs passés par un relais, notes par nœud
-- Données séparées par module (plusieurs modules sur le même PC), jonction automatique
-  des nœuds inconnus grâce aux autres modules et aux journaux radio
-- Configuration à distance des répéteurs : connexion admin (sans mot de passe si la clé du
-  compagnon est connue), terminal CLI, heure du PC, hash 2 octets, modèle de région,
-  propriétaire, détection de boucle, position GPS, nom, gestion des accès (droits des clés)
-- Localité des nœuds d'après leur nom (norme PAYS-CODE-…) et leur position GPS, hors ligne
-- Carte publique MeshCore : publication de tes modules (signée par le module, ou par la clé
-  privée d'un nœud que tu gères), clés manquantes reprises de la carte
-- Liste commune des noms de canaux et des noms de régions, partagée via ce dépôt
-- Région par canal (liste déroulante), régions relayées par les répéteurs proches lues
-  automatiquement, arbre des régions d'un répéteur en administration
-- Modèles de région nommés, partagés via ce dépôt (`modeles_region.json`)
-- Ajout de contacts par lien (meshcore://contact/add?…), carte de visite ou clé publique
-- Mise à jour du firmware MeshCore (dernière version officielle) : compagnon par USB (ou Bluetooth
-  pour un nRF52),
-  répéteurs et room servers par USB, WiFi (ESP32) ou Bluetooth (nRF52), installation du
-  bootloader OTAFIX pour les nRF52
-- Fenêtre Radio (paquets reçus décodés), observateur MQTT (ex. ON8AR), macros `&xxx`,
-  serveur TCP local optionnel, démarrage avec Windows, icône près de l'horloge
-- Mise à jour intégrée : TiltoCore vérifie les nouvelles versions publiées ici et propose de
-  les installer puis de redémarrer
+![Fenêtre principale : canaux à gauche, messages avec sauts, SNR et RSSI](captures/tiltocore-fenetre-principale.png)
 
-## Installation (Windows)
+## D'où ça vient
 
-1. Télécharge le zip de la dernière version dans
-   [Releases](https://github.com/Tilto/TiltoCore/releases) et décompresse-le.
-2. Double-clic sur `Installer.bat` (une seule fois). Il cherche un Python déjà installé
-   (3.10 à 3.13) ; s'il n'y en a pas, il installe Python 3.12 tout seul (winget). Il crée
-   ensuite l'environnement de l'application, installe les librairies testées de
-   `requirements.txt` et met un raccourci « TiltoCore » sur le bureau.
-3. Lance **TiltoCore** (raccourci sur le bureau), clique « Rechercher… » et choisis ton module.
+Au départ, une petite application pour le hackerspace : rester connecté au réseau MeshCore depuis le PC,
+avec une icône près de l'horloge et des notifications. Elle s'est ensuite enrichie d'outils d'analyse du
+réseau, d'administration des répéteurs et de mise à jour des firmwares.
 
-## Installation (Linux : Debian, Ubuntu, Raspberry Pi OS…)
+## Les questions auxquelles TiltoCore répond
 
-1. Télécharge et décompresse le zip, puis dans un terminal, dans le dossier : `sh installer.sh`
+- **Par où est passé ce message ?** La liste des relais traversés, avec la distance entre chacun.
+- **D'où émet ce contact ?** Les répéteurs qui reçoivent ses messages en premier.
+- **À qui appartient ce répéteur ?** Les nœuds qui l'utilisent comme premier relais, et son
+  « propriétaire » s'il l'a renseigné.
+- **Quel est ce canal inconnu ?** TiltoCore essaie les noms connus et partagés pour le décoder.
+- **Mon message a-t-il été relayé ?** Chaque répétition captée est comptée.
+- **Dans quelle région circule ce paquet ?** Région par canal, régions relayées par les répéteurs proches.
+
+![Chemin d'un message à travers 5 répéteurs](captures/tiltocore-chemin-message.png)
+
+![Relais utilisés par les messages d'un compagnon](captures/tiltocore-relais-utilises.png)
+
+## Observer le réseau
+
+- **Voisins** : voisins directs (0 saut) et tous les nœuds entendus, avec filtre.
+- **Radio** : les paquets captés, décodés en direct (annonces, messages, chemins, régions…).
+- **Observateur MQTT** (optionnel) : envoie les paquets entendus à un analyseur extérieur
+  (format meshcoretomqtt / CoreScope / LetsMesh). Le nom et la position de ton nœud y deviennent visibles.
+
+![Fenêtre Radio : paquets décodés en direct](captures/tiltocore-paquets-radio.png)
+
+## Une fiche complète pour chaque nœud
+
+Localité (d'après le nom PAYS-CODE-… ou la position GPS, hors ligne), signal, sauts, lien vers la
+carte MeshCore, clé publique et QR code de contact, notes personnelles. Pour un répéteur : propriétaire,
+régions relayées, limite des messages sans région, émetteurs qui passent par lui.
+
+![Fiche d'un répéteur](captures/tiltocore-fiche-repeteur.png)
+
+## Mon nœud
+
+État du module, réglages radio, vérification de la configuration (région, hash, heure, position,
+batterie…) expliquée dans la console, console de commandes avec boutons, QR code de contact.
+Les changements sensibles demandent une confirmation.
+
+![Mon nœud : état du module, QR code de contact et console](captures/tiltocore-mon-noeud-qr.png)
+
+## Administrer un répéteur à distance
+
+Par la radio : terminal CLI complet, heure, nom, position, modèles de région (communs ou perso),
+voisins du répéteur, annonces, propriétaire, détection de boucle, gestion des accès (droits des clés).
+Le mot de passe admin n'est tapé qu'une fois par compagnon ; il n'est jamais enregistré.
+
+![Configuration d'un répéteur par la radio](captures/tiltocore-configuration-repeteur.png)
+
+## Mettre à jour les firmwares
+
+TiltoCore récupère le dernier firmware officiel MeshCore, vérifie son empreinte et l'installe :
+compagnon par USB (ou Bluetooth pour un nRF52), répéteurs et room servers par USB, WiFi (ESP32) ou
+Bluetooth (nRF52). Pour les nRF52, installer d'abord le bootloader **OTAFIX** rend la mise à jour
+Bluetooth fiable.
+
+![Firmware d'un répéteur : version installée, dernière version et bootloader OTAFIX](captures/tiltocore-firmware-repeteur.png)
+
+## Le piloter depuis tes propres programmes
+
+Un serveur TCP local (désactivé par défaut, 127.0.0.1) avec un protocole texte ligne par ligne :
+lire les messages reçus, en envoyer sur un canal. Un exemple PHP est fourni (`exemple.php`).
+
+## Et au quotidien
+
+Notifications, reconnexion automatique, messages privés avec accusé de réception et renvoi, partage
+de canaux (lien et QR code), macros `&xxx` (météo, heure…), plusieurs modules sur le même PC,
+publication de tes modules sur la carte publique MeshCore, listes communes de canaux, de régions et
+de modèles de région partagées via ce dépôt, mise à jour de TiltoCore intégrée.
+
+## Installation
+
+### Windows
+
+1. Télécharge le zip de la [dernière version](https://github.com/Tilto/TiltoCore/releases/latest)
+   et décompresse-le.
+2. Double-clic sur `Installer.bat` (une seule fois). Il cherche un Python 3.10 à 3.13 ; s'il n'y en a
+   pas, il installe Python 3.12 tout seul (winget). Il crée l'environnement, installe les librairies
+   testées et met un raccourci « TiltoCore » sur le bureau.
+3. Lance **TiltoCore**, clique « Rechercher… » et choisis ton module.
+
+### Linux (Debian, Ubuntu, Raspberry Pi OS…)
+
+1. Décompresse le zip, puis dans un terminal, dans le dossier : `sh installer.sh`
    (il propose d'installer les paquets manquants : python3-tk, python3-venv, libnotify-bin, bluez).
 2. Lance **TiltoCore** depuis le menu des applications (ou `./lancer.sh`).
 3. Si le module demande un code PIN Bluetooth : Réglages > MeshCore > Code PIN Bluetooth.
 
-## Installation (macOS 11 ou plus récent — à tester)
+### macOS 11 ou plus récent (à tester)
 
 1. Installe Python 3.10+ depuis [python.org](https://www.python.org/downloads/macos/)
    (« macOS 64-bit universal2 installer », il contient tkinter). Avec Homebrew :
@@ -64,14 +117,20 @@ Un projet [Tchiniss.net](https://tchiniss.net/) — Tilto / Pascal Duc.
 
 Le mode d'emploi complet est dans [LISEZMOI.txt](LISEZMOI.txt).
 
-## Fichiers du programme
+## Participer
+
+Remarques, bugs et idées : ouvre une *issue* ici, ou passe au
+[Liège Hackerspace](https://wiki.liegehacker.space/books/developpements/page/client-meshcore-tiltocore).
+
+### Fichiers du programme
 
 `tiltocore.pyw` est le fichier à lancer (fenêtre principale). Les autres parties sont dans des
 fichiers séparés du même dossier : `tc_commun.py` (base commune), `tc_carte.py` (carte MeshCore,
 clés privées), `tc_firmware.py` (mise à jour firmware, DFU), `tc_localites.py`, `tc_mqtt.py`
-(observateur MQTT), `tc_repeteur.py` (administration d'un répéteur), `tc_reglages.py` (réglages)
+(observateur MQTT), `tc_repeteur.py` (administration d'un répéteur), `tc_reglages.py` (réglages),
 `tc_fiches.py` (fiche d'un nœud, voisins, mon nœud), `tc_outils.py` (fenêtre Outils),
 `tc_radio.py` (détection des canaux, noms, journal radio) et `tc_fenetres.py` (fenêtres secondaires).
+Chaque fichier indique dans son en-tête la version de TiltoCore dont il fait partie.
 
 ## Licence
 
