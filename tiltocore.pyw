@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-TiltoCore 1.9.2 — messages des canaux # et conversations privées d'un module MeshCore Companion
+TiltoCore 1.10.0 — messages des canaux # et conversations privées d'un module MeshCore Companion
 en Bluetooth (BLE), depuis Windows, Linux ou macOS.
 
 Fichier à lancer : Lancer.bat (Windows), lancer.sh (Linux) ou l'application TiltoCore (macOS).
@@ -201,7 +201,7 @@ DEFAULT_CONFIG = {
     "mes_repeteurs": {},           # répéteurs où je me suis connecté en admin : {clé: nom} (publiés sur la carte)
 }
 PUBLIC_KEY = "8b3387e9c5cdea6ac9e5edbaa115cd72"
-VERSION = "1.9.2"
+VERSION = "1.10.0"
 LICENCE = "Creative Commons BY-NC-SA 4.0"
 LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.fr"
 AUTEUR = "Tilto / Pascal Duc"
@@ -298,6 +298,10 @@ def load_config():
         mj = read_module_json(path)
         MODULE_INFO.clear()
         MODULE_INFO.update({"id": mid, "nom": mj.get("nom", ""), "cle": mj.get("cle", "")})
+        if mj.get("connexion"):
+            MODULE_INFO["connexion"] = mj["connexion"]
+        elif cfg.get("adresse"):              # profil d'avant 1.10 : la dernière liaison est la sienne
+            MODULE_INFO["connexion"] = {"adresse": cfg["adresse"], "appareil": cfg.get("appareil", "")}
         reg = mj.get("reglages", {})
         en_clair = en_clair or bool((reg.get("observateur") or {}).get("motdepasse", "")) and not str(
             reg["observateur"]["motdepasse"]).startswith(tc_commun.BROUILLE_PREFIXE)
@@ -337,12 +341,41 @@ def save_config(cfg):
         if mf:
             data = {"nom": MODULE_INFO.get("nom", ""), "cle": MODULE_INFO.get("cle", ""),
                     "reglages": secrets_fichier({k: cfg[k] for k in MODULE_KEYS if k in cfg}, tc_commun.brouiller)}
+            if MODULE_INFO.get("connexion"):          # comment joindre ce module (Bluetooth ou USB)
+                data["connexion"] = MODULE_INFO["connexion"]
             tmp = mf + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
             os.replace(tmp, mf)
     except Exception:
         log.exception("Enregistrement de la configuration")
+
+
+def list_module_profiles():
+    """Profils enregistrés (modules/<id>) : [{"id", "nom", "cle", "dernier"}], le plus récent d'abord ;
+    « dernier » = date du dernier fichier d'historique modifié."""
+    out = []
+    try:
+        ids = sorted(os.listdir(MODULES_DIR))
+    except OSError:
+        return out
+    for mid in ids:
+        path = os.path.join(MODULES_DIR, mid)
+        if not os.path.isdir(path):
+            continue
+        mj = read_module_json(path)
+        last = 0
+        try:
+            hist = os.path.join(path, "historique")
+            for f in os.listdir(hist):
+                last = max(last, os.path.getmtime(os.path.join(hist, f)))
+        except OSError:
+            pass
+        if not mj and not last:
+            continue
+        out.append({"id": mid, "nom": mj.get("nom", "") or mid, "cle": mj.get("cle", ""), "dernier": last})
+    out.sort(key=lambda m: -m["dernier"])
+    return out
 
 
 def module_dir_for(pubkey):
@@ -1522,12 +1555,13 @@ class MeshWorker:
 
     # ------------------------------------------------------------------ BLE
     async def ble_scan(self):
+        usb = self.__dict__.pop("_usb_found", [])         # ports USB trouvés par scan_all
         st = await bt_state()
         if st in BT_MESSAGES:
             log.info("Recherche impossible : Bluetooth %s", st)
             self.post("status", text="Bluetooth indisponible — " + BT_MESSAGES[st].split(" :")[0].split(" (")[0])
             self.post("error", text=BT_MESSAGES[st])
-            self.post("scan", found=None)
+            self.post("scan", found=usb or None)
             return
         self.post("status", text="Recherche des modules Bluetooth (8 s)…")
         found = []
@@ -1554,11 +1588,34 @@ class MeshWorker:
             else:
                 log.exception("Scan")
                 self.post("error", text=f"Erreur pendant la recherche Bluetooth : {e}")
-            self.post("scan", found=None)
+            self.post("scan", found=usb or None)
             return
-        self.post("scan", found=found)
+        self.post("scan", found=found + usb)
         n = sum(1 for f in found if f["type"] != "autre")
         self.post("status", text=f"{n} module(s) MeshCore possible(s) trouvé(s)")
+
+    async def usb_scan(self):
+        """Ports série USB (modules MeshCore branchés au PC, firmware compagnon USB)."""
+        found = []
+        try:
+            from serial.tools import list_ports
+            for pinfo in list_ports.comports():
+                if pinfo.vid is None and not IS_MAC:          # ports non USB (série intégrée, Bluetooth…)
+                    continue
+                if IS_MAC and not pinfo.device.startswith("/dev/cu."):
+                    continue
+                desc = pinfo.description if pinfo.description and pinfo.description != "n/a" else pinfo.device
+                found.append({"adresse": "serial:" + pinfo.device, "nom": f"USB {pinfo.device} — {desc}",
+                              "rssi": None, "type": "usb"})
+        except Exception as e:
+            log.info("Liste des ports USB : %s", e)
+        return found
+
+    async def scan_all(self):
+        """« Ajouter un module » : modules Bluetooth à portée + ports USB."""
+        usb = await self.usb_scan()
+        self._usb_found = usb
+        await self.ble_scan()
 
     # ------------------------------------------------ reconnexion automatique
     RETRY_SECONDS = 60
@@ -1606,7 +1663,7 @@ class MeshWorker:
         while True:
             delay = self.RETRY_SECONDS
             if self.want and self.target and not self.is_connected():
-                st = await bt_state()
+                st = "ok" if str(self.target).startswith("serial:") else await bt_state()
                 if st in BT_MESSAGES:
                     # Bluetooth coupé : on surveille toutes les 5 s pour reconnecter dès son retour
                     if st != last_bt:
@@ -1789,7 +1846,11 @@ class MeshWorker:
             return
         name = info.get("name", "")
         mid, path = module_dir_for(pub)
+        liaison = {"adresse": address, "appareil": (self.cfg or {}).get("appareil", "") or address}
         if os.path.normcase(path) == os.path.normcase(DATA_DIR):
+            if MODULE_INFO.get("connexion") != liaison:
+                MODULE_INFO["connexion"] = liaison
+                save_config(self.cfg)
             nu = self.cfg.setdefault("noms_utilises", [])
             if MODULE_INFO.get("nom") != name or (name and name not in nu):   # le module a changé de nom
                 MODULE_INFO["nom"] = name
@@ -1828,7 +1889,7 @@ class MeshWorker:
                 cfg.pop(k, None)
         set_data_dir(path)
         MODULE_INFO.clear()
-        MODULE_INFO.update({"id": mid, "nom": name, "cle": pub})
+        MODULE_INFO.update({"id": mid, "nom": name, "cle": pub, "connexion": liaison})
         cfg["module_courant"] = mid
         if migrate:
             cfg.pop("donnees_anciennes_adresse", None)
@@ -1838,20 +1899,61 @@ class MeshWorker:
         if name and name not in cfg.setdefault("noms_utilises", []):
             cfg["noms_utilises"].append(name)
         save_config(cfg)
-        # 4. recharger les données de ce module
+        self._reload_module_data(mid, name, pub, " (anciennes données reprises)" if migrate else "")
+
+    def _reload_module_data(self, mid, name, pub, note="", view=False):
+        """4. recharger les données du module dont le dossier vient d'être choisi."""
         store = Store(LOG_DIR)
         store.load(name)
         self.store = store
-        self.nb = Neighbours(cfg.get("hash_octets", 2))
+        self.nb = Neighbours(self.cfg.get("hash_octets", 2))
         self.scan = ChannelScanner()
-        self.scan.refused = set(cfg.get("canaux_refuses", []))
+        self.scan.refused = set(self.cfg.get("canaux_refuses", []))
         self.radio = RadioLog(self)
-        log.info("Module %s (%s) : données de modules\\%s%s", name, pub[:8], mid,
-                 " (anciennes données reprises)" if migrate else "")
-        self.post("module_switched", store=store, mid=mid, name=name)
+        log.info("Module %s (%s) : données de modules\\%s%s%s", name, (pub or "")[:8], mid, note,
+                 " — consultation (non connecté)" if view else "")
+        self.post("module_switched", store=store, mid=mid, name=name, view=view)
+
+    async def view_module(self, mid):
+        """Consultation sans connexion : charge les données d'un autre profil (modules/<mid>) pour relire
+        ses messages. Refusé si un module est connecté (ses données doivent rester les siennes)."""
+        if self.is_connected():                   # pendant une recherche (module introuvable) : permis
+            self.post("status", text="Déconnecte d'abord le module pour consulter un autre profil.")
+            return
+        path = os.path.join(MODULES_DIR, mid)
+        if not os.path.isdir(path):
+            return
+        if os.path.normcase(path) == os.path.normcase(DATA_DIR):
+            self.post("module_switched", store=self.store, mid=mid, name=MODULE_INFO.get("nom", ""), view=True)
+            return
+        cfg = self.cfg
+        self.nb.save(force=True)                  # données du profil affiché jusqu'ici
+        self.scan.save(force=True)
+        self.radio.save(force=True)
+        save_config(cfg)
+        mj = read_module_json(path)
+        reglages = secrets_fichier(mj.get("reglages", {}), tc_commun.debrouiller)
+        for k in MODULE_KEYS:
+            v = reglages.get(k, DEFAULT_CONFIG.get(k))
+            cfg[k] = json.loads(json.dumps(v)) if v is not None else None
+            if v is None:
+                cfg.pop(k, None)
+        if not isinstance(cfg.get("lus"), dict):
+            cfg["lus"] = {}
+        set_data_dir(path)
+        name, pub = mj.get("nom", "") or mid, mj.get("cle", "")
+        MODULE_INFO.clear()
+        MODULE_INFO.update({"id": mid, "nom": name, "cle": pub})
+        if mj.get("connexion"):
+            MODULE_INFO["connexion"] = mj["connexion"]
+        cfg["module_courant"] = mid
+        save_config(cfg)
+        self._reload_module_data(mid, name, pub, view=True)
 
     async def _try_connect(self, target):
         await self._close_mc()
+        if str(target).startswith("serial:"):
+            return await self._try_connect_serial(target)
         pin = (str((self.cfg or {}).get("pin_ble") or "").strip() or None) if IS_LINUX else None
         if IS_LINUX and not pin:
             # Linux : un module MeshCore demande un code PIN au premier appairage. Sans PIN, BlueZ ouvre
@@ -1892,6 +1994,10 @@ class MeshWorker:
             except Exception:
                 pass
             return False
+        return await self._after_connect(mc, target)
+
+    async def _after_connect(self, mc, target):
+        """Suite commune après ouverture du lien (Bluetooth ou USB)."""
         self.mc = mc
         try:
             await self.switch_module(mc.self_info or {}, target)
@@ -1952,6 +2058,31 @@ class MeshWorker:
         asyncio.ensure_future(self.regions_voisins_loop())
         self.post("status", text=f"Connecté à {name} — {datetime.datetime.now():%H:%M:%S}")
         return True
+
+    async def _try_connect_serial(self, target):
+        """Module branché en USB (port série) : même suite que pour le Bluetooth une fois ouvert."""
+        port = target[len("serial:"):]
+        self.post("status", text=f"Connexion USB à {port}…")
+        log.info("Connexion USB à %s", port)
+        try:
+            mc = await asyncio.wait_for(MeshCore.create_serial(port, 115200, auto_reconnect=False), timeout=25)
+        except asyncio.TimeoutError:
+            log.warning("Délai de connexion USB dépassé (%s)", port)
+            return False
+        except Exception as e:
+            log.warning("Connexion USB impossible : %s (%s)", e, type(e).__name__)
+            self.post("status", text=f"Connexion USB impossible ({port}) : {e}")
+            return False
+        if mc is None or not (getattr(mc, "self_info", None) or {}).get("public_key"):
+            log.warning("Port %s : pas de réponse d'un module MeshCore compagnon", port)
+            self.post("status", text=f"{port} : pas de réponse d'un module MeshCore (firmware compagnon USB ?)")
+            try:
+                if mc is not None:
+                    await mc.disconnect()
+            except Exception:
+                pass
+            return False
+        return await self._after_connect(mc, target)
 
     def find_path(self, p, raw_text):
         """Retrouve dans le journal radio le chemin (liste des répéteurs) d'un message de canal."""
@@ -3488,14 +3619,21 @@ class App:
         # --- barre du haut
         top = ttk.Frame(root, padding=6)
         top.pack(fill="x")
-        ttk.Label(top, text="Module :").pack(side="left")
         self.dev_var = tk.StringVar(value=self.device_label())
-        ttk.Label(top, textvariable=self.dev_var, width=34, relief="sunken").pack(side="left", padx=4)
-        self.conn_frame = ttk.Frame(top)          # boutons de connexion (affichés selon l'état)
-        self.conn_frame.pack(side="left")
+        self.liaison_win = None
+        self.btn_liaison = ttk.Button(top, text="Liaison module…", command=lambda: LiaisonWindow.open(self))
+        self.btn_liaison.pack(side="left")
+        ttk.Separator(top, orient="vertical").pack(side="left", fill="y", padx=(8, 2))
+        Tooltip(self.btn_liaison, "Modules (profils) de ce PC : choisir, connecter, déconnecter, ajouter.\n"
+                                  "Le module affiché est dans le titre et en bas à gauche.")
+        self.conn_frame = ttk.Frame(top)          # anciens boutons de connexion (gardés, non affichés)
         self.btn_scan = ttk.Button(self.conn_frame, text="Rechercher…", command=self.on_scan)
         self.btn_connect = ttk.Button(self.conn_frame, text="Connecter", command=self.on_connect)
         self.btn_disconnect = ttk.Button(self.conn_frame, text="Déconnecter", command=self.on_disconnect)
+        self.btn_view = ttk.Button(self.conn_frame, text="Consulter…", command=self.open_profiles)
+        Tooltip(self.btn_view, "Sans module connecté : relire les messages d'un autre module (profil).\n"
+                               "Chaque module a ses propres données (dossier modules\\xxxx).")
+        self.viewing = False
         self.set_conn_buttons(False)
         ttk.Button(top, text="Voisins…", command=self.open_nb).pack(side="left", padx=(8, 2))
         ttk.Button(top, text="Radio…", command=self.open_radio).pack(side="left", padx=2)
@@ -3513,7 +3651,8 @@ class App:
         # --- barre d'état du bas
         bottombar = ttk.Frame(root, padding=(6, 0, 6, 3))
         bottombar.pack(side="bottom", fill="x")
-        ttk.Label(bottombar, textvariable=self.status_var, foreground="#555").pack(side="left")
+        self.status_lbl = ttk.Label(bottombar, textvariable=self.status_var, foreground="#555")
+        self.status_lbl.pack(side="left")
         ttk.Label(bottombar, text="   ·   ", foreground="#aaa").pack(side="left")
         self.tcp_var = tk.StringVar(value="")
         ttk.Label(bottombar, textvariable=self.tcp_var, foreground="#777").pack(side="left")
@@ -3665,6 +3804,8 @@ class App:
         if self.cfg.get("adresse"):
             # reprend automatiquement la dernière liaison qui a fonctionné
             root.after(300, self.on_connect)
+        elif not list_module_profiles():           # premier lancement : choisir / ajouter un module
+            root.after(600, lambda: LiaisonWindow.open(self))
         if "--reduit" in sys.argv:          # lancé par Windows à l'ouverture de session
             root.after(500, root.iconify)
         try:                                # dossier déplacé : remettre à jour le lancement automatique
@@ -3777,10 +3918,11 @@ class App:
                 and self.root.state() == "iconic"):
             self.root.withdraw()
 
-    def close_secondary(self):
+    def close_secondary(self, keep_liaison=False):
         """Fenêtre principale réduite : fermer toutes les fenêtres secondaires (avec leur propre
         bouton de fermeture, pour qu'elles enregistrent ce qu'il faut, ex. une note)."""
-        for top in [w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel)]:
+        lw = getattr(self.liaison_win, "win", None) if keep_liaison and self.liaison_win else None
+        for top in [w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel) and w is not lw]:
             try:
                 for sub in [x for x in top.winfo_children() if isinstance(x, tk.Toplevel)]:
                     self._close_top(sub)
@@ -3876,6 +4018,8 @@ class App:
         on_module = bool(e and (e["idx"] is not None or e.get("pv")))
         self.btn_send.configure(state="normal" if (self.connected and on_module) else "disabled")
         self.btn_add.configure(state="normal" if self.connected else "disabled")
+        if hasattr(self, "btn_view"):
+            self.btn_view.configure(state="disabled" if self.connected else "normal")
         self.update_hint(e)
 
     def update_hint(self, e):
@@ -4146,7 +4290,7 @@ class App:
 
     def resend(self, m):
         if not self.connected:
-            messagebox.showinfo("TiltoCore", "Module non connecté.")
+            self.warn("Module non connecté : « Liaison module… » pour le connecter.")
             return
         self.worker.submit(self.worker.resend_private(m))
 
@@ -4485,16 +4629,86 @@ class App:
         """Connecté (ou en cours de connexion) : seul « Déconnecter » est affiché."""
         for b in (self.btn_scan, self.btn_connect, self.btn_disconnect):
             b.pack_forget()
-        shown = (self.btn_disconnect,) if auto_on else (self.btn_scan, self.btn_connect)
+        # « Consulter… » reste là pendant la recherche automatique (module introuvable : on relit ses messages)
+        shown = (self.btn_disconnect, self.btn_view) if auto_on else (self.btn_scan, self.btn_connect, self.btn_view)
         for b in shown:
             b.configure(state="normal")
             b.pack(side="left", padx=2)
+        self.btn_view.configure(state="disabled" if getattr(self, "connected", False) else "normal")
 
     # ------------------------------------------------------------ actions
     def on_scan(self):
         self.btn_scan.configure(state="disabled")
         self.btn_connect.configure(state="disabled")
         self.worker.submit(self.worker.ble_scan())
+
+    def liaison_refresh(self):
+        w = self.liaison_win
+        if w is not None:
+            try:
+                w.refresh()
+            except tk.TclError:
+                self.liaison_win = None
+
+    def warn(self, text):
+        """Message d'erreur sans boîte bloquante : barre d'état en rouge pendant 10 s."""
+        self.status_var.set(text)
+        try:
+            self.status_lbl.configure(foreground="#c00000")
+            if getattr(self, "_warn_job", None):
+                self.root.after_cancel(self._warn_job)
+            self._warn_job = self.root.after(10000, lambda: self.status_lbl.configure(foreground="#555"))
+        except (tk.TclError, AttributeError):
+            pass
+
+    def open_profiles(self):
+        """Choix d'un profil (module) à consulter sans connexion."""
+        if self.connected:
+            messagebox.showinfo("TiltoCore", "Déconnecte d'abord le module pour consulter un autre profil.",
+                                parent=self.root)
+            return
+        profs = list_module_profiles()
+        if not profs:
+            messagebox.showinfo("TiltoCore", "Aucun profil enregistré pour l'instant.", parent=self.root)
+            return
+        if reuse_window(self, ("profils",)):
+            return
+        w = tk.Toplevel(self.root)
+        register_window(self, ("profils",), w)
+        w.title("TiltoCore — consulter un profil")
+        w.transient(self.root)
+        ttk.Label(w, padding=(10, 10, 10, 4), wraplength=520, justify="left", text=(
+            "Relire les messages d'un module sans le connecter. Chaque module a ses propres données "
+            "(historique, voisins, radio…). À la connexion d'un module, TiltoCore reprend automatiquement "
+            "ses données à lui.")).pack(anchor="w")
+        f = ttk.Frame(w, padding=(10, 0, 10, 0))
+        f.pack(fill="both", expand=True)
+        t = ttk.Treeview(f, columns=("nom", "id", "dernier"), show="headings", height=min(10, len(profs)),
+                         selectmode="browse")
+        for c, txt, wd in (("nom", "Module", 240), ("id", "Dossier", 80), ("dernier", "Dernier message", 150)):
+            t.heading(c, text=txt)
+            t.column(c, width=wd, anchor="w" if c == "nom" else "center")
+        cur = MODULE_INFO.get("id")
+        for p in profs:
+            last = datetime.datetime.fromtimestamp(p["dernier"]).strftime("%Y-%m-%d %H:%M") if p["dernier"] else "—"
+            t.insert("", "end", iid=p["id"], values=(p["nom"] + ("   (affiché)" if p["id"] == cur else ""),
+                                                      p["id"], last))
+        if cur in t.get_children():
+            t.selection_set(cur)
+        t.pack(fill="both", expand=True)
+
+        def go(_e=None):
+            sel = t.selection()
+            if not sel:
+                return
+            w.destroy()
+            self.status_var.set("Chargement du profil…")
+            self.worker.submit(self.worker.view_module(sel[0]))
+        t.bind("<Double-1>", go)
+        bf = ttk.Frame(w, padding=10)
+        bf.pack(fill="x")
+        ttk.Button(bf, text="Fermer", command=w.destroy).pack(side="right")
+        ttk.Button(bf, text="Consulter", command=go).pack(side="right", padx=4)
 
     def choose_device(self, found):
         if not self.worker.want:
@@ -4564,7 +4778,7 @@ class App:
     def on_connect(self):
         target = self.cfg.get("adresse")
         if not target:
-            self.on_scan()
+            LiaisonWindow.open(self, scan=True)
             return
         self.worker.submit(self.worker.start_auto(target))
 
@@ -4630,7 +4844,7 @@ class App:
     def install_channel(self, name, secret_hex=None, region=None):
         """Installe un canal sur le module (nom #…, ou nom + clé d'un lien de partage)."""
         if not self.connected:
-            messagebox.showinfo("TiltoCore", "Le module n'est pas connecté.")
+            self.warn("Module non connecté : « Liaison module… » pour le connecter.")
             return False
         slot = self.free_slot()
         if slot is None:
@@ -5467,14 +5681,24 @@ class App:
             if self.settings_win and self.settings_win.win.winfo_exists():
                 self.settings_win.obs_state.configure(text=d["text"])
         elif kind == "module_switched":
-            self.close_secondary()
+            self.close_secondary(keep_liaison=True)     # fenêtres du module précédent (pas « Liaison »)
             self.store = d["store"]
             self.cur = None
+            self.viewing = bool(d.get("view"))
+            if self.viewing:                      # consultation : rien du module précédent ne doit rester
+                self.channels = []
+                self.channels_loaded = False
+                self.my_name = self.cfg.get("mon_nom") or d["name"]
             self.redraw_list()
             k = self.pick_default()
             if k:
                 self.show_channel(k)
-            self.status_var.set(f"Données du module {d['name']} (dossier modules\\{d['mid']})")
+            if self.viewing:
+                self.status_var.set(f"Consultation de {d['name']} (non connecté) — dossier modules\\{d['mid']}")
+                self.root.title(f"TiltoCore {VERSION} — consultation de {d['name']} (non connecté)  [{d['mid']}]")
+            else:
+                self.status_var.set(f"Données du module {d['name']} (dossier modules\\{d['mid']})")
+            self.liaison_refresh()
             self.root.after(3000, lambda: self.link_tick(again=False))
         elif kind == "archives_done":
             self.status_var.set("Nettoyage des archives : " + d["text"])
@@ -5514,7 +5738,7 @@ class App:
         elif kind == "tcp":
             self.tcp_var.set(d["text"])
         elif kind == "scan":
-            self.choose_device(d["found"])
+            LiaisonWindow.open(self).show_found(d["found"])
         elif kind == "status":
             self.status_var.set(d["text"])
         elif kind == "notify":
@@ -5529,6 +5753,7 @@ class App:
                 messagebox.showerror("TiltoCore", d["text"])
         elif kind == "auto":
             self.set_conn_buttons(d["on"])
+            self.liaison_refresh()
         elif kind == "link":
             up = d["up"]
             if up:
@@ -5537,6 +5762,8 @@ class App:
                     self.cfg["mon_nom"] = self.my_name
                     save_config(self.cfg)
             self.connected = up
+            if up:
+                self.viewing = False
             self.update_buttons()
             mid = MODULE_INFO.get("id")
             if up and d.get("renamed"):
@@ -5544,6 +5771,7 @@ class App:
             self.root.title(f"TiltoCore {VERSION}" + (f" — {self.my_name}" if up else " — déconnecté")
                             + (f"  [{mid}]" if mid else ""))
             self.update_tray()
+            self.liaison_refresh()
         elif kind == "channels":
             self.channels = d["channels"]
             self.channels_loaded = True

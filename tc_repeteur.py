@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.9.2 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.10.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -482,9 +482,14 @@ class RepeaterAdminWindow:
     def ui(self, fn):
         self.app.ui_queue.put(("call", {"fn": fn}))
 
+    def not_connected(self):
+        """Module non connecté : message en rouge dans le terminal (pas de boîte bloquante)."""
+        self.write("Module non connecté : « Liaison module… » (fenêtre principale) pour le connecter.\n", "err")
+        self.app.warn("Module non connecté : « Liaison module… » pour le connecter.")
+
     def login(self):
         if not self.app.connected:
-            messagebox.showinfo("TiltoCore", "Module non connecté.", parent=self.win)
+            self.not_connected()
             return
         pwd = self.pwd.get()
         self.state.configure(text="connexion en cours…", foreground="#555")
@@ -564,7 +569,7 @@ class RepeaterAdminWindow:
         if not line:
             return
         if not self.app.connected:
-            messagebox.showinfo("TiltoCore", "Module non connecté.", parent=self.win)
+            self.not_connected()
             return
         if not self.history or self.history[-1] != line:
             self.history.append(line)
@@ -888,7 +893,7 @@ class RepeaterAdminWindow:
         """Lire l'info propriétaire : en admin par « get owner.info » ; sinon demande connectée (invité) ou
         anonyme (voisin direct, sans connexion). Mémorisée dans la fiche du répéteur."""
         if not self.app.connected:
-            messagebox.showinfo("TiltoCore", "Module non connecté.", parent=self.win)
+            self.not_connected()
             return
         if self.admin:
             self.run("get owner.info")
@@ -1059,7 +1064,7 @@ class RepeaterAdminWindow:
     def read_regions(self):
         """Affiche l'arbre des régions du répéteur, avec flood.max.unscoped sur la ligne « * »."""
         if not self.app.connected:
-            messagebox.showinfo("TiltoCore", "Module non connecté.", parent=self.win)
+            self.not_connected()
             return
         self.write("> region\n", "cmd")
         w = self.app.worker
@@ -1098,7 +1103,7 @@ class RepeaterAdminWindow:
     def adverts(self):
         """Annonces du répéteur : 0 saut (voisins directs), puis 3 s après, flood (tout le réseau)."""
         if not self.app.connected:
-            messagebox.showinfo("TiltoCore", "Module non connecté.", parent=self.win)
+            self.not_connected()
             return
         self.write("> annonces (0 saut, puis flood)\n", "cmd")
         w = self.app.worker
@@ -1117,7 +1122,7 @@ class RepeaterAdminWindow:
     def run_sequence(self, cmds, title="modèle de région"):
         """Envoie plusieurs commandes l'une après l'autre (attend chaque réponse)."""
         if not self.app.connected:
-            messagebox.showinfo("TiltoCore", "Module non connecté.", parent=self.win)
+            self.not_connected()
             return
         self.write(f"> {title} ({len(cmds)} commandes)\n", "cmd")
         w = self.app.worker
@@ -1334,6 +1339,11 @@ class RepeaterNeighboursWindow:
         ttk.Button(top, text="Fermer", command=w.destroy).pack(side="right")
         self.btn = ttk.Button(top, text="Actualiser", command=self.load)
         self.btn.pack(side="right", padx=4)
+        self.btn_adv = ttk.Button(top, text="Annonces", command=self.adverts)
+        self.btn_adv.pack(side="right", padx=4)
+        Tooltip(self.btn_adv, "Le répéteur s'annonce : d'abord à ses voisins directs (0 saut), puis 3 s après "
+                              "à tout le réseau (flood).\nConnexion administrateur au répéteur nécessaire. "
+                              "« Actualiser » ensuite pour voir les voisins qui répondent.")
         f = ttk.Frame(w, padding=8)
         f.pack(fill="both", expand=True)
         self.tree = ttk.Treeview(f, columns=[c[0] for c in self.COLS], show="headings")
@@ -1350,6 +1360,58 @@ class RepeaterNeighboursWindow:
             "de leur dernier paquet reçu par le répéteur. Double-clic : fiche du nœud (si TiltoCore le "
             "connaît).")).pack(anchor="w")
         self.load()
+
+    def adverts(self):
+        """Comme le bouton « Annonces » de la configuration : advert.zerohop, 3 s, advert (flood)."""
+        if not self.app.connected:
+            self.info.configure(text="Module non connecté.", foreground="#c00000")
+            return
+        adm = (self.app.__dict__.get("detail_wins") or {}).get(("admin", self.key))
+        try:
+            if adm is not None and adm.win.winfo_exists():   # fenêtre de configuration ouverte : même action
+                adm.adverts()                                  # (réponses dans son terminal)
+        except (tk.TclError, AttributeError):
+            adm = None
+        self.btn_adv.configure(state="disabled")
+        self.info.configure(text="Annonces : 0 saut…", foreground="#555")
+        w = self.app.worker
+
+        async def seq():
+            res = []
+            for i, c in enumerate(("advert.zerohop", "advert")):
+                if i:
+                    await asyncio.sleep(3)
+                    self.app.ui_queue.put(("call", {"fn": lambda: self._adv_state("Annonces : flood…")}))
+                res.append(await w.admin_cmd(self.key, c, self.name, self.typ))
+            return res
+        if adm is not None:                       # la fenêtre de configuration envoie déjà les commandes
+            self.win.after(3500, lambda: self._adv_done(None))
+            return
+        fut = w.submit(seq())
+        fut.add_done_callback(lambda f: self.app.ui_queue.put(
+            ("call", {"fn": lambda: self._adv_done(f.result() if not f.exception() else [f"Erreur : {f.exception()}"])})))
+        log.info("Annonces 0 saut puis flood demandées au répéteur %s (fenêtre Voisins)", self.name)
+
+    def _adv_state(self, txt):
+        try:
+            self.info.configure(text=txt, foreground="#555")
+        except tk.TclError:
+            pass
+
+    def _adv_done(self, res):
+        try:
+            self.btn_adv.configure(state="normal")
+            if res is None:
+                self.info.configure(text="Annonces envoyées (réponses dans le terminal de la configuration). "
+                                         "Actualise dans quelques secondes.", foreground="#1a7f37")
+            elif any(str(r).startswith("Erreur") for r in res):
+                self.info.configure(text="Annonces : " + next(str(r) for r in res if str(r).startswith("Erreur")),
+                                    foreground="#c00000")
+            else:
+                self.info.configure(text="Annonces envoyées (0 saut puis flood). Actualise dans quelques secondes.",
+                                    foreground="#1a7f37")
+        except tk.TclError:
+            pass
 
     def load(self):
         if not self.app.connected:

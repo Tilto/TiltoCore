@@ -96,7 +96,7 @@ de modèles de région partagées via ce dépôt, mise à jour de TiltoCore int�
 2. Double-clic sur `Installer.bat` (une seule fois). Il cherche un Python 3.10 à 3.13 ; s'il n'y en a
    pas, il installe Python 3.12 tout seul (winget). Il crée l'environnement, installe les librairies
    testées et met un raccourci « TiltoCore » sur le bureau.
-3. Lance **TiltoCore**, clique « Rechercher… » et choisis ton module.
+3. Lance **TiltoCore** : dans « Liaison module », clique « Ajouter un module… » et choisis ton module.
 
 ### Linux (Debian, Ubuntu, Raspberry Pi OS…)
 
@@ -129,7 +129,8 @@ fichiers séparés du même dossier : `tc_commun.py` (base commune), `tc_carte.p
 clés privées), `tc_firmware.py` (mise à jour firmware, DFU), `tc_localites.py`, `tc_mqtt.py`
 (observateur MQTT), `tc_repeteur.py` (administration d'un répéteur), `tc_reglages.py` (réglages),
 `tc_fiches.py` (fiche d'un nœud, voisins, mon nœud), `tc_outils.py` (fenêtre Outils),
-`tc_radio.py` (détection des canaux, noms, journal radio) et `tc_fenetres.py` (fenêtres secondaires).
+`tc_radio.py` (détection des canaux, noms, journal radio), `tc_fenetres.py` (fenêtres secondaires)
+et `tc_liaison.py` (liaison module : profils, connexion Bluetooth / USB).
 Chaque fichier indique dans son en-tête la version de TiltoCore dont il fait partie.
 
 ## Licence

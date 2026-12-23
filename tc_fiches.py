@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.9.2 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.10.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -1040,10 +1040,15 @@ class NeighboursWindow:
                 url = f"https://www.google.com/maps?q={lat},{lon}"
             self.app.open_url(url)
 
+    def not_connected(self):
+        """Module non connecté : message dans la fenêtre et en rouge en bas de la fenêtre principale."""
+        self.info.set("Module non connecté : « Liaison module… » (fenêtre principale) pour le connecter.")
+        self.app.warn("Module non connecté : « Liaison module… » pour le connecter.")
+
     def advert(self, flood):
         """Envoie l'annonce de ton nœud : 0 saut (voisins directs) ou flood (relayée dans tout le réseau)."""
         if not self.app.connected:
-            messagebox.showinfo("TiltoCore", "Module non connecté.", parent=self.win)
+            self.not_connected()
             return
         self.info.set("Envoi de l'annonce…")
         fut = self.app.worker.submit(self.app.worker.console("floodadv" if flood else "advert"))
@@ -1060,7 +1065,7 @@ class NeighboursWindow:
     def advert_both(self):
         """M'annoncer : annonce 0 saut (voisins directs), puis annonce flood (tout le réseau)."""
         if not self.app.connected:
-            messagebox.showinfo("TiltoCore", "Module non connecté.", parent=self.win)
+            self.not_connected()
             return
         self.info.set("Annonce 0 saut, puis flood…")
         w = self.app.worker
@@ -1083,7 +1088,7 @@ class NeighboursWindow:
 
     def read_contacts(self):
         if not self.app.connected:
-            messagebox.showinfo("TiltoCore", "Le module n'est pas connecté.", parent=self.win)
+            self.not_connected()
             return
         self.info.set("Lecture des contacts du module…")
         self.app.worker.submit(self.app.worker.read_contacts())
