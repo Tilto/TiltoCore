@@ -1,6 +1,6 @@
 # TiltoCore
 
-Application Windows et Linux pour **MeshCore** : elle se connecte en Bluetooth à un module compagnon
+Application Windows, Linux et macOS pour **MeshCore** : elle se connecte en Bluetooth à un module compagnon
 MeshCore et permet de lire et d'écrire sur les canaux, de suivre les voisins et les relais,
 et d'administrer les répéteurs à distance.
 
@@ -9,7 +9,7 @@ Un projet [Tchiniss.net](https://tchiniss.net/) — Tilto / Pascal Duc.
 ## Fonctions principales
 
 - Messages sur les canaux (# publics, canaux privés), détection des canaux inconnus,
-  canaux `#nom` cliquables, notifications Windows
+  canaux `#nom` cliquables, notifications du système
 - Messages privés avec accusé de réception et renvoi
 - Voisins directs et nœuds entendus, chemins des messages avec distances,
   relais d'où un compagnon émet, émetteurs passés par un relais, notes par nœud
@@ -52,6 +52,16 @@ Un projet [Tchiniss.net](https://tchiniss.net/) — Tilto / Pascal Duc.
 2. Lance **TiltoCore** depuis le menu des applications (ou `./lancer.sh`).
 3. Si le module demande un code PIN Bluetooth : Réglages > MeshCore > Code PIN Bluetooth.
 
+## Installation (macOS 11 ou plus récent — à tester)
+
+1. Installe Python 3.10+ depuis [python.org](https://www.python.org/downloads/macos/)
+   (« macOS 64-bit universal2 installer », il contient tkinter). Avec Homebrew :
+   `brew install python python-tk`.
+2. Décompresse le zip, puis double-clic sur `installer_mac.command` (si macOS refuse :
+   clic droit > Ouvrir). Il crée l'environnement, installe les librairies et crée
+   l'application **TiltoCore** dans `~/Applications`.
+3. Lance **TiltoCore** (Launchpad / Spotlight) et autorise l'accès au Bluetooth.
+
 Le mode d'emploi complet est dans [LISEZMOI.txt](LISEZMOI.txt).
 
 ## Fichiers du programme
@@ -60,7 +70,8 @@ Le mode d'emploi complet est dans [LISEZMOI.txt](LISEZMOI.txt).
 fichiers séparés du même dossier : `tc_commun.py` (base commune), `tc_carte.py` (carte MeshCore,
 clés privées), `tc_firmware.py` (mise à jour firmware, DFU), `tc_localites.py`, `tc_mqtt.py`
 (observateur MQTT), `tc_repeteur.py` (administration d'un répéteur), `tc_reglages.py` (réglages)
-`tc_fiches.py` (fiche d'un nœud, voisins, mon nœud) et `tc_outils.py` (fenêtre Outils).
+`tc_fiches.py` (fiche d'un nœud, voisins, mon nœud), `tc_outils.py` (fenêtre Outils),
+`tc_radio.py` (détection des canaux, noms, journal radio) et `tc_fenetres.py` (fenêtres secondaires).
 
 ## Licence
 

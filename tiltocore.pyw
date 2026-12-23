@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
 """
-TiltoCore 1.9.0 — messages des canaux # et conversations privées d'un module MeshCore Companion
-en Bluetooth (BLE), depuis Windows ou Linux.
+TiltoCore 1.9.1 — messages des canaux # et conversations privées d'un module MeshCore Companion
+en Bluetooth (BLE), depuis Windows, Linux ou macOS.
 
-Fichier à lancer : Lancer.bat (Windows) ou lancer.sh (Linux). Il va avec les modules séparés tc_*.py
-du même dossier et de la même version (liste : MODULES_SEPARES dans tc_commun.py).
-Dépendances : requirements.txt (meshcore, bleak…), installées par Installer.bat (Windows) ou
-installer.sh (Linux).
+Fichier à lancer : Lancer.bat (Windows), lancer.sh (Linux) ou l'application TiltoCore (macOS).
+Il va avec les modules séparés tc_*.py du même dossier et de la même version (liste : MODULES_SEPARES
+dans tc_commun.py). Dépendances : requirements.txt (meshcore, bleak…), installées par Installer.bat
+(Windows), installer.sh (Linux) ou installer_mac.command (macOS).
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 import asyncio
@@ -201,7 +201,7 @@ DEFAULT_CONFIG = {
     "mes_repeteurs": {},           # répéteurs où je me suis connecté en admin : {clé: nom} (publiés sur la carte)
 }
 PUBLIC_KEY = "8b3387e9c5cdea6ac9e5edbaa115cd72"
-VERSION = "1.9.0"
+VERSION = "1.9.1"
 LICENCE = "Creative Commons BY-NC-SA 4.0"
 LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.fr"
 AUTEUR = "Tilto / Pascal Duc"
@@ -829,6 +829,11 @@ def install_app_update(info, progress=lambda t: None):
                 continue
             shutil.copy2(new, cur + ".maj")
             os.replace(cur + ".maj", cur)
+            if not IS_WIN and f.endswith((".sh", ".command")):   # le zip ne garde pas le droit d'exécution
+                try:
+                    os.chmod(cur, 0o755)
+                except OSError:
+                    pass
         new_req = open(os.path.join(src, "requirements.txt"), encoding="utf-8").read() \
             if os.path.exists(os.path.join(src, "requirements.txt")) else old_req
     finally:
@@ -1390,13 +1395,16 @@ def _b64url(data):
 NUS_UUID = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"     # service série BLE des modules MeshCore
 BT_MESSAGES = {
     "off": "Le Bluetooth du PC est désactivé : active-le dans Paramètres > Bluetooth et appareils." if IS_WIN
+           else "Le Bluetooth du Mac est désactivé : active-le dans Réglages Système > Bluetooth." if IS_MAC
            else "Le Bluetooth du PC est désactivé : active-le (paramètres du bureau, ou « bluetoothctl power on »).",
     "absent": "Aucun adaptateur Bluetooth trouvé sur ce PC (ou il est désactivé dans le Gestionnaire "
               "de périphériques)." if IS_WIN else
               "Aucun adaptateur Bluetooth trouvé (ou service bluetooth arrêté : « sudo systemctl start bluetooth »).",
     "no_le": "L'adaptateur Bluetooth de ce PC ne gère pas le Bluetooth Low Energy (BLE) nécessaire "
              "aux modules MeshCore.",
-    "denied": "Windows refuse l'accès au Bluetooth à TiltoCore (Paramètres > Confidentialité > Radios).",
+    "denied": ("macOS refuse l'accès au Bluetooth : Réglages Système > Confidentialité et sécurité > Bluetooth, "
+               "autorise TiltoCore (ou Terminal s'il est lancé depuis le Terminal), puis relance TiltoCore.")
+              if IS_MAC else "Windows refuse l'accès au Bluetooth à TiltoCore (Paramètres > Confidentialité > Radios).",
 }
 
 
@@ -3115,10 +3123,23 @@ RUN_NAME = "TiltoCore"
 
 
 AUTOSTART_DESKTOP = os.path.join(os.path.expanduser("~"), ".config", "autostart", "tiltocore.desktop")
+AUTOSTART_PLIST = os.path.join(os.path.expanduser("~"), "Library", "LaunchAgents", "net.tchiniss.tiltocore.plist")
+
+
+def _plist_args(cmd):
+    """« "python" "script" --reduit » -> liste d'arguments."""
+    import shlex
+    return shlex.split(cmd)
+
+
+MAC_APP = os.path.join(os.path.expanduser("~"), "Applications", "TiltoCore.app")
 
 
 def autostart_command(reduced=True):
-    """Commande lancée à l'ouverture de session (pythonw du venv sous Windows, sans console)."""
+    """Commande lancée à l'ouverture de session (pythonw du venv sous Windows, sans console ; sous macOS
+    l'application TiltoCore créée par installer_mac.command, qui a l'autorisation Bluetooth)."""
+    if IS_MAC and os.path.isdir(MAC_APP):
+        return f'"/usr/bin/open" "{MAC_APP}"' + (" --args --reduit" if reduced else "")
     return f'"{venv_python(gui=True)}" "{os.path.abspath(__file__)}"' + (" --reduit" if reduced else "")
 
 
@@ -3132,7 +3153,17 @@ def desktop_entry(cmd, autostart=False):
 
 def autostart_get():
     """Commande enregistrée pour le démarrage de session (registre Run sous Windows,
-    ~/.config/autostart sous Linux), ou None."""
+    ~/.config/autostart sous Linux, ~/Library/LaunchAgents sous macOS), ou None."""
+    if IS_MAC:
+        try:
+            import plistlib
+            with open(AUTOSTART_PLIST, "rb") as f:
+                args = plistlib.load(f).get("ProgramArguments") or []
+            if len(args) < 2:
+                return None
+            return f'"{args[0]}" "{args[1]}"' + "".join(" " + a for a in args[2:])   # même forme que autostart_command
+        except Exception:
+            return None
     if IS_LINUX:
         try:
             with open(AUTOSTART_DESKTOP, encoding="utf-8") as f:
@@ -3151,6 +3182,20 @@ def autostart_get():
 
 
 def autostart_set(on, reduced=True):
+    if IS_MAC:
+        import plistlib
+        if on:
+            os.makedirs(os.path.dirname(AUTOSTART_PLIST), exist_ok=True)
+            with open(AUTOSTART_PLIST, "wb") as f:
+                plistlib.dump({"Label": "net.tchiniss.tiltocore", "ProgramArguments": _plist_args(autostart_command(reduced)),
+                               "WorkingDirectory": APP_DIR, "RunAtLoad": True, "ProcessType": "Interactive"}, f)
+        else:
+            try:
+                os.remove(AUTOSTART_PLIST)
+            except FileNotFoundError:
+                pass
+        log.info("Démarrage avec la session macOS : %s", autostart_command(reduced) if on else "désactivé")
+        return True
     if IS_LINUX:
         if on:
             os.makedirs(os.path.dirname(AUTOSTART_DESKTOP), exist_ok=True)
@@ -3265,7 +3310,9 @@ class Tray:
     """Icône TiltoCore dans la zone de notification de Windows."""
 
     def __init__(self, ui_queue):
-        self.ok = pystray is not None
+        # macOS : pystray exige le fil principal, déjà occupé par tkinter -> pas d'icône dans la barre des
+        # menus ; la fenêtre se réduit dans le Dock et les notifications passent par osascript.
+        self.ok = pystray is not None and not IS_MAC
         if not self.ok:
             return
         self.img = _tray_image(False)
@@ -3332,7 +3379,21 @@ class Tray:
             pass
 
     def notify(self, title, text):
-        """Notification : bulle Windows, ou notification du bureau sous Linux (notify-send)."""
+        """Notification : bulle Windows, notification du bureau sous Linux (notify-send), centre de
+        notifications sous macOS (osascript)."""
+        if IS_MAC:
+            try:
+                import subprocess
+
+                def q(t):
+                    return '"' + str(t).replace("\\", "\\\\").replace('"', '\\"') + '"'
+                subprocess.Popen(["osascript", "-e", f"display notification {q(text[:250])} with title "
+                                  f"{q('TiltoCore')} subtitle {q(title[:60])}"],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return True
+            except Exception as e:
+                log.info("Notification macOS : %s", e)
+                return False
         if not IS_WIN and shutil.which("notify-send") and \
                 not (self.ok and getattr(self.icon, "HAS_NOTIFICATION", False)):
             try:
@@ -5103,9 +5164,6 @@ class App:
         étant utilisés tant que TiltoCore tourne, la mise à jour se fait après sa fermeture."""
         import subprocess
         import tempfile
-        if not (IS_WIN or IS_LINUX):
-            messagebox.showinfo("TiltoCore", "Pas disponible sur ce système.")
-            return
         what = ("les librairies : " + ", ".join(packages)) if packages else \
             "les versions testées des librairies (requirements.txt)"
         if not messagebox.askyesno("TiltoCore", f"TiltoCore va se fermer pour installer {what}, puis redémarrer.\n\n"
@@ -5118,7 +5176,7 @@ class App:
         freeze = os.path.join(bak, f"librairies_avant_{datetime.datetime.now():%Y-%m-%d_%H%M}.txt")
         pip_args = ("--upgrade " + " ".join(packages)) if packages else \
             f'-r "{os.path.join(APP_DIR, "requirements.txt")}"'
-        if IS_LINUX:
+        if not IS_WIN:                               # Linux et macOS : script shell
             self.run_lib_update_linux(py, script, freeze, pip_args, what)
             return
         bat = os.path.join(tempfile.gettempdir(), "tiltocore_maj_librairies.bat")
@@ -5158,7 +5216,7 @@ class App:
         import subprocess
         import tempfile
         logf = os.path.join(APP_DIR, "sauvegardes", "maj_librairies.log")
-        sh = os.path.join(tempfile.gettempdir(), "tiltocore_maj_librairies.sh")
+        sh = os.path.join(tempfile.gettempdir(), "tiltocore_maj_librairies" + (".command" if IS_MAC else ".sh"))
         q = shlex.quote
         lines = [
             "#!/bin/sh", f"cd {q(APP_DIR)}",
@@ -5166,7 +5224,8 @@ class App:
             "sleep 5",
             f"{q(py)} -m pip freeze > {q(freeze)}",
             f"if ! {q(py)} -m pip install {pip_args}; then",
-            "  echo; echo \"ÉCHEC de la mise à jour. Relance installer.sh pour revenir aux versions testées.\"",
+            "  echo; echo \"ÉCHEC de la mise à jour. Relance " + ("installer_mac.command" if IS_MAC else "installer.sh")
+            + " pour revenir aux versions testées.\"",
             "  printf 'Appuie sur Entrée…'; read r",
             "fi",
             "echo 'Redémarrage de TiltoCore...'",
@@ -5183,7 +5242,9 @@ class App:
         term = next((t for t in ("x-terminal-emulator", "gnome-terminal", "konsole", "xfce4-terminal",
                                  "lxterminal", "mate-terminal", "xterm") if shutil.which(t)), None)
         try:
-            if term == "gnome-terminal":
+            if IS_MAC:                                # macOS : le script .command s'ouvre dans le Terminal
+                cmd = ["open", "-a", "Terminal", sh]
+            elif term == "gnome-terminal":
                 cmd = [term, "--", "sh", sh]
             elif term:
                 cmd = [term, "-e", f"sh {q(sh)}"] if term in ("xfce4-terminal", "lxterminal", "mate-terminal") \
@@ -5281,7 +5342,8 @@ class App:
         d.transient(self.root)
         d.resizable(False, False)
         where = ("dans la zone de notification (près de l'horloge)"
-                 if self.tray.ok and self.cfg.get("reduire_dans_zone_notif", True) else "dans la barre des tâches")
+                 if self.tray.ok and self.cfg.get("reduire_dans_zone_notif", True)
+                 else "dans le Dock" if IS_MAC else "dans la barre des tâches")
         ttk.Label(d, padding=(16, 14, 16, 6), justify="left", wraplength=380, text=(
             f"Réduire TiltoCore {where} ? Il reste connecté et continue de recevoir les messages.\n\n"
             "Ou quitter complètement l'application ?\n\n« Fermer les boîtes » ferme toutes les fenêtres "
@@ -5624,7 +5686,14 @@ def main():
         ttk.Style().theme_use("vista" if IS_WIN else "aqua" if IS_MAC else "clam")
     except Exception:
         pass
-    App(root)
+    app = App(root)
+    if IS_MAC:                      # macOS : Cmd+Q / menu « Quitter » et clic sur l'icône du Dock
+        try:
+            root.createcommand("tk::mac::Quit", app.on_close)
+            root.createcommand("tk::mac::ReopenApplication", app.show_window)
+            root.createcommand("tk::mac::ShowPreferences", app.open_settings)
+        except Exception:
+            log.exception("Commandes macOS")
     root.mainloop()
     if getattr(root, "_tilto_restart", False):
         relaunch()

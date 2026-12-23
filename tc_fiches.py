@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.9.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.9.1 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -1163,7 +1163,9 @@ class MyNodeWindow:
         self.when = ttk.Label(bar, foreground="#888")
         self.when.pack(side="left", padx=8)
         qr_f = ttk.LabelFrame(top, text="Mon contact", padding=6)
-        qr_f.pack(side="left", fill="y", padx=(8, 0))
+        qr_f.pack(side="right", fill="y", padx=(8, 0))   # placé avant les infos : jamais rogné
+        info_f.pack_forget()
+        info_f.pack(side="left", fill="both", expand=True)
         self.qr = ttk.Label(qr_f, text="")
         self.qr.pack()
         self.qr_txt = ttk.Label(qr_f, foreground="#888", justify="center",
@@ -1241,8 +1243,9 @@ class MyNodeWindow:
                              f"{dev.get('fw ver', '?')}" if dev else "?"),
                 ("Modèle", dev.get("model", "?") if dev else "?")]
         if bat:
-            mv = bat.get("level", 0)
-            b = f"{mv / 1000:.2f} V  (~{MeshWorker.battery_pct(mv)} %)"
+            mv = bat.get("level", 0) or 0
+            b = (f"{mv / 1000:.2f} V  (~{MeshWorker.battery_pct(mv)} %)" if mv >= 1000
+                 else "pas d'accu mesuré (alimenté par l'USB ?)")
             if bat.get("total_kb"):
                 b += f"   —   stockage {bat.get('used_kb', 0)} / {bat['total_kb']} Ko"
             rows.append(("Batterie", b))

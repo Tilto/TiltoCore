@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.9.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.9.1 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -64,7 +64,10 @@ class SettingsWindow:
         row(f, 1, "Notifier quand", ttk.Combobox(f, textvariable=qv, values=list(self.quand_labels.values()),
                                                  state="readonly", width=22),
             "« pas active » = une autre fenêtre a le focus")
-        row(f, 2, "Réduire", check(f, "reduire_dans_zone_notif", "ranger près de l'horloge quand on réduit"))
+        if IS_MAC:                                  # macOS : pas d'icône dans la barre des menus, réduit = Dock
+            row(f, 2, "Réduire", ttk.Label(f, text="dans le Dock (clic sur l'icône TiltoCore pour la rouvrir)"))
+        else:
+            row(f, 2, "Réduire", check(f, "reduire_dans_zone_notif", "ranger près de l'horloge quand on réduit"))
         row(f, 3, "Tri des messages", check(f, "tri_envoi", "par heure d'envoi (sinon de réception)"))
         row(f, 4, "Carte des positions", combo(f, "carte", ["google", "osm"]), "osm = OpenStreetMap")
         # démarrage avec Windows : l'état réel est celui du registre (HKCU\...\Run)
@@ -75,9 +78,9 @@ class SettingsWindow:
         sf = ttk.Frame(f)
         check(sf, "demarrage_windows", f"démarrer TiltoCore avec {OS_NAME if IS_WIN else 'la session'}").pack(
             side="left")
-        check(sf, "demarrage_reduit", "réduit près de l'horloge" if IS_WIN else "réduit").pack(side="left", padx=12)
-        row(f, 5, "Démarrage", sf, "à l'ouverture de ta session" if (IS_WIN or IS_LINUX)
-            else "pas disponible sur ce système")
+        check(sf, "demarrage_reduit", "réduit près de l'horloge" if IS_WIN else "réduit dans le Dock" if IS_MAC
+              else "réduit").pack(side="left", padx=12)
+        row(f, 5, "Démarrage", sf, "à l'ouverture de ta session")
 
         # ---- Réseau
         f = page("MeshCore")
@@ -502,7 +505,7 @@ class SettingsWindow:
             app.worker.submit(app.worker.obs.apply(merged))
         if any(cfg.get(k) != v for k, v in tcp_before.items()):
             app.start_tcp()
-        if IS_WIN or IS_LINUX:
+        if True:                                            # Windows, Linux et macOS
             want = bool(cfg.get("demarrage_windows"))
             cmd = autostart_command(bool(cfg.get("demarrage_reduit", True)))
             if (autostart_get() or "") != (cmd if want else ""):

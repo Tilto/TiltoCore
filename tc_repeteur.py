@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.9.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.9.1 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -360,8 +360,9 @@ class RepeaterAdminWindow:
                 self.need_admin.append(b)              # commandes CLI : administrateur
         for c in range(5):
             qf.columnconfigure(c, weight=1)
+        row0 = (len(acts) + 4) // 5            # lignes sous les boutons (leur nombre peut changer)
         lp = ttk.Frame(qf)
-        lp.grid(row=(len(acts) + 4) // 5, column=0, columnspan=5, sticky="w", pady=(4, 0))
+        lp.grid(row=row0, column=0, columnspan=5, sticky="w", pady=(4, 0))
         ttk.Label(lp, text="Détection de boucle :").pack(side="left")
         self.loop = tk.StringVar(value=self.app.cfg.get("loop_detect") or "moderate")
         self.loop_menu = tk.OptionMenu(lp, self.loop, "off", "minimal", "moderate", "strict",
@@ -375,7 +376,7 @@ class RepeaterAdminWindow:
         ttk.Label(lp, foreground="#888", text="(firmware 1.14+ ; jette les floods où son ID "
                                               "revient trop dans le chemin)").pack(side="left", padx=4)
         gp = ttk.Frame(qf)
-        gp.grid(row=3, column=0, columnspan=5, sticky="w", pady=(4, 0))
+        gp.grid(row=row0 + 1, column=0, columnspan=5, sticky="w", pady=(4, 0))
         ttk.Label(gp, text="Position GPS :").pack(side="left")
         self.gps = tk.Entry(gp, width=28, relief="solid", bd=1)
         self.gps.pack(side="left", padx=4)
@@ -386,7 +387,7 @@ class RepeaterAdminWindow:
             self.need_admin.append(b)
         ttk.Label(gp, foreground="#888", text="(lat, lon — vide = position du PC)").pack(side="left", padx=4)
         npf = ttk.Frame(qf)
-        npf.grid(row=4, column=0, columnspan=5, sticky="w", pady=(4, 0))
+        npf.grid(row=row0 + 2, column=0, columnspan=5, sticky="w", pady=(4, 0))
         ttk.Label(npf, text="Nom :").pack(side="left")
         self.new_name = tk.Entry(npf, width=34, relief="solid", bd=1)
         self.new_name.pack(side="left", padx=4)
@@ -607,7 +608,7 @@ class RepeaterAdminWindow:
                 return
             self.send_position(ll)
             return
-        self.write(f"> position du PC (localisation {'Windows' if IS_WIN else 'GeoClue'})…\n", "cmd")
+        self.write(f"> position du PC (localisation {'Windows' if IS_WIN else 'macOS' if IS_MAC else 'GeoClue'})…\n", "cmd")
 
         def work():
             try:

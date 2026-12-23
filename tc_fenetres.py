@@ -3,7 +3,7 @@ paquets radio, notes, positions (PC, distances), bulles d'aide (Tooltip), liens 
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.9.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.9.1 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -578,6 +578,8 @@ def pc_position(timeout=15):
     Renvoie (lat, lon) ou lève RuntimeError avec un message clair."""
     if IS_LINUX:
         return pc_position_linux(timeout)
+    if IS_MAC:
+        return pc_position_mac(timeout)
     if not IS_WIN:
         raise RuntimeError("position du PC non disponible sur ce système : tape-la dans le champ")
     import subprocess
@@ -623,6 +625,30 @@ def pc_position_linux(timeout=15):
     if not (lat and lon):
         raise RuntimeError("position du PC inconnue (GeoClue sans réponse ou localisation désactivée)")
     return float(lat.group(1).replace(",", ".")), float(lon.group(1).replace(",", "."))
+
+
+def pc_position_mac(timeout=15):
+    """macOS : position par CoreLocationCLI (brew install corelocationcli), si présent."""
+    import subprocess
+    tool = shutil.which("CoreLocationCLI") or next((p for p in ("/opt/homebrew/bin/CoreLocationCLI",
+                                                                "/usr/local/bin/CoreLocationCLI") if os.path.exists(p)), None)
+    if not tool:
+        raise RuntimeError("position du Mac indisponible : installe CoreLocationCLI (brew install corelocationcli) "
+                           "ou tape la position dans le champ")
+    out = ""
+    for fmt in (["--format", "%latitude %longitude"], ["-format", "%latitude %longitude"]):
+        try:
+            r = subprocess.run([tool, *fmt], capture_output=True, text=True, timeout=timeout + 10)
+        except Exception as e:
+            raise RuntimeError(f"localisation macOS impossible ({e})")
+        out = (r.stdout or "") + (r.stderr or "")
+        m = re.search(r"(-?\d+\.\d+)[ ,]+(-?\d+\.\d+)", r.stdout or "")
+        if m:
+            return float(m.group(1)), float(m.group(2))
+    if "denied" in out.lower() or "not authorized" in out.lower():
+        raise RuntimeError("localisation refusée : Réglages Système > Confidentialité et sécurité > Service de "
+                           "localisation, autorise CoreLocationCLI / Terminal")
+    raise RuntimeError("position du Mac inconnue (service de localisation désactivé ou sans réponse)")
 
 
 def parse_latlon(text):

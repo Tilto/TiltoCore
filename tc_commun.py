@@ -3,7 +3,7 @@
 Mêmes valeurs que dans tiltocore.pyw (le fichier à lancer). Chaque module tc_*.py fait
 « from tc_commun import * » ; les fonctions et classes de tiltocore.pyw (fenêtres, worker,
 config…) y sont reliées au démarrage par tiltocore.pyw (relier_modules).
-Fait partie de TiltoCore 1.9.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.9.1 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 import asyncio  # noqa: F401
@@ -36,6 +36,44 @@ UI_FONT = "Segoe UI" if IS_WIN else "Helvetica Neue" if IS_MAC else "DejaVu Sans
 MONO_FONT = "Consolas" if IS_WIN else "Menlo" if IS_MAC else "DejaVu Sans Mono"
 DT_FMT = "%Y-%m-%d %H:%M:%S"
 log = logging.getLogger("app")
+
+if IS_MAC:
+    # macOS : le clic droit est le bouton 2 (ou Ctrl+clic) et les raccourcis utilisent Cmd.
+    # Toute liaison écrite pour Windows/Linux (<Button-3>, <Control-c>…) est doublée automatiquement.
+    def _mac_variantes(seq):
+        if not isinstance(seq, str):
+            return []
+        out = []
+        if "<Button-3>" in seq:
+            out += [seq.replace("<Button-3>", "<Button-2>"), seq.replace("<Button-3>", "<Control-Button-1>")]
+        if "<Control-" in seq and "Button" not in seq:
+            out.append(seq.replace("<Control-", "<Command-"))
+        return out
+
+    def _mac_patch(name):
+        orig = getattr(tk.Misc, name)
+
+        def wrapped(self, *args, **kw):
+            r = orig(self, *args, **kw)
+            seq_i = 1 if name == "bind_class" else 0          # bind_class(classe, séquence, …)
+            if len(args) > seq_i and (len(args) > seq_i + 1 or kw.get("func")):
+                for v in _mac_variantes(args[seq_i]):
+                    a = list(args)
+                    a[seq_i] = v
+                    orig(self, *a, **kw)
+            return r
+        setattr(tk.Misc, name, wrapped)
+    for _n in ("bind", "bind_class", "bind_all"):
+        _mac_patch(_n)
+    _orig_tag_bind = tk.Text.tag_bind
+
+    def _tag_bind(self, tag, seq=None, func=None, add=None):
+        r = _orig_tag_bind(self, tag, seq, func, add)
+        if func is not None:
+            for v in _mac_variantes(seq):
+                _orig_tag_bind(self, tag, v, func, add)
+        return r
+    tk.Text.tag_bind = _tag_bind
 
 try:
     from bleak import BleakScanner  # noqa: F401

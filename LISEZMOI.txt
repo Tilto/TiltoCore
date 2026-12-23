@@ -1,4 +1,14 @@
-TiltoCore 1.9.0 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.9.1 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+
+NOUVEAUTES 1.9.1 : TiltoCore fonctionne aussi sur Mac (macOS 11+, a tester) : installation par
+  installer_mac.command (cree l'application TiltoCore dans ~/Applications, avec l'autorisation
+  Bluetooth), lancement par l'application ou lancer_mac.command ; fenetre reduite dans le Dock,
+  Cmd+Q / Cmd+, , clic droit = clic secondaire ou Ctrl+clic, notifications macOS, demarrage
+  avec la session, position du Mac (CoreLocationCLI). Voir "INSTALLATION SOUS macOS".
+  Corrections : QR code de "Mon noeud" plus coupe ; batterie sans accu : "pas d'accu mesure"
+  au lieu de 0.00 V ; configuration d'un repeteur : la ligne "Detection de boucle" n'est plus
+  cachee sous "Position GPS". La mise a jour automatique remet le droit d'execution aux
+  scripts .sh et .command.
 
 NOUVEAUTES 1.9.0 : Repeteurs (configuration) : fenetre "Voisins..." (voisins directs du
   repeteur, "avant mise a l'heure" si son horloge etait fausse), bouton "Annonces" (0 saut
@@ -134,7 +144,7 @@ INSTALLATION
    pour choisir n'importe quel appareil ; la connexion echoue si ce n'est pas un MeshCore.
 
 INSTALLATION SOUS LINUX (Debian, Ubuntu, Raspberry Pi OS, Mint...)
-Le meme programme fonctionne sous Windows et sous Linux : il detecte le systeme et adapte
+Le meme programme fonctionne sous Windows, Linux et macOS : il detecte le systeme et adapte
 ce qui lui est propre.
 1. Dans un terminal, dans le dossier de TiltoCore :  sh installer.sh
    Il cherche Python 3.10 ou plus (avec tkinter), propose d'installer par apt les paquets
@@ -158,6 +168,36 @@ Differences avec Windows :
   geoclue-2-demo), sinon tape-la dans le champ.
 - Mise a jour des librairies : dans un terminal (ou en arriere-plan, journal dans
   sauvegardes/maj_librairies.log).
+
+INSTALLATION SOUS macOS (11 Big Sur ou plus recent, Mac Intel ou Apple Silicon)
+Le meme programme fonctionne aussi sur Mac (version a tester : signale tout souci).
+0. Python 3.10 ou plus AVEC tkinter : installe-le depuis https://www.python.org/downloads/macos/
+   (« macOS 64-bit universal2 installer »). Le Python fourni par Apple est trop ancien.
+   Avec Homebrew : brew install python python-tk.
+1. Dezippe TiltoCore dans un dossier (ex. Documents/TiltoCore), puis double-clic sur
+   installer_mac.command. Si macOS refuse d'ouvrir un fichier telecharge (« developpeur non
+   identifie ») : clic droit > Ouvrir > Ouvrir, ou dans le Terminal :
+   xattr -dr com.apple.quarantine ~/Documents/TiltoCore
+   L'installation cree l'environnement, installe les librairies testees et cree
+   l'application « TiltoCore » dans ~/Applications (Launchpad, Spotlight, Dock).
+2. Lance l'application TiltoCore (ou double-clic sur lancer_mac.command). Au premier
+   lancement, macOS demande l'autorisation d'utiliser le Bluetooth : « Autoriser ».
+   Refuse par erreur : Reglages Systeme > Confidentialite et securite > Bluetooth.
+3. Appairage : si le module demande un code PIN, macOS l'affiche dans sa propre fenetre.
+   Sur Mac, les modules n'ont pas d'adresse MAC visible : TiltoCore les trouve par la
+   recherche (Rechercher...), l'adresse affichee est un identifiant propre a ce Mac.
+Differences avec Windows :
+- Pas d'icone dans la barre des menus : la fenetre se reduit dans le Dock (clic sur
+  l'icone du Dock pour la rouvrir). Cmd+Q quitte, Cmd+, ouvre les reglages.
+- Clic droit = clic secondaire du trackpad (ou Ctrl+clic) ; Cmd+C copie.
+- Notifications par le Centre de notifications ; un clic dessus n'ouvre pas le canal.
+- Demarrage avec la session : ~/Library/LaunchAgents/net.tchiniss.tiltocore.plist
+  (lance l'application TiltoCore).
+- Position du Mac (configuration des repeteurs) : avec CoreLocationCLI si installe
+  (brew install corelocationcli), sinon tape-la dans le champ.
+- Firmware par USB : le port s'appelle /dev/cu.usbserial-... ou /dev/cu.usbmodem... ;
+  lecteur UF2 dans /Volumes.
+- Mise a jour des librairies : dans une fenetre du Terminal.
 
 AFFICHAGE
 - Fiche d'un noeud, ligne "Localite" (calcul local, sans service externe) :
