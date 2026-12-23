@@ -2,6 +2,10 @@
 # Installation de TiltoCore sous Linux (Debian, Ubuntu, Raspberry Pi OS, Mint, Fedora...)
 # Usage : sh installer.sh   (une seule fois, puis a chaque nouvelle version si besoin)
 cd "$(dirname "$0")" || exit 1
+if [ "$(uname -s)" = "Darwin" ]; then     # macOS : c'est le script Mac qu'il faut (pas de BlueZ sur Mac)
+  echo "macOS detecte : lancement de installer_mac.command"
+  exec sh ./installer_mac.command "$@"
+fi
 DIR="$(pwd)"
 
 echo "============================================"

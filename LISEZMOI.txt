@@ -1,4 +1,8 @@
-TiltoCore 1.9.1 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.9.2 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+
+NOUVEAUTES 1.9.2 : Mac : installer.sh et lancer.sh reconnaissent macOS et lancent eux-memes
+  installer_mac.command / lancer_mac.command (BlueZ, le Bluetooth de Linux, n'est pas
+  necessaire sur Mac : macOS a le sien).
 
 NOUVEAUTES 1.9.1 : TiltoCore fonctionne aussi sur Mac (macOS 11+, a tester) : installation par
   installer_mac.command (cree l'application TiltoCore dans ~/Applications, avec l'autorisation

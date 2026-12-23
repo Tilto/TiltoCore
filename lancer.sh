@@ -1,6 +1,10 @@
 #!/bin/sh
 # Lance TiltoCore (Linux). Options : --reduit (demarre reduit)
 cd "$(dirname "$0")" || exit 1
+if [ "$(uname -s)" = "Darwin" ]; then     # macOS : c'est le script Mac qu'il faut (pas de BlueZ sur Mac)
+  echo "macOS detecte : lancement de lancer_mac.command"
+  exec sh ./lancer_mac.command "$@"
+fi
 if [ ! -x venv/bin/python ]; then
   echo "TiltoCore n'est pas encore installe : lance d'abord  sh installer.sh"
   exit 1
