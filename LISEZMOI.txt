@@ -1,4 +1,20 @@
-TiltoCore 1.8.0 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.9.0 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+
+NOUVEAUTES 1.9.0 : Repeteurs (configuration) : fenetre "Voisins..." (voisins directs du
+  repeteur, "avant mise a l'heure" si son horloge etait fausse), bouton "Annonces" (0 saut
+  puis flood), proprietaire lu meme sans connexion et memorise dans la fiche (conseil si
+  vide ; plus de valeur par defaut inventee), boutons grises s'il faut etre connecte, nom
+  du repeteur cliquable vers sa fiche, liste d'acces : bouton "Info". Fiches d'info : lien
+  "Carte MeshCore" et bulles d'aide sur tous les boutons. Mon noeud : verification de la
+  configuration expliquee dans la console (region, hash, heure, position, batterie,
+  puissance), bouton "Configurer..." a cote d'une valeur en rouge, lien vers le generateur
+  de nom (tchiniss.net). Reglages > MeshCore : "Region du programme" (liste comme celle des
+  canaux, be par defaut) ; le bouton "region xx" de Mon noeud la suit. Securite : cles
+  privees et mots de passe TCP / MQTT brouilles dans les fichiers. Journal : version notee
+  au demarrage, rotation aussi au nettoyage, en tiltocore-old.log. Programme decoupe aussi
+  en tc_radio.py et tc_fenetres.py ; chaque fichier indique sa version (controlee au
+  lancement). Corrections : "Mon noeud" n'est plus recouvert juste apres le demarrage ;
+  ascenseur de retour dans "Noeuds entendus" (et autres listes larges).
 
 NOUVEAUTES 1.8.0 : Bouton "Outils..." (fenetre Outils, fichier tc_outils.py) avec "Firmware du
   module". Mise a jour du compagnon nRF52 par Bluetooth (methode "Bluetooth", plus lente que
@@ -28,7 +44,14 @@ NOUVEAUTES 1.7.0 : Programme decoupe en plusieurs fichiers (a garder ensemble da
   tiltocore.pyw (fichier a lancer, fenetre principale) + tc_commun.py, tc_carte.py (carte,
   cles privees), tc_firmware.py (mise a jour firmware, DFU), tc_localites.py, tc_mqtt.py
   (observateur), tc_repeteur.py (administration d'un repeteur), tc_reglages.py (reglages),
-  tc_fiches.py (fiche d'un noeud, voisins, mon noeud), tc_outils.py (fenetre Outils). La mise a jour automatique installe
+  tc_fiches.py (fiche d'un noeud, voisins, mon noeud), tc_outils.py (fenetre Outils),
+  tc_radio.py (detection des canaux, noms de canaux et de regions, journal radio),
+  tc_fenetres.py (fenetres secondaires : macros, infos et ajout de canal, chemins, paquets
+  radio, notes, bulles d'aide). L'en-tete de chaque fichier indique la version de TiltoCore
+  dont il fait partie ; au lancement, un fichier d'une autre version est signale dans le
+  journal (tiltocore.log). Chaque lancement commence dans ce journal par une ligne
+  "===== TiltoCore x.y.z demarre — systeme, Python, meshcore, bleak =====".
+  La mise a jour automatique installe
   tous les fichiers. Fenetre Firmware : la ligne du bootloader OTAFIX indique la derniere
   version meme avant le choix de la carte.
 
@@ -188,7 +211,7 @@ AFFICHAGE
   "Modifier la cle privee..." quand elle est enregistree ; "Supprimer" dans la fenetre).
   TiltoCore verifie qu'elle donne bien la cle publique du noeud, puis la garde dans
   cles_privees.json, SUR CE PC SEULEMENT (jamais dans le zip ni sur GitHub, jamais dans le
-  journal). Publication d'un noeud avec cle privee, dans cet ordre :
+  journal), BROUILLEE dans le fichier (voir "Secrets brouilles" ci-dessous). Publication d'un noeud avec cle privee, dans cet ordre :
   1. la VRAIE annonce du noeud si le module l'a (position reelle : reglee par un admin ou
      GPS) ;
   2. sinon, TiltoCore regarde la carte : si elle a une annonce plus recente que la fiche,
@@ -196,6 +219,13 @@ AFFICHAGE
   3. sinon seulement (fiche plus recente, ou noeud absent de la carte), il fabrique et
      signe l'annonce d'apres la fiche (nom, type, position), datee de la derniere annonce
      recue : jamais plus recente que la realite. Pas besoin d'etre a portee.
+- Secrets brouilles : les cles privees (cles_privees.json), le mot de passe du serveur TCP
+  (config.json) et celui de l'observateur MQTT (module.json) sont enregistres brouilles
+  ("tc1:..."), avec une cle tiree de celle du canal Public. Ils ne se lisent donc pas en
+  ouvrant ou en fouillant les fichiers. Ce n'est PAS un vrai chiffrement (la cle est dans le
+  programme) : garde le dossier TiltoCore pour toi. Les anciens fichiers en clair sont
+  brouilles automatiquement au premier lancement (pour module.json : quand ce module est
+  charge). Une version de TiltoCore anterieure ne relit pas ces secrets brouilles.
 - Un clic sur un canal affiche tout son historique, positionne sur le message le plus recent.
 - Case "Trier par heure d'envoi" : decochee = tri par heure de reception sur le PC
   (utile si l'horloge d'un expediteur est fausse).
@@ -490,8 +520,21 @@ VOISINS (bouton "Voisins...")
   sur le disque. Boutons : Synchroniser l'heure (PC) (envoie time <heure du PC>),
   Lire l'heure, Version,
   Hash 2 octets (set path.hash.mode 1, firmware 1.14+), Lire le hash, Modele de region...,
-  Lire les regions, Annonce flood, Redemarrer. Terminal : toute commande CLI du repeteur
+  Lire les regions, Voisins..., Annonces (advert.zerohop, puis 3 s apres advert = flood), Redemarrer. Terminal : toute commande CLI du repeteur
   (fleches haut/bas = historique) ; les reponses arrivent par radio (quelques secondes).
+- Nom du repeteur en titre (cliquable) : ouvre sa fiche, refaite avec les dernieres infos lues.
+- Boutons grises tant qu'on n'est pas connecte au repeteur : les commandes (heure, version,
+  regions, annonces, redemarrer, position, nom, detection de boucle, enregistrer le
+  proprietaire...) demandent l'administrateur ; "Voisins..." suffit en invite.
+- Proprietaire (owner info) : "Lire" marche aussi SANS connexion (demande anonyme, seulement
+  pour un voisin direct, et pas trop souvent) ; en invite par demande connectee, en admin par
+  "get owner.info". Lu aussi tout seul a la connexion admin et, une fois par semaine, aupres
+  des repeteurs entendus en direct. Memorise dans la fiche du repeteur (ligne "Proprietaire").
+- Bouton "Voisins..." : liste des noeuds que le repeteur entend en direct (0 saut), du plus
+  recent au plus ancien, avec "entendu il y a" et le SNR de leur dernier paquet recu par le
+  repeteur ; nom et type quand TiltoCore connait le noeud, double-clic = sa fiche.
+  Demande binaire "neighbours" (liste complete) ; sinon commande "neighbors" (environ 7
+  voisins au plus). Connexion au repeteur necessaire. "Actualiser" pour relire.
 - Reponses du repeteur reprises dans TiltoCore : "get name" (ou "set name ..." accepte)
   met a jour le nom du noeud (l'ancien va dans "Anciens noms"), "get lat" / "get lon"
   (ou set) mettent a jour sa position ; voisins.json est enregistre aussitot.
@@ -518,12 +561,17 @@ VOISINS (bouton "Voisins...")
   "Retirer" envoient "setperm" ; "Ajouter..." : choisir un compagnon connu (cle complete)
   ou coller une cle de 64 caracteres, puis le droit. Avertissement si on retire ou
   retrograde son propre compagnon. Les commandes et reponses s'affichent dans le terminal.
+  Boutons : a gauche les actions generales (Actualiser, Ajouter...), puis une barre de
+  separation et celles de la ligne choisie (Changer le droit..., Retirer, Info), grisees
+  sans selection ; "Info" ouvre la fiche du compagnon choisi (s'il est connu).
 - Nom : grise tant qu'on n'est pas connecte en administrateur. "Renommer" envoie "set name" (31 octets max, apres confirmation), puis une annonce
   ("advert") pour que le reseau connaisse le nouveau nom ; TiltoCore se met a jour avec la
   reponse. A cote du champ : la localite correspondant au code (norme PAYS-CODE-NOM).
 - Proprietaire (owner info) : au-dessus du terminal, texte envoye avec "set owner.info"
-  (firmware 1.12+ ; "|" = retour a la ligne). Par defaut "Tchiniss.net" ; le dernier texte
-  envoye est memorise (config.json, "owner_info"). Bouton "Lire" = get owner.info.
+  (firmware 1.12+ ; "|" = retour a la ligne). Le champ reste vide tant que le repeteur n'a
+  pas ete lu (pas de valeur par defaut). Bouton "Lire" = get owner.info. Si le proprietaire
+  lu est vide, le terminal conseille d'y mettre de quoi etre contacte (ex. le site du
+  groupe, tchiniss.net, et ton pseudo).
 - Bouton "Firmware..." (configuration du repeteur, et fiche d'un repeteur ou room server,
   a cote de "Configuration (admin)...") : meme fenetre que pour le compagnon, avec le
   firmware officiel "repeteur" ou "room server". La fiche du compagnon actif (ton propre
@@ -589,7 +637,7 @@ VOISINS (bouton "Voisins...")
   canaux, chaque nouvelle version publiee remplace l'ancienne. "Belgique Tchiniss.net" : arbre
   * > eu > (be > be-wal / be-vlg), fr, lu ; flood autorise partout (y compris le trafic sans
   region "*"), region par defaut et home "be", set flood.max.unscoped 3, region save.
-  "Region unique ({region})" : {region} = region attendue des reglages. Modeles perso (fichier
+  "Region unique ({region})" : {region} = region du programme (reglages). Modeles perso (fichier
   modeles_region_perso.json) : "Enregistrer comme modele perso...", ou en appliquant un
   modele commun modifie ; jamais remplaces par une mise a jour ; "Supprimer" pour en retirer
   un. Le dernier modele utilise est repropose.
@@ -627,9 +675,12 @@ REGLAGES (bouton "Reglages..." en haut a droite)
   messages, carte (google / osm), demarrage avec Windows (cases "demarrer TiltoCore avec
   Windows" et "reduit pres de l'horloge" : ajoute TiltoCore aux programmes lances a
   l'ouverture de session, cle Run du registre de l'utilisateur ; decocher l'enleve ; si le
-  dossier TiltoCore est deplace, le chemin est corrige au lancement suivant). MeshCore : region attendue, taille des identifiants des
+  dossier TiltoCore est deplace, le chemin est corrige au lancement suivant). MeshCore : region du programme (meme liste que
+  la region des canaux : regions de tes repeteurs en haut, puis toutes ; "be" a l'installation ;
+  regle par module), taille des identifiants des
   chemins, frequence de verification de la file du module. Serveur TCP : case pour
-  l'activer, port, ecoute, mot de passe (applique des l'enregistrement). Observateur MQTT : voir plus bas. Mises a jour : frequence, verification
+  l'activer, port, ecoute, mot de passe (affiche en clair dans les reglages, brouille dans
+  config.json ; applique des l'enregistrement). Observateur MQTT : voir plus bas. Mises a jour : frequence, verification
   immediate. A propos : version, licence, versions de Python et des librairies.
   Tout est enregistre dans config.json.
 
@@ -639,8 +690,9 @@ ARCHIVES (Reglages > onglet "Archives") - 0 = garder tout
     historique ; le canal reste connu). Par defaut 0 = jamais.
   Voisins : noeuds non entendus depuis N jours oublies (voisins.json).
   Canaux detectes : canaux non revus depuis N jours oublies (canaux_detectes.json).
-  Journal tiltocore.log : au-dela de N Mo (5 par defaut), renomme en tiltocore.log.1 au
-    demarrage (l'ancien .log.1 est remplace).
+  Journal tiltocore.log : au-dela de N Mo (5 par defaut), renomme en tiltocore-old.log au
+    demarrage et a chaque nettoyage (automatique ou "Nettoyer maintenant") : la limite tient
+    meme si TiltoCore tourne des semaines sans redemarrer (l'ancien tiltocore-old.log est remplace).
   Nettoyer tous les N jours (7 par defaut, 0 = jamais automatiquement) ; bouton
     "Enregistrer et nettoyer maintenant" (demande confirmation si l'historique est concerne).
   Le resultat s'affiche dans la barre du bas et dans tiltocore.log.
@@ -754,9 +806,13 @@ MON NOEUD (bouton "Mon noeud...")
 - Bouton "Renommer..." a cote du nom : change le vrai nom du compagnon connecte (diffuse
   dans ses annonces ; le nom Bluetooth change au prochain redemarrage du module). La liste
   propose les noms deja utilises par ce module (memorises dans son module.json,
-  reglage "noms_utilises").
-- Position : cliquable (carte OpenStreetMap dans le navigateur) ; a cote, "Carte" ouvre la
-  fiche du module sur la carte MeshCore (https://map.meshcore.io/?public_key=<cle>).
+  reglage "noms_utilises"). Lien "generateur de nom (tchiniss.net)" :
+  https://tchiniss.net/nommage.html propose un nom selon la regle du reseau.
+- Position : cliquable (carte OpenStreetMap dans le navigateur) ; a cote, "Carte MeshCore" ouvre la
+  fiche du module sur la carte MeshCore (https://map.meshcore.io/?public_key=<cle>). Le meme
+  lien "Carte MeshCore" figure sur la ligne Position des fiches d'info des autres noeuds
+  (repeteurs, compagnons...) des que leur cle publique complete est connue. Dans ces fiches,
+  chaque bouton et lien a une bulle d'aide (survol) qui explique a quoi il sert.
 - Bouton "position du PC" (console) : position du PC (service de localisation) -> apres
   confirmation, enregistree dans le module (coords), annonce flood, puis mise a jour de la
   carte MeshCore si la publication est cochee (onglet Partage). Pour une autre position :
@@ -770,8 +826,17 @@ MON NOEUD (bouton "Mon noeud...")
   reboot, radio, tx, region et hash demandent une confirmation.
   Survole un bouton pour voir son explication.
 - Region et hash des chemins s'affichent en ROUGE s'ils different des valeurs attendues
-  dans config.json : "region_attendue": "be" et "hash_octets": 2. Les boutons
-  "region be" et "hash 2 octets" les corrigent.
+  dans les reglages : region du programme (Reglages > MeshCore, "be" par defaut) et
+  "hash_octets": 2. Les boutons "region <region du programme>" (ex. "region be", ou
+  "region fr" si tu as choisi fr) et "hash 2 octets" les corrigent ; ils se mettent a jour
+  des l'enregistrement des reglages. A cote d'une valeur en rouge, le bouton
+  "Configurer..." ouvre Reglages > MeshCore.
+- Verification de la configuration : a chaque lecture, la console (en jaune) explique ce qui
+  est a verifier et comment le corriger : region du module differente de celle du programme
+  (changer l'un des deux), hash des chemins, horloge decalee de plus d'une minute, position
+  non reglee, batterie faible (< 20 %), puissance au-dessus du maximum du module. Le message
+  n'est repete que si la liste change ; "Configuration conforme" (en vert) quand tout est
+  corrige.
   Toute autre commande est transmise telle quelle a la console du firmware, si le
   firmware en a une (sinon : message "commande inconnue").
 

@@ -1,9 +1,13 @@
 # -*- coding: utf-8 -*-
 """
-TiltoCore - envoi / réception de messages sur les canaux # d'un module
-MeshCore Companion en Bluetooth (BLE), depuis Windows.
+TiltoCore 1.9.0 — messages des canaux # et conversations privées d'un module MeshCore Companion
+en Bluetooth (BLE), depuis Windows ou Linux.
 
-Dépendances : meshcore (pip install meshcore), qui installe bleak.
+Fichier à lancer : Lancer.bat (Windows) ou lancer.sh (Linux). Il va avec les modules séparés tc_*.py
+du même dossier et de la même version (liste : MODULES_SEPARES dans tc_commun.py).
+Dépendances : requirements.txt (meshcore, bleak…), installées par Installer.bat (Windows) ou
+installer.sh (Linux).
+(c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 import asyncio
 import collections
@@ -51,7 +55,7 @@ def venv_python(gui=False):
 
 
 def _rotate_log():
-    """Journal trop gros (réglage Archives) : il devient tiltocore.log.1 (l'ancien .1 est écrasé)."""
+    """Journal trop gros (réglage Archives) : il devient tiltocore-old.log (l'ancien est écrasé)."""
     path = os.path.join(APP_DIR, "tiltocore.log")
     try:
         with open(os.path.join(APP_DIR, "config.json"), encoding="utf-8") as f:
@@ -60,9 +64,39 @@ def _rotate_log():
         mo = 5
     try:
         if mo > 0 and os.path.getsize(path) > mo * 1024 * 1024:
-            os.replace(path, path + ".1")
+            os.replace(path, os.path.join(APP_DIR, "tiltocore-old.log"))
     except OSError:
         pass
+
+
+def rotate_log_running(mo):
+    """Pendant que TiltoCore tourne (nettoyage automatique ou « Nettoyer maintenant ») : même rotation
+    qu'au démarrage si tiltocore.log dépasse `mo` Mo. Le fichier ouvert est fermé le temps du renommage
+    (obligatoire sous Windows) ; le journal se rouvre tout seul à la ligne suivante."""
+    path = os.path.join(APP_DIR, "tiltocore.log")
+    try:
+        mo = float(mo or 0)
+        if mo <= 0 or os.path.getsize(path) <= mo * 1024 * 1024:
+            return False
+    except (OSError, ValueError, TypeError):
+        return False
+    hs = [h for h in logging.getLogger().handlers if isinstance(h, logging.FileHandler)
+          and os.path.normcase(os.path.abspath(h.baseFilename)) == os.path.normcase(os.path.abspath(path))]
+    for h in hs:
+        h.acquire()
+    try:
+        for h in hs:
+            h.close()                     # FileHandler rouvre le fichier (mode « a ») au prochain message
+        os.replace(path, os.path.join(APP_DIR, "tiltocore-old.log"))
+        done = True
+    except OSError:
+        done = False
+    finally:
+        for h in hs:
+            h.release()
+    if done:
+        log.info("Journal trop gros (> %s Mo) : archivé en tiltocore-old.log, nouveau journal", mo)
+    return done
 
 
 _rotate_log()
@@ -147,7 +181,7 @@ DEFAULT_CONFIG = {
     "arch_historique_jours": 0,    # messages des canaux (historique/) plus vieux que N jours effacés
     "arch_voisins_jours": 0,       # nœuds non entendus depuis N jours oubliés (voisins.json)
     "arch_detectes_jours": 0,      # canaux détectés non vus depuis N jours oubliés
-    "arch_journal_mo": 5,          # tiltocore.log : archivé en .log.1 au démarrage au-delà de N Mo
+    "arch_journal_mo": 5,          # tiltocore.log : archivé en tiltocore-old.log au-delà de N Mo
     "arch_nettoyage_jours": 7,     # nettoyage automatique tous les N jours
     "arch_dernier_nettoyage": "",
     "derniere_verif_maj": "",
@@ -167,7 +201,7 @@ DEFAULT_CONFIG = {
     "mes_repeteurs": {},           # répéteurs où je me suis connecté en admin : {clé: nom} (publiés sur la carte)
 }
 PUBLIC_KEY = "8b3387e9c5cdea6ac9e5edbaa115cd72"
-VERSION = "1.8.0"
+VERSION = "1.9.0"
 LICENCE = "Creative Commons BY-NC-SA 4.0"
 LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.fr"
 AUTEUR = "Tilto / Pascal Duc"
@@ -240,6 +274,7 @@ def read_module_json(path):
 
 def load_config():
     cfg = dict(DEFAULT_CONFIG)
+    en_clair = False
     try:
         with open(CONFIG_FILE, "r", encoding="utf-8") as f:
             saved = json.load(f)
@@ -250,6 +285,9 @@ def load_config():
         if "carte_publier_ok" not in saved:      # nouveau défaut : publication sur la carte cochée
             saved["carte_publier"] = True
             saved["carte_publier_ok"] = True
+        en_clair = any(v and not str(v).startswith(tc_commun.BROUILLE_PREFIXE)
+                       for v in (saved.get("tcp_motdepasse"), (saved.get("observateur") or {}).get("motdepasse")))
+        saved = secrets_fichier(saved, tc_commun.debrouiller)      # mots de passe brouillés dans le fichier
         cfg.update(saved)
     except Exception:
         pass
@@ -261,6 +299,9 @@ def load_config():
         MODULE_INFO.clear()
         MODULE_INFO.update({"id": mid, "nom": mj.get("nom", ""), "cle": mj.get("cle", "")})
         reg = mj.get("reglages", {})
+        en_clair = en_clair or bool((reg.get("observateur") or {}).get("motdepasse", "")) and not str(
+            reg["observateur"]["motdepasse"]).startswith(tc_commun.BROUILLE_PREFIXE)
+        reg = secrets_fichier(reg, tc_commun.debrouiller)
         for k in MODULE_KEYS:
             v = reg.get(k, DEFAULT_CONFIG.get(k))
             if v is None:
@@ -268,7 +309,21 @@ def load_config():
             else:
                 cfg[k] = v
         cfg.setdefault("lus", {})
+    if en_clair:                           # ancien fichier : mots de passe en clair -> brouillés tout de suite
+        save_config(cfg)
+        log.info("Mots de passe brouillés dans config.json / module.json")
     return cfg
+
+
+def secrets_fichier(cfg, fn):
+    """Copie de la config avec les mots de passe (TCP, MQTT) passés par `fn` (brouiller / debrouiller)."""
+    out = dict(cfg)
+    if out.get("tcp_motdepasse"):
+        out["tcp_motdepasse"] = fn(out["tcp_motdepasse"])
+    obs = out.get("observateur")
+    if isinstance(obs, dict) and obs.get("motdepasse"):
+        out["observateur"] = dict(obs, motdepasse=fn(obs["motdepasse"]))
+    return out
 
 
 def save_config(cfg):
@@ -276,11 +331,12 @@ def save_config(cfg):
     mf = module_file()
     try:
         common = {k: v for k, v in cfg.items() if not (mf and k in MODULE_KEYS)}
+        common = secrets_fichier(common, tc_commun.brouiller)        # mots de passe brouillés dans le fichier
         with open(CONFIG_FILE, "w", encoding="utf-8") as f:
             json.dump(common, f, indent=2, ensure_ascii=False)
         if mf:
             data = {"nom": MODULE_INFO.get("nom", ""), "cle": MODULE_INFO.get("cle", ""),
-                    "reglages": {k: cfg[k] for k in MODULE_KEYS if k in cfg}}
+                    "reglages": secrets_fichier({k: cfg[k] for k in MODULE_KEYS if k in cfg}, tc_commun.brouiller)}
             tmp = mf + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
@@ -1286,11 +1342,8 @@ class Neighbours:
         self.save()
 
 
-# ======================================================================
-#   DÉTECTION DES CANAUX QUI NE SONT PAS SUR LE MODULE
-# ======================================================================
-SCAN_FILE = os.path.join(APP_DIR, "canaux_detectes.json")
-HASHTAG_RE = re.compile(r"(?<![\w#])#[A-Za-z0-9][\w.\-]{0,30}")
+# Détection des canaux, noms de canaux et de régions, journal radio : voir tc_radio.py.
+# La liste par défaut des canaux reste ici (DEFAULT_NAMES).
 DEFAULT_NAMES = [
     # Canaux actifs (module + détectés)
     "#public", "#lghs", "#liege", "#bruxelles", "#bemesh", "#befr", "#wallonie-fr",
@@ -1299,820 +1352,7 @@ DEFAULT_NAMES = [
     "#radio-actief", "#brussels", "#namur", "#charleroi", "#hainaut", "#bw",
     "#antwerpen", "#gent", "#brugge", "#limburg", "#leuven",
 ]
-NAMES_FILE = os.path.join(APP_DIR, "noms_canaux.json")
-_FETCHED = set()
 
-
-def fetch_data_file(fname, timeout=15):
-    """Fichier de données absent (table des localités, noms des canaux…) : on le reprend sur GitHub
-    (dépôt de TiltoCore, branche main). Une seule tentative par lancement. Renvoie True si téléchargé."""
-    if fname in _FETCHED:
-        return False
-    _FETCHED.add(fname)
-    repo = "Tilto/TiltoCore"
-    try:
-        with open(os.path.join(APP_DIR, "config.json"), encoding="utf-8") as fh:
-            repo = json.load(fh).get("depot_github") or repo
-    except (OSError, ValueError, AttributeError):
-        pass
-    dest = os.path.join(APP_DIR, fname)
-    try:
-        req = urllib.request.Request(f"https://raw.githubusercontent.com/{repo}/main/{fname}",
-                                     headers={"User-Agent": "TiltoCore"})
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            data = r.read()
-        if not data:
-            raise ValueError("fichier vide")
-        if fname.endswith(".json"):
-            json.loads(data.decode("utf-8"))           # vérifie que c'est bien du JSON
-        elif fname.endswith(".gz"):
-            import gzip
-            json.loads(gzip.decompress(data).decode("utf-8"))
-        tmp = dest + ".tmp"
-        with open(tmp, "wb") as fh:
-            fh.write(data)
-        os.replace(tmp, dest)
-        log.info("%s absent : repris sur GitHub (%s, %d octets)", fname, repo, len(data))
-        return True
-    except Exception as e:
-        log.warning("%s absent et pas téléchargeable depuis GitHub (%s) : %s", fname, repo, e)
-        return False
-
-
-def load_candidate_names():
-    """Noms de canaux # à essayer (fichier noms_canaux.json, modifiable à la main).
-    Le fichier est créé avec la liste par défaut s'il n'existe pas."""
-    if not os.path.exists(NAMES_FILE) and not fetch_data_file("noms_canaux.json"):
-        try:
-            with open(NAMES_FILE, "w", encoding="utf-8") as f:
-                json.dump({"_info": "Noms de canaux # que TiltoCore essaie pour reconnaitre les "
-                                    "canaux captes a la radio. Ajoutez ou retirez des noms, puis "
-                                    "relancez TiltoCore.",
-                           "noms": DEFAULT_NAMES}, f, ensure_ascii=False, indent=1)
-        except Exception:
-            log.exception("Création de noms_canaux.json")
-        return list(DEFAULT_NAMES)
-    try:
-        with open(NAMES_FILE, encoding="utf-8") as f:
-            data = json.load(f)
-        names = data.get("noms", []) if isinstance(data, dict) else data
-        names = [n if n.startswith("#") else "#" + n for n in (str(x).strip() for x in names) if n]
-        log.info("noms_canaux.json : %d nom(s)", len(names))
-        return names
-    except Exception:
-        log.exception("Lecture de noms_canaux.json (liste par défaut utilisée)")
-        return list(DEFAULT_NAMES)
-
-
-def liste_commune(fname, timeout=15):
-    """Lit la liste « noms » d'un fichier partagé (noms_canaux.json, noms_regions.json) sur GitHub, sans rien
-    écrire. Lève une exception si elle n'est pas accessible."""
-    repo = "Tilto/TiltoCore"
-    try:
-        with open(os.path.join(APP_DIR, "config.json"), encoding="utf-8") as fh:
-            repo = json.load(fh).get("depot_github") or repo
-    except (OSError, ValueError, AttributeError):
-        pass
-    req = urllib.request.Request(f"https://raw.githubusercontent.com/{repo}/main/{fname}",
-                                 headers={"User-Agent": "TiltoCore"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        data = json.loads(r.read().decode("utf-8"))
-    names = data.get("noms", []) if isinstance(data, dict) else data
-    return [n for n in (str(x).strip() for x in names) if n]
-
-
-def sync_common_names(timeout=15):
-    """Liste commune des noms de canaux (noms_canaux.json sur GitHub) : les noms absents sont AJOUTÉS au
-    fichier local ; les noms locaux ne sont jamais retirés. Renvoie le nombre de noms ajoutés (ou None)."""
-    try:
-        names = [n if n.startswith("#") else "#" + n for n in liste_commune("noms_canaux.json", timeout)]
-    except Exception as e:
-        log.info("Liste commune des canaux (GitHub) : %s", e)
-        return None
-    if not os.path.exists(NAMES_FILE):
-        load_candidate_names()                   # crée le fichier local
-    try:
-        with open(NAMES_FILE, encoding="utf-8") as fh:
-            d = json.load(fh)
-        have = {str(x).strip().lower().lstrip("#") for x in (d.get("noms", []) if isinstance(d, dict) else d)}
-    except Exception:
-        have = set()
-    have |= retired_names()                  # noms retirés à la main : pas remis par la liste commune
-    new = [n for n in names if n.lower().lstrip("#") not in have]
-    if new:
-        add_names_to_file(new)
-    prune_retired({n.lower().lstrip("#") for n in names})
-    log.info("Liste commune des canaux : %d nom(s), %d ajouté(s) au fichier local", len(names), len(new))
-    return len(new)
-
-
-def retire_name(name):
-    """Retire un nom de noms_canaux.json et le note dans « retires » : la liste commune (GitHub) et les
-    ajouts automatiques ne le remettent plus (seul « Ajouter à la liste » le remet)."""
-    low = name.lower().lstrip("#")
-    try:
-        with open(NAMES_FILE, encoding="utf-8") as f:
-            data = json.load(f)
-        if not isinstance(data, dict):
-            data = {"noms": data}
-        data["noms"] = [x for x in data.get("noms", []) if str(x).strip().lower().lstrip("#") != low]
-        ret = data.setdefault("retires", [])
-        if low not in {str(x).lower().lstrip("#") for x in ret}:
-            ret.append(name.lower())
-            ret.sort()
-        tmp = NAMES_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, NAMES_FILE)
-        log.info("noms_canaux.json : retiré %s", name)
-        return True
-    except Exception:
-        log.exception("Retrait d'un nom de noms_canaux.json")
-        return False
-
-
-def prune_retired(common):
-    """Noms retirés qui ne sont plus dans la liste commune (GitHub) : rien ne les remettra, ils sont
-    oubliés définitivement (effacés de « retires »)."""
-    try:
-        with open(NAMES_FILE, encoding="utf-8") as f:
-            data = json.load(f)
-        if not isinstance(data, dict) or not data.get("retires"):
-            return 0
-        keep = [x for x in data["retires"] if str(x).lower().lstrip("#") in common]
-        gone = len(data["retires"]) - len(keep)
-        if not gone:
-            return 0
-        data["retires"] = keep
-        if not keep:
-            del data["retires"]
-        tmp = NAMES_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, NAMES_FILE)
-        log.info("noms_canaux.json : %d nom(s) retiré(s) absent(s) de la liste commune, oublié(s)", gone)
-        return gone
-    except Exception:
-        log.exception("Nettoyage des noms retirés")
-        return 0
-
-
-def retired_names():
-    try:
-        with open(NAMES_FILE, encoding="utf-8") as f:
-            data = json.load(f)
-        return {str(x).lower().lstrip("#") for x in (data.get("retires", []) if isinstance(data, dict) else [])}
-    except Exception:
-        return set()
-
-
-def add_names_to_file(names, force=False):
-    """Ajoute à noms_canaux.json les canaux # installés qui n'y sont pas encore
-    (les canaux privés n'y sont jamais mis : leur clé ne se déduit pas du nom).
-    Les noms retirés à la main ne sont remis que si force (bouton « Ajouter à la liste »)."""
-    names = [n for n in names if n.startswith("#") and len(n) > 1]
-    if not names:
-        return
-    try:
-        with open(NAMES_FILE, encoding="utf-8") as f:
-            data = json.load(f)
-        if not isinstance(data, dict):
-            data = {"noms": data}
-        lst = data.setdefault("noms", [])
-        have = {str(x).strip().lower().lstrip("#") for x in lst}
-        ret = data.get("retires", [])
-        if force:
-            lows = {n.lower().lstrip("#") for n in names}
-            data["retires"] = [x for x in ret if str(x).lower().lstrip("#") not in lows]
-        else:
-            have |= {str(x).lower().lstrip("#") for x in ret}
-        new = [n for n in names if n.lower().lstrip("#") not in have]
-        if not new and len(data.get("retires", [])) == len(ret):
-            return
-        lst.extend(new)
-        lst.sort(key=lambda x: str(x).lower().lstrip("#"))      # liste gardée en ordre alphabétique
-        tmp = NAMES_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, NAMES_FILE)
-        log.info("noms_canaux.json : ajouté %s", ", ".join(new))
-    except Exception:
-        log.exception("Mise à jour de noms_canaux.json (fichier laissé tel quel)")
-
-
-class ChannelScanner:
-    """Repère dans les paquets radio les messages de canaux absents du module et
-    retrouve le nom des canaux # en essayant des noms candidats."""
-
-    def __init__(self):
-        self.lock = threading.RLock()
-        self.cands = {}          # nom -> (clé 16 o, hash 1 o hex)
-        self.det = {}            # id ("#nom" ou "hash:xx") -> infos
-        self.seen = []           # empreintes des derniers paquets (dédoublonnage)
-        self.module_keys = []    # (hash, clé) des canaux du module
-        self.refused = set()     # canaux refusés : comptés mais leurs messages ne sont plus gardés
-        self._last_save = 0
-        try:
-            with open(SCAN_FILE, encoding="utf-8") as f:
-                self.det = json.load(f).get("canaux", {})
-        except Exception:
-            pass
-        self._names_mtime = self.names_mtime()
-        for n in load_candidate_names():
-            self.add_candidate(n)
-        for d in list(self.det.values()):
-            if d.get("nom"):
-                self.add_candidate(d["nom"])
-
-    # ---------------------------------------------------------- outils
-    @staticmethod
-    def key_of(name):
-        k = hashlib.sha256(name.encode("utf-8")).digest()[:16]
-        return k, hashlib.sha256(k).hexdigest()[:2]
-
-    @staticmethod
-    def mac_ok(key, mac_hex, crypted_hex):
-        try:
-            return hmac.new(key, bytes.fromhex(crypted_hex), "sha256").digest()[:2].hex() == mac_hex
-        except Exception:
-            return False
-
-    @staticmethod
-    def decrypt(key, crypted_hex):
-        """Déchiffre un message de canal : (horodatage, texte) ou None."""
-        try:
-            from Crypto.Cipher import AES
-            raw = AES.new(key, AES.MODE_ECB).decrypt(bytes.fromhex(crypted_hex))
-            ts = int.from_bytes(raw[0:4], "little")
-            return ts, raw[5:].split(b"\0")[0].decode("utf-8", "ignore")
-        except Exception:
-            return None
-
-    def add_candidate(self, name):
-        name = name.strip().rstrip(".,;:!?)")
-        if not name.startswith("#") or len(name) < 2:
-            return False
-        added = False
-        for n in {name, name.lower()}:
-            if n not in self.cands:
-                self.cands[n] = self.key_of(n)
-                added = True
-        return added
-
-    @staticmethod
-    def names_mtime():
-        try:
-            return os.path.getmtime(NAMES_FILE)
-        except OSError:
-            return 0
-
-    def reload_names_if_changed(self):
-        """Recharge noms_canaux.json s'il a été modifié (à la main ou par une autre action)."""
-        m = self.names_mtime()
-        if m == self._names_mtime:
-            return False
-        self._names_mtime = m
-        added = False
-        for n in load_candidate_names():
-            added = self.add_candidate(n) or added
-        return added
-
-    def add_candidates_from_text(self, text):
-        """Ajoute les #mots cités dans un message : en mémoire et dans noms_canaux.json,
-        puis réessaie d'identifier les canaux inconnus avec ces nouveaux noms."""
-        changed = self.reload_names_if_changed()
-        new = []
-        for t in HASHTAG_RE.findall(text or ""):
-            t = t.rstrip(".,;:!?)-")
-            if len(t) < 3 or t[1:].isdigit():
-                continue                      # « #1 », « #3 »…
-            if self.add_candidate(t) and t not in new:
-                new.append(t)
-        if new:
-            add_names_to_file(new)
-            self._names_mtime = self.names_mtime()
-            log.info("Canaux cités dans un message, ajoutés aux noms à essayer : %s", ", ".join(new))
-        if new or changed:
-            self.retry_unknown()
-        return new or changed
-
-    def set_module_channels(self, channels):
-        if os.path.exists(NAMES_FILE):
-            add_names_to_file([ch["name"] for ch in channels
-                               if not ch.get("empty") and ch.get("name", "").startswith("#")
-                               and (not ch.get("secret")
-                                    or ch["secret"].lower() == self.key_of(ch["name"])[0].hex())])
-        keys = []
-        for ch in channels:
-            if ch.get("empty"):
-                continue
-            sec = ch.get("secret") or ""
-            if not sec and ch.get("name", "").startswith("#"):
-                sec = self.key_of(ch["name"])[0].hex()
-            if ch.get("name", "").lower() == "public" and not sec:
-                sec = PUBLIC_KEY
-            if sec:
-                k = bytes.fromhex(sec)
-                keys.append((hashlib.sha256(k).hexdigest()[:2], k))
-        with self.lock:
-            self.module_keys = keys
-            # un canal installé n'est plus « détecté » (y compris un « canal inconnu »
-            # dont les messages correspondent à sa clé)
-            for ch in channels:
-                if not ch.get("empty") and ch.get("name"):
-                    self.det.pop(ch["name"], None)
-            for det_id, d in list(self.det.items()):
-                if d.get("nom"):
-                    continue
-                for h, k in keys:
-                    if h == d["hash"] and any(self.mac_ok(k, mac, cr) for mac, cr in d.get("paquets", [])):
-                        self.det.pop(det_id, None)
-                        break
-        self.save(force=True)
-
-    def save(self, force=False):
-        if not force and time.time() - self._last_save < 30:
-            return
-        self._last_save = time.time()
-        with self.lock:
-            try:
-                tmp = SCAN_FILE + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump({"canaux": self.det}, f, ensure_ascii=False, indent=1)
-                os.replace(tmp, SCAN_FILE)
-            except Exception:
-                log.exception("Sauvegarde canaux détectés")
-
-    # ---------------------------------------------------------- paquets
-    def on_rx(self, p):
-        """Paquet radio : renvoie True si un canal détecté a changé."""
-        if p.get("payload_type") != 5 or not p.get("chan_hash") or not p.get("crypted"):
-            return False
-        h, mac, cr = p["chan_hash"], p.get("cipher_mac", ""), p["crypted"]
-        fp = (h, mac, cr[:32])
-        with self.lock:
-            if fp in self.seen:                       # même message relayé plusieurs fois
-                return False
-            self.seen.append(fp)
-            del self.seen[:-500]
-            for mh, k in self.module_keys:            # canal déjà sur le module
-                if mh == h and self.mac_ok(k, mac, cr):
-                    return False
-            name = next((n for n, (k, hh) in self.cands.items() if hh == h and self.mac_ok(k, mac, cr)), None)
-            now = datetime.datetime.now().strftime(DT_FMT)
-            if name:
-                d = self.det.setdefault(name, {"nom": name, "hash": h, "premier": now, "nb": 0, "messages": []})
-                d["nb"] += 1
-                d["dernier"] = now
-                d["snr"] = p.get("snr")
-                dec = self.decrypt(self.cands[name][0], cr)
-                if dec and name in self.refused:
-                    d["messages"] = []
-                    self.add_candidates_from_text(dec[1].partition(": ")[2] or dec[1])
-                elif dec:
-                    ts, txt = dec
-                    de, _, msg = txt.partition(": ") if ": " in txt else ("?", "", txt)
-                    try:
-                        envoi = datetime.datetime.fromtimestamp(ts).strftime(DT_FMT)
-                    except Exception:
-                        envoi = now
-                    hs = int(p.get("path_hash_size") or 1)
-                    path = p.get("path") or ""
-                    d["messages"].append({"date_envoi": envoi, "date_reception": now, "expediteur": de,
-                                          "texte": msg, "snr": p.get("snr"), "rssi": p.get("rssi"),
-                                          "sauts": p.get("path_len"),
-                                          "chemin": [path[i:i + 2 * hs] for i in range(0, len(path), 2 * hs)]})
-                    del d["messages"][:-50]
-                    self.add_candidates_from_text(msg)
-            else:
-                d = self.det.setdefault("hash:" + h, {"nom": None, "hash": h, "premier": now, "nb": 0,
-                                                      "paquets": []})
-                d["nb"] += 1
-                d["dernier"] = now
-                d["snr"] = p.get("snr")
-                if "hash:" + h not in self.refused:
-                    d.setdefault("paquets", []).append([mac, cr])
-                    del d["paquets"][:-30]
-        self.save()
-        return True
-
-    def try_name(self, det_id, name):
-        """Vérifie si « name » est le nom d'un canal inconnu ; l'identifie si oui."""
-        name = name.strip()
-        if not name.startswith("#"):
-            name = "#" + name
-        k, h = self.key_of(name)
-        with self.lock:
-            d = self.det.get(det_id)
-            if not d or d.get("nom") or d["hash"] != h:
-                return False
-            if not any(self.mac_ok(k, mac, cr) for mac, cr in d.get("paquets", [])):
-                return False
-            self.add_candidate(name)
-            self._identify(det_id, name, k)
-        self.save(force=True)
-        return True
-
-    def _identify(self, det_id, name, key):
-        """Transforme un canal inconnu en canal identifié (messages déchiffrés)."""
-        d = self.det.pop(det_id)
-        new = self.det.setdefault(name, {"nom": name, "hash": d["hash"], "premier": d["premier"],
-                                         "nb": 0, "messages": []})
-        # le code du canal n'a qu'un octet : d'autres canaux peuvent avoir le même. Seuls les paquets qui
-        # s'ouvrent avec la clé de ce nom vont dans ce canal ; les autres restent dans le canal inconnu.
-        mine = [pk for pk in d.get("paquets", []) if self.mac_ok(key, pk[0], pk[1])]
-        rest = [pk for pk in d.get("paquets", []) if not self.mac_ok(key, pk[0], pk[1])]
-        lost = max(0, d.get("nb", 0) - len(d.get("paquets", [])))   # anciens paquets non gardés (limite de 30)
-        new["nb"] += len(mine) + (lost if not rest else 0)
-        new["dernier"] = d.get("dernier", new.get("dernier"))
-        if rest:
-            self.det[det_id] = dict(d, paquets=rest, nb=len(rest) + lost)
-            log.info("Canal ‹%s› : %d paquet(s) de %s, %d d'un autre canal (même code)", d["hash"], len(mine),
-                     name, len(rest))
-        for mac, cr in mine:
-            dec = self.decrypt(key, cr)
-            if dec:
-                ts, txt = dec
-                de, _, msg = txt.partition(": ") if ": " in txt else ("?", "", txt)
-                new["messages"].append({"date_envoi": datetime.datetime.fromtimestamp(ts).strftime(DT_FMT),
-                                        "date_reception": d.get("dernier"), "expediteur": de, "texte": msg})
-        log.info("Canal détecté identifié : %s", name)
-
-    def drop_messages(self, det_id):
-        """Canal refusé : efface ses messages (et paquets chiffrés) ; il reste connu et compté."""
-        with self.lock:
-            d = self.det.get(det_id)
-            if not d:
-                return 0
-            n = len(d.get("messages", [])) + len(d.get("paquets", []))
-            for k in ("messages", "paquets"):
-                if k in d:
-                    d[k] = []
-        if n:
-            self.save(force=True)
-        return n
-
-    def retry_unknown(self):
-        with self.lock:
-            for det_id, d in list(self.det.items()):
-                if d.get("nom"):
-                    continue
-                for n, (k, h) in list(self.cands.items()):    # plusieurs canaux peuvent partager ce code
-                    d = self.det.get(det_id)
-                    if not d:
-                        break
-                    if h == d["hash"] and any(self.mac_ok(k, mac, cr) for mac, cr in d.get("paquets", [])):
-                        self._identify(det_id, n, k)
-
-    def snapshot(self):
-        with self.lock:
-            return json.loads(json.dumps(self.det))
-
-    def purge(self, cutoff):
-        """Oublie les canaux détectés non vus depuis `cutoff`."""
-        lim = cutoff.strftime(DT_FMT)
-        with self.lock:
-            old = [k for k, d in self.det.items() if (d.get("dernier") or d.get("premier") or "9") < lim]
-            for k in old:
-                del self.det[k]
-        if old:
-            self.save(force=True)
-        return len(old)
-
-    def forget(self, det_id):
-        with self.lock:
-            self.det.pop(det_id, None)
-        self.save(force=True)
-
-
-# ======================================================================
-#   JOURNAL RADIO (paquets reçus par le module, décodés)
-# ======================================================================
-PKT_TYPES_FR = {
-    0: ("REQ", "requête"), 1: ("RESPONSE", "réponse"), 2: ("TXT_MSG", "message privé"),
-    3: ("ACK", "accusé de réception"), 4: ("ADVERT", "annonce de nœud"), 5: ("GRP_TXT", "message de canal"),
-    6: ("GRP_DATA", "données de canal"), 7: ("ANON_REQ", "requête anonyme (connexion)"),
-    8: ("PATH", "retour de chemin"), 9: ("TRACE", "traceroute"), 10: ("MULTIPART", "multi-parties"),
-    11: ("CONTROL", "contrôle / découverte"),
-}
-ROUTES_FR = {0: "flood + région", 1: "flood", 2: "direct", 3: "direct + région"}
-RADIO_FILE = os.path.join(APP_DIR, "radio.json")
-
-
-class RadioLog:
-    """Garde les derniers paquets radio reçus, avec un décodage lisible."""
-
-    MAX = 2000
-
-    def __init__(self, worker):
-        self.w = worker
-        self.lock = threading.Lock()
-        self.items = collections.deque(maxlen=self.MAX)
-        self.count = 0
-        self._last_grp = None
-        self._dirty = False
-        self.set_max(load_config().get("arch_radio_max", self.MAX))
-        self._last_save = 0
-        self._dirty = False
-        self.load()
-
-    def load(self):
-        try:
-            with open(RADIO_FILE, encoding="utf-8") as f:
-                data = json.load(f)
-            for r in data.get("paquets", [])[-(self.items.maxlen or 10 ** 9):]:
-                r["heure"] = datetime.datetime.strptime(r["heure"], DT_FMT)
-                r["type_nom"] = tuple(r["type_nom"])
-                if r.get("type") == 5 and "de" not in r:      # paquets enregistrés avant la version « toi »
-                    canal, sep, inner = r.get("decodage", "").partition(" : ")
-                    de, sep2, texte = inner.partition(": ")
-                    ok = sep and sep2
-                    r["canal"] = canal.replace(" (détecté)", "") if ok else None
-                    r["de"], r["texte"] = (de, texte) if ok else (None, None)
-                self.items.append(r)
-            self.count = max([data.get("total", 0)] + [r["n"] for r in self.items])
-            log.info("radio.json : %d paquet(s) rechargé(s)", len(self.items))
-        except FileNotFoundError:
-            pass
-        except Exception as e:
-            log.warning("radio.json illisible (%s) : on repart de zéro", e)
-
-    def save(self, force=False):
-        """Enregistre au plus toutes les 30 s (ou tout de suite si force)."""
-        if not self._dirty or (not force and time.time() - self._last_save < 30):
-            return
-        with self.lock:
-            rows = [dict(r, heure=r["heure"].strftime(DT_FMT)) for r in self.items]
-            total = self.count
-            self._dirty = False
-        self._last_save = time.time()
-        try:
-            tmp = RADIO_FILE + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"total": total, "paquets": rows}, f, ensure_ascii=False, default=str)
-            os.replace(tmp, RADIO_FILE)
-        except Exception as e:
-            log.warning("Sauvegarde de radio.json impossible : %s", e)
-
-    def names(self, prefix, maxn=3):
-        if not prefix:
-            return ""
-        n = self.w.nb.names_for(prefix)
-        if not n:
-            return f"‹{prefix}›"
-        s = " / ".join(n[:maxn]) + (f" (+{len(n) - maxn})" if len(n) > maxn else "")
-        return f"‹{prefix}› {s}"
-
-    def _grp(self, canal, inner):
-        de, sep, txt = inner.partition(": ")
-        self._last_grp = (canal, de, txt) if sep else (canal, None, inner)
-
-    def decode(self, p):
-        """Texte lisible du contenu du paquet."""
-        t = p.get("payload_type")
-        body = p.get("pkt_payload") or b""
-        if isinstance(body, str):
-            try:
-                body = bytes.fromhex(body)
-            except ValueError:
-                body = b""
-        try:
-            if t == 4:                                  # annonce
-                typ = NODE_TYPES.get(p.get("adv_type"), f"type {p.get('adv_type')}")
-                txt = f"{p.get('adv_name') or '(sans nom)'} — {typ}"
-                if p.get("adv_lat") or p.get("adv_lon"):
-                    txt += f" — position {p.get('adv_lat', 0):.5f},{p.get('adv_lon', 0):.5f}"
-                key = p.get("adv_key")
-                if key:
-                    txt += f" — clé {str(key)[:8]}…"
-                return txt
-            if t == 5:                                  # message de canal
-                if p.get("message") is not None:
-                    self._grp(p.get("chan_name") or "?", p["message"])
-                    return f"{p.get('chan_name') or '?'} : {p['message']}"
-                h, mac, cr = p.get("chan_hash"), p.get("cipher_mac", ""), p.get("crypted", "")
-                sc = self.w.scan
-                for ch in list(self.w.channels):           # canaux du module
-                    if ch.get("empty"):
-                        continue
-                    sec = ch.get("secret") or (sc.key_of(ch["name"])[0].hex() if ch.get("name", "").startswith("#")
-                                               else "")
-                    try:
-                        k = bytes.fromhex(sec)
-                    except ValueError:
-                        continue
-                    if len(k) == 16 and hashlib.sha256(k).hexdigest()[:2] == h and sc.mac_ok(k, mac, cr):
-                        dec = sc.decrypt(k, cr)
-                        if dec:
-                            self._grp(ch["name"], dec[1])
-                        return f"{ch['name']} : {dec[1] if dec else '?'}"
-                with sc.lock:
-                    name = next((n for n, (k, hh) in sc.cands.items() if hh == h and sc.mac_ok(k, mac, cr)), None)
-                    key = sc.cands[name][0] if name else None
-                if name:
-                    dec = sc.decrypt(key, cr)
-                    if dec:
-                        self._grp(name, dec[1])
-                    return f"{name} (détecté) : {dec[1] if dec else '?'}"
-                return f"canal ‹{h}› inconnu — chiffré"
-            if t == 6:
-                return f"canal ‹{body[:1].hex()}› — données chiffrées ({len(body)} o)"
-            if t in (0, 1, 2, 8) and len(body) >= 2:   # dest(1) + src(1) + MAC + chiffré
-                return f"de {self.names(body[1:2].hex())} vers {self.names(body[0:1].hex())} — chiffré"
-            if t == 7 and len(body) >= 33:             # dest(1) + clé publique de l'expéditeur(32)
-                return f"de {self.names(body[1:33].hex()[:8])} vers {self.names(body[0:1].hex())} — " \
-                       "demande de connexion chiffrée"
-            if t == 3 and len(body) >= 4:
-                return f"accusé {body[:4].hex()}"
-            if t == 9 and len(body) >= 9:
-                return f"traceroute, étiquette {body[:4].hex()}"
-            if t == 11 and body:
-                return f"contrôle, sous-type 0x{body[0]:02x} ({len(body)} o)"
-        except Exception as e:
-            return f"(décodage impossible : {e})"
-        return f"{len(body)} octet(s)"
-
-    def add(self, p):
-        if not p.get("payload"):
-            return None
-        t = p.get("payload_type", -1)
-        hs = int(p.get("path_hash_size") or 1)
-        self._last_grp = None
-        path = p.get("path") or ""
-        hops = [path[i:i + 2 * hs] for i in range(0, len(path), 2 * hs)]
-        rec = {
-            "n": self.count + 1, "heure": datetime.datetime.now(),
-            "type": t, "type_nom": PKT_TYPES_FR.get(t, (p.get("payload_typename", "?"), "?")),
-            "route": ROUTES_FR.get(p.get("route_type"), str(p.get("route_type"))),
-            "sauts": p.get("path_len", 0), "chemin": hops, "hash_size": hs,
-            "snr": p.get("snr"), "rssi": p.get("rssi"), "taille": len(p["payload"]) // 2,
-            "region": p.get("scope") or "", "decodage": self.decode(p), "brut": p["payload"].upper(),
-            "canal": (self._last_grp or (None,))[0], "de": (self._last_grp or (None, None))[1],
-            "texte": (self._last_grp or (None, None, None))[2],
-            "champs": {k: (v.hex() if isinstance(v, (bytes, bytearray)) else v) for k, v in p.items()
-                       if k not in ("payload", "raw_hex")},
-        }
-        with self.lock:
-            self.count += 1
-            self.items.append(rec)
-            self._dirty = True
-        self.save()
-        return rec
-
-    def snapshot(self):
-        with self.lock:
-            return list(self.items)
-
-    def set_max(self, n):
-        try:
-            n = int(n)
-        except (TypeError, ValueError):
-            n = self.MAX
-        with self.lock:
-            if (n or None) != self.items.maxlen:
-                self.items = collections.deque(self.items, maxlen=n if n > 0 else None)
-                self._dirty = True
-
-    def purge(self, cutoff):
-        with self.lock:
-            before = len(self.items)
-            self.items = collections.deque((r for r in self.items if r["heure"] >= cutoff),
-                                           maxlen=self.items.maxlen)
-            n = before - len(self.items)
-            if n:
-                self._dirty = True
-        self.save(force=True)
-        return n
-
-    def clear(self):
-        with self.lock:
-            self.items.clear()
-            self._dirty = True
-        self.save(force=True)
-
-
-# --- région d'un paquet : elle ne circule pas en clair, seulement un code calculé avec son nom et le contenu
-# du paquet. On essaie donc les noms connus : réglages et noms_regions.json.
-REGIONS_SECOURS = ["be", "be-wal", "be-vlg", "eu", "nl", "de", "fr", "lu"]     # si noms_regions.json manque
-REGIONS_FILE = os.path.join(APP_DIR, "noms_regions.json")
-_regions_cache = {"vu": 0, "mtime": None, "noms": list(REGIONS_SECOURS)}
-_regions_lock = threading.RLock()
-
-
-def load_region_names():
-    """Noms de régions à essayer (noms_regions.json, modifiable à la main, relu s'il change). Le fichier est
-    créé avec la liste de secours s'il n'existe pas ; la synchronisation GitHub le complète ensuite."""
-    c = _regions_cache
-    if time.time() - c["vu"] < 1:
-        return c["noms"]
-    with _regions_lock:
-        c["vu"] = time.time()
-        try:
-            if not os.path.exists(REGIONS_FILE):
-                _write_region_names({"_info": "Noms de regions que TiltoCore essaie pour reconnaitre la region mise "
-                                              "par l'emetteur d'un paquet radio. Ajoutez ou retirez des noms.",
-                                     "noms": REGIONS_SECOURS})
-            mt = os.path.getmtime(REGIONS_FILE)
-            if mt != c["mtime"]:
-                c["mtime"] = mt
-                with open(REGIONS_FILE, encoding="utf-8") as f:
-                    data = json.load(f)
-                names = data.get("noms", []) if isinstance(data, dict) else data
-                c["noms"] = [n for n in (str(x).strip().lstrip("#") for x in names) if n]
-                log.info("noms_regions.json : %d nom(s)", len(c["noms"]))
-        except Exception:
-            log.exception("Lecture de noms_regions.json (liste précédente gardée)")
-        return c["noms"]
-
-
-def _write_region_names(data):
-    tmp = REGIONS_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, REGIONS_FILE)
-
-
-def add_region_names(names):
-    """Ajoute à noms_regions.json les noms qui n'y sont pas encore. Renvoie le nombre de noms ajoutés."""
-    with _regions_lock:
-        load_region_names()                      # crée le fichier s'il manque
-        try:
-            with open(REGIONS_FILE, encoding="utf-8") as f:
-                data = json.load(f)
-            if not isinstance(data, dict):
-                data = {"noms": data}
-            lst = data.setdefault("noms", [])
-            have = {str(x).strip().lstrip("#") for x in lst}
-            new = [n for n in dict.fromkeys(str(x).strip().lstrip("#") for x in names) if n and n not in have]
-            if new:
-                data["noms"] = sorted(lst + new, key=lambda x: str(x).lower())
-                _write_region_names(data)
-                _regions_cache.update(vu=0, mtime=None)
-                log.info("noms_regions.json : ajouté %s", ", ".join(new))
-            return len(new)
-        except Exception:
-            log.exception("Mise à jour de noms_regions.json (fichier laissé tel quel)")
-            return 0
-
-
-def sync_common_regions(timeout=15):
-    """Comme sync_common_names, pour les régions (noms_regions.json sur GitHub)."""
-    try:
-        names = liste_commune("noms_regions.json", timeout)
-    except Exception as e:
-        log.info("Liste commune des régions (GitHub) : %s", e)
-        return None
-    n = add_region_names(names)
-    log.info("Liste commune des régions : %d nom(s), %d ajouté(s) au fichier local", len(names), n)
-    return n
-
-
-def regions_a_essayer(worker):
-    """Noms de régions à essayer, ceux des réglages d'abord."""
-    cfg = worker.cfg or {}
-    out = [worker.default_scope, cfg.get("region_attendue"), *(cfg.get("regions") or {}).values()]
-    reg0 = str(cfg.get("region_attendue", "be") or "be").lstrip("#")
-    cmds = list(cfg.get("modele_region") or [])
-    try:
-        for mods in (modeles_communs(), modeles_perso()):
-            for c in mods.values():
-                cmds += [x.replace("{region}", reg0) for x in c]
-    except Exception:
-        pass
-    out += [c.split()[2] for c in cmds if c.startswith("region put ") and len(c.split()) > 2]
-    out = [str(x).strip().lstrip("#") for x in out if x]
-    return [x for x in dict.fromkeys(out + load_region_names()) if x and x not in ("*", "0", "None")]
-
-
-def region_correspond(nom, r):
-    """Le code de région du paquet `r` (journal radio) est-il celui de la région `nom` ?"""
-    ch = r.get("champs") or {}
-    try:
-        code, body = bytes.fromhex(ch["transport_code"])[:2], bytes.fromhex(ch["pkt_payload"])
-        cle = hashlib.sha256(("#" + nom).encode("utf-8")).digest()[:16]
-        c = hmac.digest(cle, bytes([r["type"]]) + body, "sha256")[:2]
-    except (KeyError, TypeError, ValueError):
-        return False
-    return code == {b"\x00\x00": b"\x01\x00", b"\xff\xff": b"\xfe\xff"}.get(c, c)
-
-
-def region_paquet(worker, r):
-    """Région mise par l'émetteur : son nom, "?" (région présente mais nom inconnu) ou "" (sans région)."""
-    if not (r.get("champs") or {}).get("transport_code"):
-        return ""
-    return next((n for n in regions_a_essayer(worker) if region_correspond(n, r)), "?")
-
-
-def paquets_du_message(worker, m):
-    """Paquets radio (toutes les copies captées, dans l'ordre d'arrivée) d'un message de canal reçu."""
-    txt = (m.get("texte") or "").strip()
-    cands = [r for r in worker.radio.snapshot() if r["type"] == 5 and r.get("de") == m["de"]
-             and (r.get("texte") or "").strip() == txt and abs((r["heure"] - m["recu"]).total_seconds()) < 900]
-    if not cands:
-        return []
-    # même texte envoyé plusieurs fois : garder l'envoi le plus proche (même contenu chiffré)
-    ref = min(cands, key=lambda r: abs((r["heure"] - m["recu"]).total_seconds()))["champs"].get("pkt_payload")
-    return [r for r in cands if r["champs"].get("pkt_payload") == ref]
 
 
 # ======================================================================
@@ -2572,7 +1812,7 @@ class MeshWorker:
         if migrate:
             reglages = cfg.get("donnees_anciennes_reglages") or {k: cfg.get(k) for k in MODULE_KEYS if k in cfg}
         else:
-            reglages = mj.get("reglages", {})
+            reglages = secrets_fichier(mj.get("reglages", {}), tc_commun.debrouiller)
         for k in MODULE_KEYS:
             v = reglages.get(k, DEFAULT_CONFIG.get(k))
             cfg[k] = json.loads(json.dumps(v)) if v is not None else None
@@ -3039,6 +2279,66 @@ class MeshWorker:
         log.info("Contact ajouté par lien : %s (%s)", info.get("name"), key[:8])
         return "ajouté aux contacts du module"
 
+    async def read_owner(self, key, name="", typ=2, logged=False):
+        """Infos propriétaire d'un répéteur (owner.info). Connecté (invité ou admin) : demande binaire, passe par
+        les relais ; sinon demande anonyme (voisin direct seulement). Renvoie le texte ("" si vide) ou None."""
+        if not self.is_connected():
+            raise RuntimeError("module non connecté")
+        cmds = self.mc.commands
+        res = None
+        if logged and getattr(cmds, "req_owner_info_sync", None):
+            ct = await self.admin_contact(key, name, typ)
+            try:
+                res = await asyncio.wait_for(cmds.req_owner_info_sync(ct, min_timeout=10), timeout=60)
+            except Exception as e:
+                log.info("Propriétaire de %s (demande connectée) : %s", name, e)
+        if res is None and getattr(cmds, "req_owner_sync", None):
+            res = await asyncio.wait_for(cmds.req_owner_sync(key, min_timeout=8), timeout=45)
+        if res is None:
+            return None
+        owner = str(res.get("owner") or "").strip("\x00").strip()
+        if name and owner.split("\n", 1)[0].endswith(name):     # octets d'horloge contenant un \n : on recoupe
+            owner = owner.split("\n", 1)[1] if "\n" in owner else ""
+        self.store_owner(key, owner)
+        return owner
+
+    def store_owner(self, key, owner):
+        """Mémorise l'info propriétaire dans la fiche du nœud (voisins.json)."""
+        with self.nb.lock:
+            n = self.nb.nodes.get(key) or self.nb._node(key)
+            n["proprio"] = owner
+            n["proprio_date"] = datetime.datetime.now().strftime(DT_FMT)
+        self.nb.save(force=True)
+
+    async def rep_neighbours(self, key, name="", typ=2):
+        """Voisins directs d'un répéteur : [{pubkey (préfixe hex), secs_ago, snr}]. Demande binaire
+        « neighbours » (liste complète) ; sinon commande texte « neighbors » (limitée à ~7 voisins)."""
+        if not self.is_connected():
+            raise RuntimeError("module non connecté")
+        ct = await self.admin_contact(key, name, typ)
+        fn = getattr(self.mc.commands, "fetch_all_neighbours", None)
+        if fn:
+            try:
+                res = await asyncio.wait_for(fn(ct, pubkey_prefix_length=6, min_timeout=12), timeout=120)
+                if res is not None:
+                    return list(res.get("neighbours") or [])
+            except Exception as e:
+                log.info("Voisins de %s (demande binaire) : %s", name, e)
+        txt = await self.admin_cmd(key, "neighbors", name, typ)
+        if txt.startswith("Erreur"):
+            raise RuntimeError(txt[len("Erreur : "):] if txt.startswith("Erreur : ") else txt)
+        out = []
+        for line in txt.replace(">", " ").split():
+            p = line.split(":")
+            if len(p) == 3 and all(p):
+                try:
+                    out.append({"pubkey": p[0].lower(), "secs_ago": int(p[1]), "snr": int(p[2]) / 4})
+                except ValueError:
+                    pass
+        if not out and "-none-" not in txt:
+            raise RuntimeError(f"réponse non comprise : {txt[:80]}")
+        return out
+
     async def admin_contact(self, key, name, typ=2, lat=None, lon=None):
         """Contact du module pour ce répéteur ; l'ajoute (route flood) s'il n'y est pas."""
         mc = self.mc
@@ -3279,6 +2579,15 @@ class MeshWorker:
                     else:
                         self.store_regions(k, nm, regs, "voisin")
                     await asyncio.sleep(20)
+                    week = (datetime.datetime.now() - datetime.timedelta(days=7)).strftime(DT_FMT)
+                    if regs is not None and (nodes.get(k) or {}).get("proprio_date", "") < week:
+                        try:                       # infos propriétaire (demande anonyme), une fois par semaine
+                            ow = await self.read_owner(k, nm)
+                            if ow is not None:
+                                log.info("Propriétaire de %s : %s", nm, ow.replace("\n", " | ") or "(vide)")
+                        except Exception as e:
+                            log.info("Propriétaire de %s : %s", nm, e)
+                        await asyncio.sleep(20)
             except Exception:
                 log.exception("Lecture des régions des répéteurs voisins")
             await asyncio.sleep(3600)
@@ -4051,1439 +3360,7 @@ class Tray:
                 pass
 
 
-class MacrosWindow:
-    """Liste des macros &xxx utilisables dans les messages (double-clic = insérer)."""
-
-    def __init__(self, app):
-        self.app = app
-        w = self.win = tk.Toplevel(app.root)
-        w.title("TiltoCore — Macros")
-        w.geometry("900x470")
-        w.protocol("WM_DELETE_WINDOW", self.close)
-        ttk.Label(w, padding=(8, 8, 8, 2), justify="left", wraplength=860, text=(
-            "Écris une macro dans un message (ex. « Salut &user, météo : &meteo ») : elle est remplacée par "
-            "sa valeur au moment de l'envoi, y compris pour les messages envoyés par le serveur TCP. "
-            "Double-clic sur une macro pour l'insérer dans la zone de saisie.")).pack(anchor="w")
-        fr = ttk.Frame(w, padding=(8, 4))
-        fr.pack(fill="both", expand=True)
-        self.tree = ttk.Treeview(fr, columns=("m", "d", "v"), show="headings", height=11)
-        for c, t, wd in (("m", "Macro", 90), ("d", "Description", 470), ("v", "Valeur maintenant", 280)):
-            self.tree.heading(c, text=t, anchor="w")
-            self.tree.column(c, width=wd, anchor="w", stretch=(c != "m"))
-        self.tree.pack(side="left", fill="both", expand=True)
-        sb = ttk.Scrollbar(fr, orient="vertical", command=self.tree.yview)
-        sb.pack(side="left", fill="y")
-        self.tree.configure(yscrollcommand=sb.set)
-        self.tree.bind("<Double-Button-1>", self.insert)
-        self.ctx_var = tk.StringVar()
-        ttk.Label(w, textvariable=self.ctx_var, foreground="#777", padding=(8, 0)).pack(anchor="w")
-
-        mf = ttk.LabelFrame(w, text="Lieu pour &meteo", padding=6)
-        mf.pack(fill="x", padx=8, pady=8)
-        mc = app.worker.macros.meteo_cfg()
-        self.lieu = tk.StringVar(value=mc.get("lieu", ""))
-        self.lat = tk.StringVar(value=str(mc.get("latitude", "")))
-        self.lon = tk.StringVar(value=str(mc.get("longitude", "")))
-        ttk.Label(mf, text="Lieu").pack(side="left")
-        ttk.Entry(mf, textvariable=self.lieu, width=20).pack(side="left", padx=4)
-        ttk.Button(mf, text="Chercher les coordonnées", command=self.geocode).pack(side="left", padx=4)
-        ttk.Label(mf, text="Latitude").pack(side="left", padx=(10, 0))
-        ttk.Entry(mf, textvariable=self.lat, width=9).pack(side="left", padx=4)
-        ttk.Label(mf, text="Longitude").pack(side="left")
-        ttk.Entry(mf, textvariable=self.lon, width=9).pack(side="left", padx=4)
-        ttk.Button(mf, text="Enregistrer", command=self.save_meteo).pack(side="left", padx=8)
-        self.refresh()
-
-    def refresh(self):
-        app = self.app
-        e = app.entry(app.cur) if app.cur else None
-        key = app.cur if e and not e.get("det") else None
-        canal = e["name"] if e else ""
-        vals = app.worker.macros.values(key, canal)
-        vals["meteo"] = "(calculée à l'envoi)"
-        self.tree.delete(*self.tree.get_children())
-        for name, desc in MACROS:
-            self.tree.insert("", "end", iid=name, values=(f"&{name}", desc, vals.get(name) or "—"))
-        self.ctx_var.set(f"Valeurs pour le canal affiché : {canal}" if canal else "Aucun canal affiché.")
-        fut = app.worker.submit(app.worker.macros.meteo())
-
-        def done(f):
-            try:
-                txt = f.result()
-            except Exception:
-                return
-            app.ui_queue.put(("macro_meteo", {"text": txt}))
-        if fut:
-            fut.add_done_callback(done)
-
-    def show_meteo(self, txt):
-        if self.win.winfo_exists() and self.tree.exists("meteo"):
-            self.tree.set("meteo", "v", txt)
-
-    def insert(self, _evt=None):
-        sel = self.tree.selection()
-        if not sel:
-            return
-        box = self.app.entry_box
-        pos = box.index("insert")
-        before = box.get()[:pos]
-        txt = ("" if not before or before.endswith(" ") else " ") + f"&{sel[0]} "
-        box.insert(pos, txt)
-        box.icursor(pos + len(txt))
-        self.app.root.lift()
-        box.focus_force()
-
-    def geocode(self):
-        name = self.lieu.get().strip()
-        if not name:
-            return
-        url = ("https://geocoding-api.open-meteo.com/v1/search?count=1&language=fr&name="
-               + urllib.parse.quote(name))
-        try:
-            req = urllib.request.Request(url, headers={"User-Agent": "TiltoCore"})
-            with urllib.request.urlopen(req, timeout=10) as r:
-                res = (json.loads(r.read().decode("utf-8")).get("results") or [])
-        except Exception as e:
-            messagebox.showerror("TiltoCore", f"Recherche impossible : {e}", parent=self.win)
-            return
-        if not res:
-            messagebox.showinfo("TiltoCore", f"Lieu « {name} » introuvable.", parent=self.win)
-            return
-        r = res[0]
-        self.lat.set(f"{r['latitude']:.4f}")
-        self.lon.set(f"{r['longitude']:.4f}")
-        messagebox.showinfo("TiltoCore", f"Trouvé : {r.get('name')} ({r.get('admin1', '')}, "
-                                         f"{r.get('country', '')}). Clique « Enregistrer » pour garder ce lieu.",
-                            parent=self.win)
-
-    def save_meteo(self):
-        try:
-            lat, lon = float(self.lat.get().replace(",", ".")), float(self.lon.get().replace(",", "."))
-        except ValueError:
-            messagebox.showerror("TiltoCore", "Latitude / longitude invalides.", parent=self.win)
-            return
-        self.app.cfg["meteo"] = {"lieu": self.lieu.get().strip(), "latitude": lat, "longitude": lon}
-        save_config(self.app.cfg)
-        log.info("Lieu météo : %s (%s, %s)", self.lieu.get().strip(), lat, lon)
-        self.refresh()
-
-    def close(self):
-        self.app.macros_win = None
-        self.win.destroy()
-
-
-def channel_secret_hex(name, secret_hex):
-    """Clé connue du canal : celle du module, sinon dérivée du nom pour un canal #."""
-    if secret_hex and secret_hex != "0" * 32:
-        return secret_hex
-    if name.startswith("#"):
-        return hashlib.sha256(name.encode("utf-8")).digest()[:16].hex()
-    if name.lower() == "public":
-        return PUBLIC_KEY
-    return ""
-
-
-def channel_type(name, secret_hex):
-    if secret_hex == PUBLIC_KEY:
-        return "Public (clé connue de tous)"
-    if name.startswith("#") and secret_hex == hashlib.sha256(name.encode("utf-8")).digest()[:16].hex():
-        return "Hashtag (clé calculée à partir du nom)"
-    if secret_hex:
-        return "Privé (clé aléatoire : ne la partager qu'aux membres)"
-    return "Inconnu"
-
-
-def qr_pil(data, box_size=5, border=2):
-    img = qrcode.make(data, box_size=box_size, border=border)
-    img = img.get_image() if hasattr(img, "get_image") else getattr(img, "_img", img)
-    return img.convert("RGB")
-
-
-def share_url(name, secret_hex, region=""):
-    url = (f"meshcore://channel/add?name={urllib.parse.quote(name, safe='')}"
-           f"&secret={secret_hex}")
-    if region:
-        url += f"&region_scope={urllib.parse.quote(region, safe='')}"
-    return url
-
-
-class DetectedInfoWindow:
-    """Fiche d'un canal capté à la radio mais absent du module."""
-
-    def __init__(self, app, e):
-        wkey = ("canal_detecte", e["det"])
-        self.win = reuse_window(app, wkey)
-        if self.win:                           # déjà ouverte pour le même objet
-            return
-        self.app, self.e = app, e
-        d = app.worker.scan.snapshot().get(e["det"], {})
-        nom = d.get("nom")
-        cle = ChannelScanner.key_of(nom)[0].hex() if nom else ""
-        w = self.win = tk.Toplevel(app.root)
-        register_window(app, wkey, w)
-        w.title(f"TiltoCore — {e['name']}")
-        w.resizable(False, False)
-        f = ttk.Frame(w, padding=12)
-        f.pack(fill="both", expand=True)
-        ttk.Label(f, text=e["name"], font=(UI_FONT, 14, "bold")).grid(row=0, column=0, columnspan=2,
-                                                                          sticky="w", pady=(0, 8))
-        msgs = d.get("messages") or []
-        last = msgs[-1] if msgs else None
-        rows = [
-            ("Sur le module", "non"),
-            ("Hash du canal", f"{d.get('hash', '?')}  (identifiant visible dans les paquets radio)"),
-            ("Messages captés", str(d.get("nb", 0))),
-            ("Premier / dernier", f"{d.get('premier', '—')}  →  {d.get('dernier', '—')}"),
-            ("SNR (dernier)", f"{d['snr']} dB" if d.get("snr") is not None else "—"),
-            ("Dernier message", f"{last['expediteur']} : {last['texte']}" if last else
-             ("—" if nom else "illisible tant que le nom ou la clé du canal n'est pas connu")),
-        ]
-        r = 1
-        ttk.Label(f, text="Clé du canal :", foreground="#555").grid(row=r, column=0, sticky="nw", pady=1)
-        kf = ttk.Frame(f)
-        kf.grid(row=r, column=1, sticky="w", padx=6, pady=1)
-        if cle:
-            self.cle = tk.StringVar(value=cle)
-            ttk.Entry(kf, textvariable=self.cle, width=36, state="readonly",
-                      font=(MONO_FONT, 10)).pack(side="left")
-            ttk.Button(kf, text="Copier", command=self.copy).pack(side="left", padx=4)
-            self.ok = ttk.Label(kf, text="", foreground="#1a7f37")
-            self.ok.pack(side="left")
-        else:
-            ttk.Label(kf, text="inconnue (canal privé ou nom pas encore trouvé)").pack(side="left")
-        for k, v in rows:
-            r += 1
-            ttk.Label(f, text=k + " :", foreground="#555").grid(row=r, column=0, sticky="nw", pady=1)
-            SelLabel(f, text=v, wraplength=420).grid(row=r, column=1, sticky="nw", padx=6, pady=1)
-        r += 1
-        ttk.Label(f, foreground="#888", wraplength=520, text=(
-            "Les canaux sont identifiés par leur clé, pas par leur nom : deux canaux "
-            "peuvent porter le même nom avec des clés différentes. Un canal # a pour clé "
-            "les 16 premiers octets du SHA-256 de son nom.")).grid(row=r, column=0, columnspan=2,
-                                                                   sticky="w", pady=(10, 6))
-        r += 1
-        bf = ttk.Frame(f)
-        bf.grid(row=r, column=0, columnspan=2, sticky="e", pady=(6, 0))
-        ttk.Button(bf, text="+ Ajouter…", command=self.add).pack(side="left")
-        ttk.Button(bf, text="Ignorer", command=lambda: self.act(app.ignore)).pack(side="left", padx=4)
-        ttk.Button(bf, text="Refuser", command=lambda: self.act(app.refuse)).pack(side="left")
-        ttk.Button(bf, text="Fermer", command=w.destroy).pack(side="left", padx=(12, 0))
-
-    def copy(self):
-        self.win.clipboard_clear()
-        self.win.clipboard_append(self.cle.get())
-        self.ok.configure(text="copiée")
-
-    def add(self):
-        self.win.destroy()
-        AddChannelDialog(self.app, self.e["name"] if self.e["identified"] else "", select=self.e["det"])
-
-    def act(self, fn):
-        self.win.destroy()
-        fn(self.e)
-
-
-class InfoWindow:
-    """Fenêtre d'informations sur un canal (clé, lien de partage, QR code)."""
-
-    def __init__(self, app, e):
-        wkey = ("canal", e["key"])
-        self.win = reuse_window(app, wkey)
-        if self.win:                           # déjà ouverte pour le même objet
-            return
-        # vérifie directement dans la liste des canaux lue dans le module
-        c = next((ch for ch in app.channels if not ch["empty"] and chan_key(ch) == e["key"]), None)
-        e = dict(e, idx=c["idx"] if c else None)
-        log.info("Infos canal %s : sur le module=%s (liste lue : %s, %d canal(aux) : %s)", e["key"],
-                 c["idx"] if c else None, app.channels_loaded, len(app.visible_channels()),
-                 ", ".join(ch["name"] for ch in app.visible_channels()))
-        self.app, self.e = app, e
-        name = e["name"]
-        self.secret = channel_secret_hex(name, (c or {}).get("secret", ""))
-        w = self.win = tk.Toplevel(app.root)
-        register_window(app, wkey, w)
-        w.title(f"TiltoCore — infos {name}")
-        w.resizable(False, False)
-        body = ttk.Frame(w, padding=10)
-        body.pack(fill="both", expand=True)
-        left = ttk.Frame(body)
-        left.grid(row=0, column=0, sticky="nw")
-        right = ttk.Frame(body)
-        right.grid(row=0, column=1, sticky="n", padx=(16, 0))
-
-        msgs = app.store.channel(e["key"])
-        recus = [m for m in msgs if not m["sortant"]]
-        emis = [m for m in msgs if m["sortant"]]
-        dates = sorted(m["envoi"] for m in msgs)
-        senders = {m["de"] for m in recus}
-        last = max(recus, key=lambda m: m["recu"]) if recus else None
-        chash = hashlib.sha256(bytes.fromhex(self.secret)).hexdigest()[:2] if self.secret else "?"
-        scope = app.worker.default_scope
-
-        rows = [
-            ("Nom", name),
-            ("Type", channel_type(name, self.secret)),
-            ("Sur le module", f"oui, emplacement {e['idx']}" if e["idx"] is not None else
-             ("non (absent du module)" if app.channels_loaded else "inconnu (liste des canaux pas encore lue)")),
-            ("Clé (hex)", self.secret or "inconnue (canal privé absent du module)"),
-            ("Hash du canal", f"{chash}  (identifiant visible dans les paquets radio)"),
-            ("Région du module", scope or "aucune (non configurée ou non disponible)"),
-            ("Messages", f"{len(msgs)}  ({len(recus)} reçus, {len(emis)} émis)"),
-            ("Période", f"{dates[0]:%d/%m/%Y %H:%M}  →  {dates[-1]:%d/%m/%Y %H:%M}" if dates else "—"),
-            ("Expéditeurs", str(len(senders))),
-            ("Dernier reçu", f"{last['de']} le {last['recu']:%d/%m/%Y à %H:%M}" if last else "—"),
-        ]
-        for i, (k, v) in enumerate(rows):
-            ttk.Label(left, text=k + " :", foreground="#555").grid(row=i, column=0, sticky="nw", pady=1)
-            SelLabel(left, text=v, wraplength=380).grid(row=i, column=1, sticky="nw", padx=6, pady=1)
-        r = len(rows)
-        ttk.Label(left, text="Région du canal :", foreground="#555").grid(row=r, column=0, sticky="w", pady=(8, 1))
-        rf = ttk.Frame(left)
-        rf.grid(row=r, column=1, sticky="w", padx=6, pady=(8, 1))
-        self.region = tk.StringVar(value=app.cfg.get("regions", {}).get(e["key"], ""))   # "", "*" ou un nom
-        self.scope = (scope or "").lstrip("#")
-        self.reg_show = tk.StringVar(value=app.region_label(self.region.get()))
-        self.reg_cb = ttk.Combobox(rf, textvariable=self.reg_show, width=22, state="readonly",
-                                   values=app.region_values(),
-                                   postcommand=lambda: self.reg_cb.configure(values=app.region_values()))
-        self.reg_cb.pack(side="left")
-        self.reg_cb.bind("<<ComboboxSelected>>", self.on_region_pick)
-        ttk.Label(rf, text="(mémorisée pour ce canal, aussi dans la fenêtre principale)",
-                  foreground="#888").pack(side="left", padx=4)
-        w.info_obj = self
-
-        ttk.Label(left, text="Lien de partage :", foreground="#555").grid(row=r + 1, column=0, sticky="nw", pady=(8, 1))
-        lf = ttk.Frame(left)
-        lf.grid(row=r + 1, column=1, sticky="we", padx=6, pady=(8, 1))
-        self.url = tk.StringVar()
-        ttk.Entry(lf, textvariable=self.url, width=56, state="readonly").pack(fill="x")
-        bf = ttk.Frame(lf)
-        bf.pack(anchor="w", pady=4)
-        ttk.Button(bf, text="Copier le lien", command=self.copy).pack(side="left")
-        self.btn_png = ttk.Button(bf, text="Enregistrer le QR (PNG)…", command=self.save_png)
-        self.btn_png.pack(side="left", padx=4)
-        self.copied = ttk.Label(bf, text="", foreground="#1a7f37")
-        self.copied.pack(side="left", padx=4)
-
-        self.qr_label = ttk.Label(right)
-        self.qr_label.pack()
-        ttk.Label(right, text="à scanner avec l'appli MeshCore", foreground="#888").pack()
-        ttk.Button(body, text="Fermer", command=w.destroy).grid(row=1, column=1, sticky="e", pady=(8, 0))
-        if not self.secret:
-            self.btn_png.configure(state="disabled")
-        self.update_link()
-
-    def on_region_pick(self, _e=None):
-        reg = self.app.region_from_label(self.reg_show.get(), parent=self.win)
-        if reg is not None:
-            self.region.set(reg)
-            self.app.region_set(self.e["key"], reg)      # mémorise + liste de la fenêtre principale
-        self.region_sync()
-        self.reg_cb.selection_clear()
-
-    def region_sync(self):
-        """Relit la région mémorisée (changée ici ou dans la fenêtre principale) et met le lien à jour."""
-        self.region.set(str((self.app.cfg.get("regions") or {}).get(self.e["key"], "") or ""))
-        self.reg_show.set(self.app.region_label(self.region.get()))
-        self.update_link()
-
-    def update_link(self, save=False):
-        reg = self.region.get().strip()
-        if not self.secret:
-            self.url.set("indisponible : clé inconnue")
-            self.qr_label.configure(image="", text="(pas de QR code)")
-            return
-        # champ vide -> région du module ; "*" -> aucune région
-        eff = "" if reg == "*" else (reg.lstrip("#") if reg else self.scope)
-        url = share_url(self.e["name"], self.secret, eff)
-        self.url.set(url)
-        if qrcode is None:
-            self.qr_label.configure(text=f"QR code indisponible :\nrelance {INSTALLER}\n(librairie qrcode)")
-            return
-        img = qr_pil(url)
-        self.qr_pil = img
-        self.qr_img = ImageTk.PhotoImage(img)
-        self.qr_label.configure(image=self.qr_img, text="")
-
-    def copy(self):
-        self.win.clipboard_clear()
-        self.win.clipboard_append(self.url.get())
-        self.copied.configure(text="copié ✓")
-        self.win.after(2000, lambda: self.copied.configure(text=""))
-
-    def save_png(self):
-        if qrcode is None or not getattr(self, "qr_pil", None):
-            return
-        from tkinter import filedialog
-        fn = filedialog.asksaveasfilename(parent=self.win, defaultextension=".png",
-                                          initialfile=f"canal{safe_filename(self.e['name'])}.png",
-                                          filetypes=[("Image PNG", "*.png")])
-        if fn:
-            qr_pil(self.url.get(), box_size=10, border=4).save(fn)
-
-
-def _age(ts):
-    """'il y a 5 min' à partir d'une date texte."""
-    d = _pdt(ts or "")
-    if not d:
-        return ""
-    sec = (datetime.datetime.now() - d).total_seconds()
-    if sec < 60:
-        return "à l'instant"
-    if sec < 3600:
-        return f"il y a {int(sec // 60)} min"
-    if sec < 86400:
-        return f"il y a {int(sec // 3600)} h"
-    return f"il y a {int(sec // 86400)} j"
-
-
-def contact_url(name, key, typ):
-    return (f"meshcore://contact/add?name={urllib.parse.quote_plus(name or '')}"
-            f"&public_key={key}&type={int(typ) if typ in (1, 2, 3, 4) else 1}")
-
-
-NOTES_FILE = os.path.join(APP_DIR, "notes.json")
-
-
-def load_notes():
-    try:
-        with open(NOTES_FILE, encoding="utf-8") as f:
-            return json.load(f).get("notes", {})
-    except FileNotFoundError:
-        return {}
-    except Exception as e:
-        log.warning("notes.json illisible : %s", e)
-        return {}
-
-
-_notes_cache = {"mtime": None, "notes": {}}
-
-
-def notes_cached():
-    """Notes, relues seulement si notes.json a changé."""
-    try:
-        m = os.path.getmtime(NOTES_FILE)
-    except OSError:
-        return {}
-    if m != _notes_cache["mtime"]:
-        _notes_cache["mtime"], _notes_cache["notes"] = m, load_notes()
-    return _notes_cache["notes"]
-
-
-def has_note(key=None, node_id=None, name=None):
-    notes = notes_cached()
-    if not notes:
-        return False
-    if key and ("cle:" + key.lower()) in notes:
-        return True
-    if name and ("id:" + name.lower()) in notes:
-        return True
-    if node_id:
-        nid = node_id.lower()
-        return ("id:" + nid) in notes or any(k.startswith("cle:" + nid) for k in notes)
-    return False
-
-
-NOTE_MARK = "📝 "
-
-
-def save_note(note_key, name, text, replaces=()):
-    """Note libre sur un nœud, gardée à part (le nettoyage des voisins ne l'efface pas).
-    `replaces` : anciennes clés de la même note (prise sous le nom, avant que la clé soit connue)."""
-    notes = load_notes()
-    for old in replaces:
-        if old != note_key:
-            notes.pop(old, None)
-    text = text.strip()
-    if text:
-        notes[note_key] = {"nom": name, "note": text,
-                           "modifiee": datetime.datetime.now().strftime(DT_FMT)}
-    else:
-        notes.pop(note_key, None)
-    tmp = NOTES_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"notes": notes}, f, indent=1, ensure_ascii=False)
-    os.replace(tmp, NOTES_FILE)
-
-
-def channel_observations(app):
-    """Toutes les réceptions de messages de canal avec leur chemin :
-    (émetteur, texte, chemin, date, canal) — historique, canaux détectés et journal radio."""
-    out = []
-    with app.worker.store.lock:
-        msgs = list(app.worker.store.msgs)
-    for m in msgs:
-        if not m["sortant"] and m.get("chemin"):
-            out.append((m["de"], m["texte"], m["chemin"], m["recu"].strftime(DT_FMT) if m.get("recu") else "",
-                        m["canal"]))
-    for d in app.worker.scan.snapshot().values():
-        for m in d.get("messages", []):
-            if m.get("chemin"):
-                out.append((m.get("expediteur"), m.get("texte"), m["chemin"], m.get("date_reception") or "",
-                            d.get("nom") or ""))
-    for r in app.worker.radio.snapshot():         # y compris l'écho de mes propres messages
-        if r["type"] == 5 and r.get("de") and r["chemin"]:
-            out.append((r["de"], r.get("texte"), r["chemin"], r["heure"].strftime(DT_FMT), r.get("canal")))
-    # nœud renommé (même clé publique) : ses anciens noms sont regroupés sous le nom actuel
-    alias = app.worker.nb.alias_map()
-    if alias:
-        out = [(alias.get((de or "").lower(), de),) + o[1:] for o in out for de in (o[0],)]
-    return out
-
-
-def name_with_old(app, name):
-    old = app.worker.nb.old_names(name)
-    return f"{name} (ex-{', ex-'.join(old)})" if old else name
-
-
-_xcache = {"sig": None, "items": []}
-
-
-def foreign_nodes():
-    """Nœuds connus ailleurs : voisins.json des AUTRES modules, et annonces (adverts) de tous les
-    journaux radio. Liste de dicts {module, cle, nom, type, lat, lon, derniere, source}. Mis en cache."""
-    files = []
-    if os.path.isdir(MODULES_DIR):
-        for mid in sorted(os.listdir(MODULES_DIR)):
-            p = os.path.join(MODULES_DIR, mid)
-            for f in ("voisins.json", "radio.json"):
-                fp = os.path.join(p, f)
-                if os.path.isfile(fp):
-                    files.append((mid, f, fp, os.path.getmtime(fp)))
-    sig = tuple((fp, mt) for _, _, fp, mt in files) + (DATA_DIR,)
-    if sig == _xcache["sig"]:
-        return _xcache["items"]
-    items = []
-    cur = os.path.normcase(DATA_DIR)
-    for mid, f, fp, _ in files:
-        try:
-            with open(fp, encoding="utf-8") as fh:
-                data = json.load(fh)
-        except Exception:
-            continue
-        if f == "voisins.json":
-            if os.path.normcase(os.path.dirname(fp)) == cur:
-                continue                          # le module actuel : déjà dans la liste des voisins
-            for k, n in (data.get("noeuds") or {}).items():
-                if n.get("cle") or n.get("nom"):
-                    items.append({"module": mid, "cle": (n.get("cle") or "").lower(), "nom": n.get("nom") or "",
-                                  "anciens": n.get("anciens_noms", []), "type": n.get("type"),
-                                  "lat": n.get("lat"), "lon": n.get("lon"), "derniere": n.get("derniere") or "",
-                                  "source": "voisins"})
-        else:
-            for r in data.get("paquets", []):
-                c = r.get("champs") or {}
-                if r.get("type") == 4 and c.get("adv_key"):
-                    items.append({"module": mid, "cle": str(c["adv_key"]).lower(), "nom": c.get("adv_name") or "",
-                                  "anciens": [], "type": c.get("adv_type"), "lat": c.get("adv_lat"),
-                                  "lon": c.get("adv_lon"), "derniere": r.get("heure") or "", "source": "radio"})
-    _xcache.update(sig=sig, items=items)
-    return items
-
-
-def foreign_lookup(name=None, prefix=None):
-    """Cherche un nœud (par nom ou par début de clé) dans les autres modules et les journaux radio.
-    Un résultat par clé publique, le plus récent."""
-    name_l = (name or "").lower()
-    pre = (prefix or "").lower()
-    best = {}
-    for it in foreign_nodes():
-        ok = (name_l and (it["nom"].lower() == name_l or name_l in [a.lower() for a in it["anciens"]])) or \
-             (pre and it["cle"] and it["cle"].startswith(pre))
-        if not ok:
-            continue
-        k = it["cle"] or ("nom:" + it["nom"])
-        if k not in best or it["derniere"] > best[k]["derniere"]:
-            best[k] = it
-    return sorted(best.values(), key=lambda x: x["derniere"], reverse=True)
-
-
-def foreign_names(prefix):
-    """Noms trouvés ailleurs pour un identifiant de relais inconnu ici."""
-    return sorted({it["nom"] for it in foreign_lookup(prefix=prefix) if it["nom"]})
-
-
-def node_info_by_id(app, rid):
-    """Ouvre la fiche d'un relais à partir de son ID (ou de sa clé) ; choix si plusieurs nœuds."""
-    nodes, _, _, _ = app.worker.nb.snapshot()
-    rid = rid.lower()
-    cands = [(k, n) for k, n in nodes.items() if n.get("cle") and (n["cle"].lower().startswith(rid)
-                                                                      or rid.startswith(n["cle"].lower()))]
-    if len(cands) == 1:
-        NodeInfoWindow(app, cands[0][0], rid[:2 * app.worker.nb.hb])
-    else:
-        NodeInfoWindow(app, None, rid[:2 * app.worker.nb.hb])
-
-
-def pc_position(timeout=15):
-    """Position du PC via le service de localisation de Windows (PowerShell, GeoCoordinateWatcher).
-    Renvoie (lat, lon) ou lève RuntimeError avec un message clair."""
-    if IS_LINUX:
-        return pc_position_linux(timeout)
-    if not IS_WIN:
-        raise RuntimeError("position du PC non disponible sur ce système : tape-la dans le champ")
-    import subprocess
-    ps = ("Add-Type -AssemblyName System.Device; "
-          "$w = New-Object System.Device.Location.GeoCoordinateWatcher('High'); $w.Start(); $t = 0; "
-          f"while (($w.Status -ne 'Ready') -and ($w.Permission -ne 'Denied') -and ($t -lt {timeout * 10})) "
-          "{ Start-Sleep -Milliseconds 100; $t++ }; "
-          "if ($w.Permission -eq 'Denied') { 'DENIED' } else { $c = $w.Position.Location; "
-          "if ($c.IsUnknown) { 'NONE' } else { $ic = [cultureinfo]::InvariantCulture; "
-          "$c.Latitude.ToString($ic) + ',' + $c.Longitude.ToString($ic) } }; $w.Stop()")
-    try:
-        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
-                           capture_output=True, text=True, timeout=timeout + 15,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except Exception as e:
-        raise RuntimeError(f"localisation Windows indisponible ({e})")
-    out = (r.stdout or "").strip().splitlines()
-    out = out[-1].strip() if out else ""
-    if out == "DENIED":
-        raise RuntimeError("localisation refusée : active-la dans Paramètres Windows > Confidentialité > "
-                           "Localisation (y compris pour les applications de bureau)")
-    m = re.match(r"^(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$", out)
-    if not m:
-        raise RuntimeError("position du PC inconnue (service de localisation Windows désactivé ou sans fix)")
-    return float(m.group(1)), float(m.group(2))
-
-
-def pc_position_linux(timeout=15):
-    """Linux : position par GeoClue (programme « where-am-i » des démos GeoClue), si présent."""
-    import glob
-    import subprocess
-    tools = [t for t in ["where-am-i"] + glob.glob("/usr/lib*/geoclue-2.0/demos/where-am-i")
-             + glob.glob("/usr/libexec/geoclue-2.0/demos/where-am-i") if shutil.which(t) or os.path.exists(t)]
-    if not tools:
-        raise RuntimeError("position du PC indisponible : GeoClue n'est pas installé "
-                           "(paquet geoclue-2-demo), tape la position dans le champ")
-    try:
-        r = subprocess.run([tools[0], "-t", str(timeout)], capture_output=True, text=True, timeout=timeout + 10)
-    except Exception as e:
-        raise RuntimeError(f"localisation GeoClue impossible ({e})")
-    lat = re.search(r"Latitude:\s*(-?\d+(?:[.,]\d+)?)", r.stdout or "")
-    lon = re.search(r"Longitude:\s*(-?\d+(?:[.,]\d+)?)", r.stdout or "")
-    if not (lat and lon):
-        raise RuntimeError("position du PC inconnue (GeoClue sans réponse ou localisation désactivée)")
-    return float(lat.group(1).replace(",", ".")), float(lon.group(1).replace(",", "."))
-
-
-def parse_latlon(text):
-    """« 50.838141, 4.349876 » (ou avec ; / espace) -> (lat, lon) ou None."""
-    m = re.match(r"^\s*(-?\d+(?:[.,]\d+)?)\s*[,; ]\s*(-?\d+(?:[.,]\d+)?)\s*$", text or "")
-    if not m:
-        nums = re.findall(r"-?\d+\.\d+", text or "")
-        if len(nums) != 2:
-            return None
-        lat, lon = float(nums[0]), float(nums[1])
-    else:
-        lat, lon = float(m.group(1).replace(",", ".")), float(m.group(2).replace(",", "."))
-    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
-        return None
-    return lat, lon
-
-
-class Tooltip:
-    """Petite bulle d'aide affichée au survol d'un widget."""
-
-    def __init__(self, widget, text, delay=500):
-        self.w, self.text, self.delay = widget, text, delay
-        self.tip, self.job = None, None
-        widget.bind("<Enter>", self.schedule, add="+")
-        widget.bind("<Leave>", self.hide, add="+")
-        widget.bind("<ButtonPress>", self.hide, add="+")
-
-    def schedule(self, _e=None):
-        self.cancel()
-        self.job = self.w.after(self.delay, self.show)
-
-    def cancel(self):
-        if self.job:
-            self.w.after_cancel(self.job)
-            self.job = None
-
-    def show(self):
-        if self.tip:
-            return
-        x = self.w.winfo_rootx() + 10
-        y = self.w.winfo_rooty() + self.w.winfo_height() + 4
-        self.tip = tw = tk.Toplevel(self.w)
-        tw.wm_overrideredirect(True)
-        tw.wm_geometry(f"+{x}+{y}")
-        tk.Label(tw, text=self.text, justify="left", background="#ffffe1", relief="solid", borderwidth=1,
-                 wraplength=360, font=(UI_FONT, 9), padx=6, pady=4).pack()
-
-    def hide(self, _e=None):
-        self.cancel()
-        if self.tip:
-            self.tip.destroy()
-            self.tip = None
-
-
-def parse_contact_link(text):
-    """Lien de contact MeshCore → {"name", "key", "type"} (meshcore://contact/add?name=…&public_key=…&type=…)
-    ou {"advert": octets} (carte de visite meshcore://<annonce en hexadécimal>), sinon None."""
-    import urllib.parse
-    t = (text or "").strip()
-    if not t.lower().startswith("meshcore://"):
-        return None
-    rest = t[11:]
-    if rest.lower().startswith("contact/add"):
-        q = urllib.parse.parse_qs(urllib.parse.urlparse(t).query)
-        key = re.sub(r"[^0-9a-fA-F]", "", (q.get("public_key") or q.get("key") or [""])[0]).lower()
-        if len(key) != 64:
-            raise ValueError("clé publique absente ou incomplète dans le lien (64 caractères attendus)")
-        try:
-            typ = int((q.get("type") or ["1"])[0])
-        except ValueError:
-            typ = 1
-        return {"name": (q.get("name") or [key[:8]])[0], "key": key, "type": typ if typ in (1, 2, 3, 4) else 1}
-    h = re.sub(r"\s", "", rest)
-    if re.fullmatch(r"[0-9a-fA-F]{200,}", h or ""):          # annonce signée (carte de visite)
-        b = bytes.fromhex(h)
-        return {"advert": b, "key": b[2:34].hex(), "name": "", "type": (b[100] & 0x0F) if len(b) > 100 else 1}
-    return None
-
-
-def parse_channel_url(text):
-    """Lien meshcore://channel/add?name=…&secret=…[&region_scope=…] -> (nom, clé, région) ou None."""
-    t = text.strip()
-    if not t.lower().startswith("meshcore://channel/add"):
-        return None
-    q = urllib.parse.parse_qs(urllib.parse.urlparse(t).query)
-    name = (q.get("name") or [""])[0].strip()
-    secret = (q.get("secret") or [""])[0].strip().lower()
-    region = (q.get("region_scope") or [""])[0].strip()
-    if not name or not re.fullmatch(r"[0-9a-f]{32}", secret):
-        raise ValueError("lien incomplet : il faut un nom et une clé de 32 caractères hexadécimaux")
-    return name, secret, region
-
-
-class AddChannelDialog:
-    """Ajouter un canal : par nom, par lien de partage, ou parmi les canaux détectés / refusés."""
-
-    def __init__(self, app, preset="", select=None):
-        wkey = ("ajout_canal", preset.lower(), select)
-        self.win = reuse_window(app, wkey)
-        if self.win:                           # déjà ouverte pour le même objet
-            return
-        self.app = app
-        self.sel_det = None        # canal détecté sélectionné dans la liste
-        w = self.win = tk.Toplevel(app.root)
-        register_window(app, wkey, w)
-        w.title("TiltoCore — ajouter un canal")
-        w.transient(app.root)
-        w.geometry("620x440")
-        f = ttk.Frame(w, padding=10)
-        f.pack(fill="both", expand=True)
-        ttk.Label(f, text="Nom du canal (ex. #namur) ou lien de partage meshcore://channel/add?…").pack(anchor="w")
-        self.var = tk.StringVar()
-        ent = ttk.Entry(f, textvariable=self.var, font=(UI_FONT, 10))
-        ent.pack(fill="x", pady=(2, 2))
-        ent.bind("<Return>", lambda e: self.install())
-        self.hint = ttk.Label(f, foreground="#666", text="")
-        self.hint.pack(anchor="w")
-        self.var.trace_add("write", lambda *a: self.update_hint())
-        self.var.trace_add("write", lambda *a: self.apply_filter())
-        self._picking = False
-
-        self.list_title = ttk.Label(f, text="Canaux vus à la radio, suggestions (noms_canaux.json) et canaux "
-                                            "refusés :", padding=(0, 10, 0, 2))
-        self.list_title.pack(anchor="w")
-        lf = ttk.Frame(f)
-        lf.pack(fill="both", expand=True)
-        self.lst = tk.Listbox(lf, font=(UI_FONT, 10), activestyle="none", exportselection=False,
-                              selectbackground="#0078d7", selectforeground="white")
-        sb = ttk.Scrollbar(lf, command=self.lst.yview)
-        self.lst.configure(yscrollcommand=sb.set)
-        self.lst.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
-        self.lst.bind("<<ListboxSelect>>", self.on_pick)
-        self.lst.bind("<Double-1>", lambda e: self.install())
-        self.lst.bind("<Button-3>", self.list_menu)
-
-        b = ttk.Frame(f)
-        b.pack(fill="x", pady=(8, 0))
-        self.btn_install = ttk.Button(b, text="Installer sur le module", command=self.install, state="disabled")
-        self.btn_install.pack(side="left")
-        self.btn_list = ttk.Button(b, text="Ajouter à la liste", command=self.add_to_list, state="disabled")
-        self.btn_list.pack(side="left", padx=(6, 0))
-        Tooltip(self.btn_list, "Ajoute ce nom # aux noms à essayer (noms_canaux.json) SANS l'installer sur le module : "
-                               "ses messages captés à la radio seront décodés. Les canaux inconnus déjà captés "
-                               "sont revérifiés avec ce nom.")
-        self.btn_unignore = ttk.Button(b, text="Ne plus refuser", command=self.unignore, state="disabled")
-        self.btn_unignore.pack(side="left", padx=6)
-        ttk.Button(b, text="Fermer", command=w.destroy).pack(side="right")
-        self.fill()
-        if preset:
-            self.var.set(preset)
-        if select:                       # canal choisi par clic droit : présélectionné
-            for i, (kind, det_id, _) in enumerate(self.items):
-                if det_id == select:
-                    self.lst.selection_set(i)
-                    self.lst.see(i)
-                    self.on_pick()
-                    break
-        self.update_hint()
-        ent.focus_set()
-        ent.icursor("end")
-
-    def fill(self):
-        self.items = []
-        self.lst.delete(0, "end")
-        det = self.app.worker.scan.snapshot()
-        ign = self.app.cfg.get("canaux_refuses", [])
-        for det_id, d in sorted(det.items(), key=lambda kv: (kv[1].get("nom") is None, kv[0].lower())):
-            if det_id not in ign:
-                self.items.append(("det", det_id, d))
-        # suggestions : noms de noms_canaux.json pas encore sur le module, ni détectés, ni refusés
-        taken = {c["name"].lower() for c in self.app.visible_channels() if c.get("name")}
-        taken |= {(d.get("nom") or "").lower() for d in det.values()}
-        taken |= {x.lower() for x in ign}
-        seen = set()
-        for n in sorted(load_candidate_names(), key=lambda x: x.lower().lstrip("#")):
-            low = n.lower()
-            if low in taken or low in seen or low == "#public":
-                continue
-            seen.add(low)
-            self.items.append(("sug", n, {"nom": n}))
-        for det_id in ign:
-            self.items.append(("ign", det_id, det.get(det_id, {})))
-        self.all_items = list(self.items)
-        self.render_list()
-
-    def apply_filter(self):
-        """Le texte tapé réduit la liste aux canaux qui le contiennent."""
-        if self._picking or not hasattr(self, "all_items"):
-            return
-        self.render_list()
-
-    def render_list(self):
-        q = self.var.get().strip().lower()
-        q = "" if q.startswith("meshcore:") else q.lstrip("#")
-        self.lst.delete(0, "end")
-        self.items = []
-        for kind, det_id, d in self.all_items:
-            name = d.get("nom") or (det_id if det_id.startswith("#") else f"canal inconnu ‹{det_id[5:]}›")
-            if q and q not in name.lower():
-                continue
-            self.items.append((kind, det_id, d))
-        total, shown = len(self.all_items), len(self.items)
-        self.list_title.configure(text=("Canaux vus à la radio, suggestions (noms_canaux.json) et canaux refusés :"
-                                        if not q else f"Canaux contenant « {q} » : {shown} sur {total}"))
-        for kind, det_id, d in self.items:
-            name = d.get("nom") or (det_id if det_id.startswith("#") else f"canal inconnu ‹{det_id[5:]}›")
-            extra = f"{d.get('nb', 0)} msg, vu {d.get('dernier', '')[5:16]}" if d.get("nb") else ""
-            what = {"det": "détecté", "ign": "refusé",
-                    "sug": "suggestion, pas forcément utilisé dans ta région"}[kind]
-            label = f"{name}   —   {what}" + (f" ({extra})" if extra else "")
-            self.lst.insert("end", label)
-            self.lst.itemconfig("end", foreground={"ign": "#888888", "sug": "#2b6c8f"}.get(kind) or
-                                ("#6a3fb5" if d.get("nom") else "#b06a00"))
-        if not self.items:
-            self.lst.insert("end", "(aucun pour l'instant)" if not q else
-                            "(aucun canal connu ne contient ce texte : il sera créé tel quel)")
-            self.lst.itemconfig(0, foreground="#999999")
-        mine = [c["name"] for c in self.app.visible_channels() if c.get("name") and q and q in c["name"].lower()]
-        if mine:                         # déjà installé sur le module
-            self.lst.insert(0, "Déjà sur le module : " + ", ".join(mine))
-            self.lst.itemconfig(0, foreground="#1a7f37")
-            self.items.insert(0, ("mod", "", {}))
-
-    def on_pick(self, _e=None):
-        sel = self.lst.curselection()
-        if not sel or sel[0] >= len(self.items):
-            self.btn_unignore.configure(state="disabled")
-            self.sel_det = None
-            return
-        kind, det_id, d = self.items[sel[0]]
-        if kind == "mod":
-            self.lst.selection_clear(0, "end")
-            return
-        self.btn_unignore.configure(state="normal" if kind == "ign" else "disabled")
-        self.sel_det = (det_id, d)
-        name = d.get("nom") or (det_id if det_id.startswith("#") else "")
-        self._picking = True             # choisir dans la liste ne doit pas la refiltrer
-        try:
-            self.var.set(name)
-        finally:
-            self._picking = False
-        if not name:
-            self.hint.configure(foreground="#a15c00", text=f"Canal inconnu ‹{d.get('hash', '?')}› : tape le nom "
-                                "supposé (#…) ou colle son lien de partage")
-
-    def list_name(self):
-        """Nom # à mettre dans noms_canaux.json pour le texte tapé, ou None (vide, lien de contact, canal privé)."""
-        t = self.var.get().strip()
-        if not t:
-            return None
-        try:
-            if parse_contact_link(t):
-                return None
-        except ValueError:
-            return None
-        try:
-            r = parse_channel_url(t)
-        except ValueError:
-            return None
-        if r:
-            return r[0].lower() if r[0].startswith("#") and not r[0].startswith("#public") else None
-        name = (t if t.startswith("#") else "#" + t).lower()
-        return name if len(name) > 1 and " " not in name and name != "#public" else None
-
-    def add_to_list(self):
-        """Ajoute le nom à noms_canaux.json (sans l'installer) et réessaie les canaux inconnus captés."""
-        name = self.list_name()
-        if not name:
-            return
-        sc = self.app.worker.scan
-        before = sc.snapshot()
-        unknown = {k: d for k, d in before.items() if not d.get("nom")}
-        had = name in {n.lower() for n in load_candidate_names()}
-        if not had:
-            add_names_to_file([name], force=True)
-        sc.reload_names_if_changed()
-        sc.add_candidate(name)
-        sc.retry_unknown()
-        sc.save(force=True)
-        after = sc.snapshot()
-        found = [k for k in unknown if k not in after]          # canaux inconnus devenus identifiés
-        d = after.get(name) or {}
-        if found and d:
-            res = (f"Bonne pioche : {name} correspond au canal inconnu ‹{d.get('hash', '?')}› capté à la radio. "
-                   f"Ses messages sont maintenant décodés ({d.get('nb', 0)} message(s)).")
-        elif d and before.get(name, {}).get("nom"):
-            res = f"{name} était déjà reconnu parmi les canaux captés ({d.get('nb', 0)} message(s))."
-        else:
-            res = ((f"{name} ne correspond à aucun des {len(unknown)} canaux inconnus captés à la radio. "
-                    if len(unknown) > 1 else f"{name} ne correspond pas au canal inconnu capté à la radio. "
-                    if unknown else "Aucun canal inconnu capté en attente pour l'instant. ")
-                   + "S'il est utilisé près de toi, ses messages seront décodés dès qu'ils seront captés.")
-        res = (f"{name} était déjà dans la liste des noms (noms_canaux.json).\n\n" if had else
-               f"{name} ajouté à la liste des noms (noms_canaux.json), sans l'installer sur le module.\n\n") + res
-        log.info("Ajouter à la liste : %s (%s)", name, "identifie " + ", ".join(found) if found else "aucun inconnu")
-        self.app.redraw_list()
-        self.fill()
-        self.update_hint()
-        messagebox.showinfo("TiltoCore — liste des noms", res, parent=self.win)
-
-    def update_hint(self):
-        t = self.var.get().strip()
-        self.btn_install.configure(state="disabled")
-        self.btn_list.configure(state="normal" if self.list_name() else "disabled")
-        try:
-            is_ct = parse_contact_link(t)
-        except ValueError:
-            is_ct = True
-        if is_ct:
-            self.hint.configure(text="C'est un lien de CONTACT (message privé), pas un canal : « Installer » "
-                                     "ouvrira l'ajout de contact.", foreground="#a15c00")
-            self.btn_install.configure(state="normal")
-            return
-        try:
-            r = parse_channel_url(t)
-        except ValueError as e:
-            self.hint.configure(text=f"Lien invalide : {e}", foreground="#c00000")
-            return
-        if t:
-            self.btn_install.configure(state="normal")
-        if r:
-            name, secret, region = r
-            typ = "canal #" if name.startswith("#") else "canal privé"
-            self.hint.configure(foreground="#1a7f37", text=f"Lien reconnu : {typ} {name}" +
-                                (f", région {region}" if region else ""))
-        elif t and t.startswith("#"):
-            self.hint.configure(foreground="#666", text=f"Canal # « {t.lower()} » (clé calculée à partir du nom)")
-        elif t:
-            self.hint.configure(foreground="#a15c00", text=f"« {t} » ne commence pas par # : "
-                                                          "on te demandera s'il faut l'ajouter")
-        elif self.sel_det and not self.sel_det[1].get("nom"):
-            self.hint.configure(foreground="#a15c00", text=f"Canal inconnu ‹{self.sel_det[1].get('hash', '?')}› : "
-                                "tape le nom supposé (#…) ou colle son lien de partage")
-        else:
-            self.hint.configure(text="")
-
-    def install(self):
-        t = self.var.get().strip()
-        if not t:
-            return
-        try:
-            is_ct = parse_contact_link(t)
-        except ValueError:
-            is_ct = True
-        if is_ct:                              # un lien de CONTACT, pas de canal
-            self.win.destroy()
-            self.app.add_contact_dialog(t)
-            return
-        try:
-            r = parse_channel_url(t)
-        except ValueError as e:
-            messagebox.showerror("TiltoCore", f"Lien invalide : {e}", parent=self.win)
-            return
-        if r:
-            name, secret, region = r
-        else:
-            secret, region = None, None
-            if t.startswith("#"):
-                name = t.lower()
-            else:
-                ans = messagebox.askyesnocancel(
-                    "TiltoCore", f"« {t} » ne commence pas par #.\n\n"
-                    f"Oui : installer le canal # « #{t.lower()} » (le cas habituel)\n"
-                    f"Non : installer « {t} » tel quel (clé calculée à partir de ce nom exact)\n"
-                    "Annuler : revenir à la saisie", parent=self.win)
-                if ans is None:
-                    return
-                name = "#" + t.lower() if ans else t
-        if self.sel_det and not self.sel_det[1].get("nom") and not secret:
-            d = self.sel_det[1]
-            k, h = ChannelScanner.key_of(name)
-            if not (h == d.get("hash") and any(ChannelScanner.mac_ok(k, mac, cr) for mac, cr in d.get("paquets", []))):
-                if not messagebox.askyesno("TiltoCore", f"« {name} » ne correspond pas aux messages du canal "
-                                           f"inconnu ‹{d.get('hash')}› sélectionné.\n\nInstaller quand même ce canal ?",
-                                           parent=self.win):
-                    return
-        if any(c["name"] == name for c in self.app.visible_channels()):
-            messagebox.showinfo("TiltoCore", f"{name} est déjà sur le module.", parent=self.win)
-            return
-        if self.app.install_channel(name, secret, region):
-            self.win.destroy()
-
-    def list_menu(self, ev):
-        """Clic droit sur une suggestion ou un canal détecté / inconnu : Supprimer."""
-        i = self.lst.nearest(ev.y)
-        if i < 0 or i >= len(self.items):
-            return
-        kind, det_id, d = self.items[i]
-        if kind not in ("sug", "det"):
-            return
-        self.lst.selection_clear(0, "end")
-        self.lst.selection_set(i)
-        self.on_pick()
-        m = tk.Menu(self.win, tearoff=0)
-        if kind == "sug":
-            m.add_command(label=f"Supprimer {det_id} de la liste des noms", command=lambda: self.del_sug(det_id))
-        elif d.get("nom"):
-            m.add_command(label=f"Supprimer {d['nom']} des canaux détectés (et ses messages)",
-                          command=lambda: self.del_det(det_id, d))
-        else:
-            m.add_command(label=f"Supprimer le canal inconnu ‹{d.get('hash', '?')}› (ses paquets captés)",
-                          command=lambda: self.del_det(det_id, d))
-        m.tk_popup(ev.x_root, ev.y_root)
-
-    def del_sug(self, name):
-        if not retire_name(name):
-            messagebox.showerror("TiltoCore", "Impossible de modifier noms_canaux.json (voir le journal).",
-                                 parent=self.win)
-            return
-        sc = self.app.worker.scan
-        with sc.lock:
-            for n in {name, name.lower()}:
-                sc.cands.pop(n, None)
-            sc._names_mtime = sc.names_mtime()
-        self.fill()
-        self.hint.configure(foreground="#666", text=f"{name} retiré de la liste des noms (la liste commune ne le "
-                                                    "remettra pas ; « Ajouter à la liste » le remet).")
-
-    def del_det(self, det_id, d):
-        what = d.get("nom") or f"le canal inconnu ‹{d.get('hash', '?')}›"
-        if not messagebox.askyesno("TiltoCore", f"Supprimer {what} des canaux détectés ?\n\n"
-                                   "Ses messages ou paquets captés sont effacés. S'il est encore utilisé, il "
-                                   "réapparaîtra au prochain message capté.", parent=self.win):
-            return
-        self.app.worker.scan.forget(det_id)
-        if self.app.cur == "det:" + det_id:     # il était affiché : on revient au premier canal
-            ents = [e for e in self.app.build_entries() if e["key"] != self.app.cur]
-            if ents:
-                self.app.show_channel(ents[0]["key"])
-        self.app.redraw_list()
-        self.fill()
-        self.var.set("")
-
-    def unignore(self):
-        sel = self.lst.curselection()
-        if not sel or sel[0] >= len(self.items):
-            return
-        kind, det_id, _ = self.items[sel[0]]
-        if kind == "ign":
-            self.app.cfg["canaux_refuses"].remove(det_id)
-            self.app.worker.scan.refused = set(self.app.cfg["canaux_refuses"])
-            save_config(self.app.cfg)
-            self.app.redraw_list()
-            self.fill()
-            self.btn_unignore.configure(state="disabled")
-
-
-def distance_km(a, b):
-    """Distance à vol d'oiseau entre deux points (lat, lon), en km."""
-    la1, lo1, la2, lo2 = map(math.radians, (a[0], a[1], b[0], b[1]))
-    h = math.sin((la2 - la1) / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2
-    return 2 * 6371.0 * math.asin(math.sqrt(min(1.0, h)))
-
-
-def reference_position(app, nodes, direct):
-    """Point de départ des distances : position de mon module, sinon celle de mon répéteur.
-    Renvoie ((lat, lon), libellé) ou (None, None)."""
-    si = (app.worker.mc.self_info or {}) if app.worker.mc else {}
-    try:
-        if si.get("adv_lat") and si.get("adv_lon"):
-            return (float(si["adv_lat"]), float(si["adv_lon"])), "ma position"
-    except (TypeError, ValueError):
-        pass
-
-    def pos(n):
-        try:
-            return (float(n["lat"]), float(n["lon"])) if n.get("lat") and n.get("lon") else None
-        except (TypeError, ValueError):
-            return None
-    want = str(app.cfg.get("mon_relais") or "").strip().lower()
-    if want:
-        for k, n in nodes.items():
-            if pos(n) and ((n.get("nom") or "").lower() == want or (n.get("cle") or "").lower().startswith(want)):
-                return pos(n), f"mon relais {n.get('nom') or want}"
-    best, best_n = None, -1
-    for pid, d in direct.items():
-        if pid.startswith("nom:"):
-            continue
-        for n in nodes.values():
-            if n.get("type") == 2 and (n.get("cle") or "").lower().startswith(pid.lower()) and pos(n):
-                if d.get("paquets", 0) > best_n:
-                    best, best_n = n, d.get("paquets", 0)
-    if best:
-        return pos(best), f"mon relais {best.get('nom') or '?'}"
-    return None, None
-
-
-def fmt_km(d):
-    return (f"{d:.1f}" if d < 100 else f"{d:.0f}").replace(".", ",") + " km"
-
-
-class PathWindow:
-    """Chemin suivi par un message : liste des répéteurs traversés."""
-
-    def __init__(self, app, m):
-        wkey = ("chemin", m["de"], m["envoi"], m["texte"], tuple(m["chemin"]))
-        self.win = reuse_window(app, wkey)
-        if self.win:                           # déjà ouverte pour le même objet
-            return
-        self.app = app
-        nb = app.worker.nb
-        nodes, _, _, _ = nb.snapshot()
-        w = self.win = tk.Toplevel(app.root)
-        register_window(app, wkey, w)
-        w.title("TiltoCore — chemin du message")
-        w.transient(app.root)
-        f = ttk.Frame(w, padding=10)
-        f.pack(fill="both", expand=True)
-        when = m["envoi"].strftime("%d/%m %H:%M")
-        ttk.Label(f, text=f"{m['de']} — {when}", font=(UI_FONT, 10, "bold")).pack(anchor="w")
-        ttk.Label(f, text=m["texte"][:120], foreground="#555", wraplength=520).pack(anchor="w", pady=(0, 8))
-        cols = (("n", "#", 30), ("id", "ID", 60), ("nom", "Nœud", 240), ("type", "Type", 80),
-                ("dist", "Distance", 80), ("info", "", 280))
-        t = self.tree = ttk.Treeview(f, columns=[c[0] for c in cols], show="headings",
-                                     height=min(12, len(m["chemin"]) + 2))
-        for cid, title, width in cols:
-            t.heading(cid, text=title)
-            t.column(cid, width=width, anchor="center" if cid in ("n", "id") else "w")
-        t.pack(fill="both", expand=True)
-        self.keys = {}
-
-        def pos(n):
-            lat, lon = (n or {}).get("lat"), (n or {}).get("lon")
-            return (float(lat), float(lon)) if lat and lon else None
-        src = [n for n in nodes.values() if n.get("nom") == m["de"]]
-        if not any(n.get("cle") for n in src) and nb.link_name(m["de"]):   # expéditeur relié via un autre module
-            nb.save(force=True)
-            nodes = nb.snapshot()[0]
-            src = [n for n in nodes.values() if n.get("nom") == m["de"]]
-        points = [pos(src[0]) if len(src) == 1 else None]     # expéditeur, répéteurs…, mon module
-        rows = [("src", ("", "", f"{m['de']}  (expéditeur)", "", ""))]
-        hops = m["chemin"]
-        self.hop_ids = {str(i): h for i, h in enumerate(hops, 1)}
-        self.hop_names = {}
-        for i, hid in enumerate(hops, 1):
-            cands = [(k, n) for k, n in nodes.items() if n.get("cle", "").startswith(hid)]
-            if not cands and app.worker.nb.link_prefix(hid):   # inconnu ici, connu ailleurs : relié
-                app.worker.nb.save(force=True)
-                nodes = app.worker.nb.snapshot()[0]
-                cands = [(k, n) for k, n in nodes.items() if n.get("cle", "").startswith(hid)]
-            points.append(pos(cands[0][1]) if len(cands) == 1 else None)
-            if len(cands) == 1:
-                k, n = cands[0]
-                name, typ = n.get("nom") or k[:12], NODE_TYPES.get(n.get("type"), "")
-                self.keys[str(i)] = k
-            elif cands:
-                name = " / ".join(sorted(n.get("nom") or k[:8] for k, n in cands))
-                typ = "plusieurs nœuds possibles"
-            else:
-                fn = foreign_names(hid)              # inconnu ici : connu par un autre module ?
-                name, typ = (" / ".join(fn[:3]), "autre module") if fn else ("(inconnu)", "")
-            info = ""
-            if i == len(hops):
-                info = "dernier saut → ton module"
-                if m.get("snr") is not None:
-                    info += f" (SNR {m['snr']:g}" + (f", RSSI {m['rssi']}" if m.get("rssi") is not None else "") + ")"
-            self.hop_names[str(i)] = name if name != "(inconnu)" else f"relais {hid}"
-            rows.append((str(i), (i, hid, name, typ, info)))
-        si = (app.worker.mc.self_info or {}) if app.worker.mc else {}
-        points.append((float(si["adv_lat"]), float(si["adv_lon"]))
-                      if si.get("adv_lat") and si.get("adv_lon") else None)
-        rows.append(("me", ("", "", f"{app.my_name}  (ton module)", "", "")))
-        # distances à vol d'oiseau entre étapes successives dont la position est connue
-        # (un nœud sans position est sauté : distance depuis la dernière position connue, marquée *)
-        total, last, jumped = 0.0, None, False
-        for j, (iid, vals) in enumerate(rows):
-            d = ""
-            if points[j]:
-                if last is not None:
-                    seg = distance_km(points[last], points[j])
-                    total += seg
-                    d = fmt_km(seg) + ("*" if last != j - 1 else "")
-                    jumped = jumped or last != j - 1
-                last = j
-            elif j > 0:
-                d = "?"
-            t.insert("", "end", iid=iid, values=vals[:4] + (d,) + vals[4:])
-        unknown = sum(1 for p in points if not p)
-        known = len(points) - unknown
-        lines = []
-        if known >= 2:
-            lines.append(f"Distance totale du trajet : {fmt_km(total)}"
-                         + (" (sans les extrémités inconnues)" if not points[0] or not points[-1] else ""))
-            if jumped:
-                lines.append("* depuis la dernière position connue (nœud intermédiaire sans position)")
-        if points[0] and points[-1]:
-            lines.append(f"Expéditeur → ton module en ligne droite : {fmt_km(distance_km(points[0], points[-1]))}")
-        if not lines:
-            lines.append("Distances : pas assez de positions connues (nœuds sans position publiée).")
-        ttk.Label(f, text="\n".join(lines), font=(UI_FONT, 9, "bold")).pack(anchor="w", pady=(6, 0))
-        t.bind("<Double-1>", self.open_node)
-        t.bind("<Button-3>", self.popup)
-        ttk.Label(f, foreground="#888", wraplength=560, text=(
-            "Ordre : du premier répéteur (près de l'expéditeur) au dernier (près de toi). "
-            "Double-clic sur un répéteur connu : sa fiche. Clic droit : émetteurs partis par ce relais "
-            "(même inconnu).")).pack(anchor="w", pady=(6, 0))
-        ttk.Button(f, text="Fermer", command=w.destroy).pack(anchor="e", pady=(6, 0))
-
-    def open_node(self, _e):
-        sel = self.tree.selection()
-        if sel and sel[0] in self.keys:
-            NodeInfoWindow(self.app, self.keys[sel[0]])
-
-    def popup(self, e):
-        iid = self.tree.identify_row(e.y)
-        if iid not in self.hop_ids:
-            return
-        self.tree.selection_set(iid)
-        mnu = tk.Menu(self.win, tearoff=0)
-        if iid in self.keys:
-            mnu.add_command(label="Infos…", command=lambda: NodeInfoWindow(self.app, self.keys[iid]))
-        rid = self.keys.get(iid) or self.hop_ids[iid]
-        mnu.add_command(label="Émetteurs partis par ce relais…",
-                        command=lambda: open_repeater_senders(self.app, rid, self.hop_names[iid]))
-        mnu.tk_popup(e.x_root, e.y_root)
-
-
-class PacketWindow:
-    """Détail d'un paquet radio ; `copies` : les autres réceptions du même message (autres chemins)."""
-
-    def __init__(self, app, r, copies=()):
-        self.app, self.r, self.copies = app, r, copies
-        wkey = ("paquet", r["n"], r["heure"])
-        self.win = reuse_window(app, wkey)
-        if self.win:
-            return
-        d = self.win = tk.Toplevel(app.root)
-        register_window(app, wkey, d)
-        d.title(f"TiltoCore — paquet #{r['n']} — {r['type_nom'][1]}")
-        d.geometry("760x520")
-        bf = ttk.Frame(d)
-        bf.pack(side="bottom", fill="x")
-        ttk.Button(bf, text="Copier le paquet brut",
-                   command=lambda: (d.clipboard_clear(), d.clipboard_append(r["brut"]))).pack(side="left", padx=6,
-                                                                                            pady=6)
-        ttk.Button(bf, text="Fermer", command=d.destroy).pack(side="right", padx=6, pady=6)
-        self.btn_reg = ttk.Button(bf, text="Essayer un nom de région…", command=self.try_region)
-        self.txt = tk.Text(d, wrap="word", font=(MONO_FONT, 9))
-        self.txt.pack(fill="both", expand=True)
-        self.fill()
-
-    def fill(self):
-        r, w = self.r, self.app.worker
-        rl = w.radio
-        reg = region_paquet(w, r)
-        if reg == "?":
-            self.btn_reg.pack(side="left", pady=6)
-        else:
-            self.btn_reg.pack_forget()
-        mine = r.get("de") and r["de"] == w.my_name
-        lines = [f"Reçu le      : {r['heure']:%d/%m/%Y %H:%M:%S}",
-                 f"Type         : {r['type_nom'][0]} — {r['type_nom'][1]}",
-                 f"Route        : {r['route']}",
-                 "Région       : " + ("aucune (envoyé sans région)" if not reg else
-                                      f"inconnue (code {r['champs']['transport_code'][:4]}, aucun nom connu ne correspond)"
-                                      if reg == "?" else f"{reg}  (mise par l'émetteur)"),
-                 f"Réception    : SNR {r['snr']} dB, RSSI {r['rssi']} dBm, {r['taille']} octets",
-                 f"Décodage     : {'↩ TON message, relayé — ' if mine else ''}{r['decodage']}",
-                 f"Sauts        : {r['sauts']} (identifiants de {r['hash_size']} octet(s))"]
-        for i, h in enumerate(r["chemin"], 1):
-            lines.append(f"   {i:2d}. {rl.names(h)}")
-        if len(self.copies) > 1:
-            lines += ["", f"Message capté {len(self.copies)} fois (copies relayées) :"]
-            for c in self.copies:
-                lines.append(f"   #{c['n']}  {c['heure']:%H:%M:%S}  SNR {c['snr']} dB  "
-                             f"{' > '.join(c['chemin']) or 'direct'}" + ("   <- ce paquet" if c is r else ""))
-        lines += ["", "Champs :"]
-        for k, v in sorted(r["champs"].items()):
-            if k not in ("scope", "scope_matches"):      # remplacés par la ligne « Région »
-                lines.append(f"   {k:18s} {v}")
-        lines += ["", "Paquet brut (hex) :", r["brut"]]
-        self.txt.configure(state="normal")
-        self.txt.delete("1.0", "end")
-        for t in self.txt.tag_names():
-            if t.startswith("lien"):
-                self.txt.tag_delete(t)
-        self.txt.insert("1.0", "\n".join(lines))
-        try:
-            liens_fiches(self.app, self.txt)      # noms, clés → fiche ; positions → carte
-        except Exception:
-            log.exception("Liens du paquet")
-        self.txt.configure(state="disabled")
-
-    def try_region(self):
-        """Région inconnue : essayer un nom ; s'il correspond, il est retenu pour les prochains paquets."""
-        nom = simpledialog.askstring("TiltoCore — région", "Nom de région à essayer (ex. be-wal) :", parent=self.win)
-        nom = (nom or "").strip().lstrip("#")
-        if not nom:
-            return
-        ok = next((n for n in (nom, nom.lower()) if region_correspond(n, self.r)), None)
-        if not ok:
-            messagebox.showinfo("TiltoCore", f"Ce n'est pas « {nom} » : le code ne correspond pas.", parent=self.win)
-            return
-        add_region_names([ok])
-        self.fill()
-
-
-class RadioWindow:
-    """Paquets radio reçus par le module, en direct, avec leur type et leur décodage."""
-
-    def __init__(self, app):
-        self.app = app
-        w = self.win = tk.Toplevel(app.root)
-        w.title("TiltoCore — paquets radio reçus")
-        w.geometry("1150x560")
-        w.protocol("WM_DELETE_WINDOW", self.close)
-        bar = ttk.Frame(w, padding=(8, 6))
-        bar.pack(fill="x")
-        ttk.Label(bar, text="Type").pack(side="left")
-        self.types = ["tous"] + [f"{v[0]} — {v[1]}" for v in PKT_TYPES_FR.values()]
-        self.ftype = tk.StringVar(value="tous")
-        cb = ttk.Combobox(bar, textvariable=self.ftype, values=self.types, state="readonly", width=34)
-        cb.pack(side="left", padx=4)
-        cb.bind("<<ComboboxSelected>>", lambda e: self.reload())
-        ttk.Label(bar, text="Rechercher").pack(side="left", padx=(10, 0))
-        self.ftext = tk.StringVar()
-        en = ttk.Entry(bar, textvariable=self.ftext, width=22)
-        en.pack(side="left", padx=4)
-        en.bind("<KeyRelease>", lambda e: self.reload())
-        self.pause = tk.BooleanVar(value=False)
-        ttk.Checkbutton(bar, text="Pause", variable=self.pause,
-                        command=lambda: None if self.pause.get() else self.reload()).pack(side="left", padx=10)
-        ttk.Button(bar, text="Effacer", command=self.clear).pack(side="left")
-        self.count_var = tk.StringVar()
-        ttk.Label(bar, textvariable=self.count_var, foreground="#777").pack(side="right")
-
-        fr = ttk.Frame(w, padding=(8, 0, 8, 4))
-        fr.pack(fill="both", expand=True)
-        cols = (("n", "#", 50), ("h", "Heure", 70), ("t", "Type", 150), ("r", "Route", 95), ("reg", "Région", 60), ("s", "Sauts", 45),
-                ("snr", "SNR", 50), ("rssi", "RSSI", 50), ("o", "Octets", 50), ("d", "Décodage", 560))
-        t = self.tree = ttk.Treeview(fr, columns=[c[0] for c in cols], show="headings")
-        for cid, title, width in cols:
-            t.heading(cid, text=title, anchor="w")
-            t.column(cid, width=width, anchor="w", stretch=(cid == "d"))
-        t.pack(side="left", fill="both", expand=True)
-        sb = ttk.Scrollbar(fr, orient="vertical", command=t.yview)
-        sb.pack(side="left", fill="y")
-        t.configure(yscrollcommand=sb.set)
-        for typ, color in ((4, "#1a6e1a"), (5, "#1d4fa0"), (2, "#7a2a9a"), (0, "#8a5a00"), (1, "#8a5a00"),
-                           (3, "#777777"), (8, "#777777"), (9, "#a02020"), (7, "#8a5a00")):
-            t.tag_configure(f"t{typ}", foreground=color)
-        t.bind("<Double-1>", self.details)
-        ttk.Label(w, foreground="#888", padding=(8, 0, 8, 6), text=(
-            "Tous les paquets captés par ton module (y compris les copies relayées). Seuls les canaux connus "
-            "sont déchiffrés ; les messages privés restent chiffrés. Double-clic : détail complet et "
-            "paquet brut. Durée de conservation : Réglages > Archives.")).pack(anchor="w")
-        self.recs = {}
-        self.reload()
-
-    def match(self, r):
-        f = self.ftype.get()
-        if f != "tous" and not f.startswith(r["type_nom"][0] + " "):
-            return False
-        q = self.ftext.get().strip().lower()
-        return not q or q in r["decodage"].lower() or q in " ".join(r["chemin"]).lower()
-
-    def decodage(self, r):
-        mine = r.get("de") and r["de"] == self.app.worker.my_name
-        return ("↩ TON message, relayé — " if mine else "") + r["decodage"]
-
-    def row(self, r):
-        return (r["n"], r["heure"].strftime("%H:%M:%S"), r["type_nom"][1], r["route"], region_paquet(self.app.worker, r),
-                r["sauts"],
-                "" if r["snr"] is None else f"{r['snr']:g}", "" if r["rssi"] is None else r["rssi"],
-                r["taille"], self.decodage(r))
-
-    def add(self, r):
-        if self.pause.get() or not self.match(r):
-            self.update_count()
-            return
-        at_end = self.tree.yview()[1] >= 0.999
-        iid = str(r["n"])
-        self.recs[iid] = r
-        if self.tree.exists(iid):                # déjà affiché (fenêtre ouverte pendant son arrivée)
-            self.tree.item(iid, values=self.row(r))
-            return
-        self.tree.insert("", "end", iid=iid, values=self.row(r), tags=(f"t{r['type']}",))
-        kids = self.tree.get_children()
-        mx = self.app.worker.radio.items.maxlen
-        if mx and len(kids) > mx:
-            for k in kids[:len(kids) - mx]:
-                self.tree.delete(k)
-                self.recs.pop(k, None)
-        if at_end:
-            self.tree.see(iid)
-        self.update_count()
-
-    def reload(self):
-        self.tree.delete(*self.tree.get_children())
-        self.recs = {}
-        for r in self.app.worker.radio.snapshot():
-            if self.match(r):
-                iid = str(r["n"])
-                self.recs[iid] = r
-                self.tree.insert("", "end", iid=iid, values=self.row(r), tags=(f"t{r['type']}",))
-        kids = self.tree.get_children()
-        if kids:
-            self.tree.see(kids[-1])
-        self.update_count()
-
-    def update_count(self):
-        self.count_var.set(f"{len(self.tree.get_children())} affiché(s) · {self.app.worker.radio.count} reçu(s)"
-                           + ("  · EN PAUSE" if self.pause.get() else ""))
-
-    def clear(self):
-        self.app.worker.radio.clear()
-        self.reload()
-
-    def details(self, _e=None):
-        sel = self.tree.selection()
-        if not sel or sel[0] not in self.recs:
-            return
-        r = self.recs[sel[0]]
-        PacketWindow(self.app, r)
-
-    def close(self):
-        self.app.radio_win = None
-        self.win.destroy()
+# Fenêtres secondaires (macros, infos et ajout de canal, chemins, paquets radio, notes…) : voir tc_fenetres.py
 
 
 class App:
@@ -5640,8 +3517,8 @@ class App:
         self.txt = tk.Text(txt_frame, wrap="word", state="disabled", font=(UI_FONT, 10))
         sb = ttk.Scrollbar(txt_frame, command=self.txt.yview)
         self.txt.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")          # d'abord : jamais poussé hors de la fenêtre
         self.txt.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
         self.txt.tag_configure("time", foreground="#888")
         self.txt.tag_configure("meta", foreground="#9a9a9a", font=(UI_FONT, 8))
         self.txt.tag_configure("pv_ok", foreground="#1a7f37", font=(UI_FONT, 8))
@@ -6411,6 +4288,13 @@ class App:
         return ([self.region_default_label()] + rel + ([self.REG_SEP] if rel else [])
                 + names + [self.REG_AUTRE, self.REG_AUCUNE])    # « aucune » en dernier : à éviter
 
+    def region_values_prog(self):
+        """Choix de la région du programme (Réglages) : régions relayées par les répéteurs connus,
+        séparateur, toutes les régions connues (ordre alphabétique), autre…"""
+        rel = regions_repeteurs(self)
+        names = sorted(dict.fromkeys(n for n in regions_a_essayer(self.worker) if n not in rel), key=str.lower)
+        return rel + ([self.REG_SEP] if rel else []) + names + [self.REG_AUTRE]
+
     def region_label(self, reg):
         """Valeur mémorisée ("" = défaut, "*" = aucune, nom) -> texte affiché dans la liste."""
         reg = str(reg or "").strip()
@@ -6498,6 +4382,20 @@ class App:
         self.redraw_list()
         self.update_buttons()
         self.region_refresh()
+        self.focus_entry()
+
+    def focus_entry(self):
+        """Focus dans la zone de saisie, SAUF si une autre fenêtre de TiltoCore a le focus (« Mon nœud »…) :
+        sous Windows, donner le focus à la fenêtre principale la ferait repasser devant."""
+        try:
+            f = self.root.focus_get()
+        except (KeyError, tk.TclError):
+            f = None
+        try:
+            if f is not None and f.winfo_toplevel() is not self.root:
+                return
+        except tk.TclError:
+            pass
         self.entry_box.focus_set()
 
     def pick_default(self):
@@ -7363,6 +5261,7 @@ class App:
     def run_cleanup(self):
         self.cfg["arch_dernier_nettoyage"] = datetime.datetime.now().strftime(DT_FMT)
         save_config(self.cfg)
+        rotate_log_running(self.cfg.get("arch_journal_mo", 5))
         self.worker.submit(self.worker.cleanup(dict(self.cfg)))
 
     def start_tcp(self):
@@ -7675,7 +5574,12 @@ def relaunch():
 # ---------------------------------------------------------------- modules séparés (tc_*.py)
 # Firmware, carte MeshCore, MQTT et localités sont dans des fichiers à part (même dossier).
 # Ils reçoivent ici les fonctions et classes de ce fichier, et ce fichier reçoit les leurs.
-tc_commun.relier_modules(globals())
+_MODS = tc_commun.relier_modules(globals())
+for _m in [tc_commun] + _MODS:            # un fichier tc_*.py d'une autre version traîne-t-il dans le dossier ?
+    _v = re.search(r"TiltoCore (\S+) — à garder", _m.__doc__ or "")
+    if not _v or _v.group(1) != VERSION:
+        log.warning("%s.py : version %s, différente de tiltocore.pyw (%s) — réinstalle tous les fichiers",
+                    _m.__name__, _v.group(1) if _v else "inconnue", VERSION)
 
 
 def main():
@@ -7688,6 +5592,20 @@ def main():
         time.sleep(1)                       # laisse le Bluetooth se libérer
     if not restarting and wake_other_instance():
         return                      # TiltoCore tourne déjà : sa fenêtre vient d'être affichée
+    try:                            # en tête de chaque session du journal : versions du programme et du système
+        import platform
+        from importlib import metadata as _md
+
+        def _ver(p):
+            try:
+                return _md.version(p)
+            except Exception:
+                return "?"
+        log.info("===== TiltoCore %s démarré%s — %s %s, Python %s, meshcore %s, bleak %s =====", VERSION,
+                 " (redémarrage)" if restarting else "", OS_NAME, platform.release(),
+                 platform.python_version(), _ver("meshcore"), _ver("bleak"))
+    except Exception:
+        log.exception("Versions au démarrage")
     windows_identity()
     root = tk.Tk()
     try:                            # icône T bleue à la place de la plume de Python

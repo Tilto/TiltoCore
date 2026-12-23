@@ -2,6 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
+Fait partie de TiltoCore 1.9.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -81,18 +82,35 @@ def ed_sign(msg, priv_hex):
 
 
 def priv_keys_load():
+    """{clé publique: {"prive": clé privée en clair, "nom"}} ; dans le fichier, la clé privée est brouillée
+    (un ancien fichier en clair est brouillé à la première lecture)."""
     try:
         with open(PRIV_FILE, encoding="utf-8") as fh:
             d = json.load(fh)
-        return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
         return {}
+    if not isinstance(d, dict):
+        return {}
+    en_clair = False
+    for v in d.values():
+        if isinstance(v, dict) and v.get("prive"):
+            en_clair = en_clair or not str(v["prive"]).startswith(BROUILLE_PREFIXE)
+            v["prive"] = debrouiller(v["prive"])
+    if en_clair:
+        try:
+            priv_keys_save(d)
+            log.info("cles_privees.json : clés privées brouillées dans le fichier")
+        except OSError:
+            log.exception("cles_privees.json")
+    return d
 
 
 def priv_keys_save(d):
+    """Enregistre les clés privées brouillées (jamais en clair dans le fichier)."""
+    disk = {k: (dict(v, prive=brouiller(v.get("prive", ""))) if isinstance(v, dict) else v) for k, v in d.items()}
     tmp = PRIV_FILE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(d, fh, indent=1)
+        json.dump(disk, fh, indent=1)
     os.replace(tmp, PRIV_FILE)
 
 

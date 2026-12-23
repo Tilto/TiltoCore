@@ -2,6 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
+Fait partie de TiltoCore 1.9.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -61,16 +62,24 @@ class AclWindow:
             self.t.column(c, width=wd, anchor="w")
         sb = ttk.Scrollbar(tf, command=self.t.yview)
         self.t.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")          # d'abord : jamais poussé hors de la fenêtre
         self.t.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
         self.t.bind("<Double-1>", lambda e: self.change())
         bf = ttk.Frame(f)
         bf.pack(fill="x")
-        ttk.Button(bf, text="Actualiser", command=self.refresh).pack(side="left")
+        ttk.Button(bf, text="Actualiser", command=self.refresh).pack(side="left")      # actions générales
         ttk.Button(bf, text="Ajouter…", command=self.add).pack(side="left", padx=4)
-        ttk.Button(bf, text="Changer le droit…", command=self.change).pack(side="left")
-        ttk.Button(bf, text="Retirer", command=self.remove).pack(side="left", padx=4)
+        ttk.Separator(bf, orient="vertical").pack(side="left", fill="y", padx=10, pady=2)
+        self.row_btns = [ttk.Button(bf, text="Changer le droit…", command=self.change),   # ligne choisie
+                         ttk.Button(bf, text="Retirer", command=self.remove)]
+        self.row_btns[0].pack(side="left")
+        self.row_btns[1].pack(side="left", padx=4)
+        self.btn_info = ttk.Button(bf, text="Info", command=self.node_info)
+        self.btn_info.pack(side="left")
         ttk.Button(bf, text="Fermer", command=w.destroy).pack(side="right")
+        self.row_btns.append(self.btn_info)
+        self.t.bind("<<TreeviewSelect>>", lambda e: self.sel_changed())
+        self.sel_changed()
         self.info = ttk.Label(f, text="", foreground="#555")
         self.info.pack(anchor="w", pady=(6, 0))
         self.refresh()
@@ -133,6 +142,24 @@ class AclWindow:
         for i, e in enumerate(res):
             self.t.insert("", "end", iid=str(i), values=(e["key"], self.name_of(e["key"]), self.role(e["perm"])))
         self.info.configure(text=f"{len(res)} clé(s) — double-clic pour changer le droit.", foreground="#1a7f37")
+        self.sel_changed()
+
+    def sel_changed(self):
+        st = "normal" if self.t.selection() else "disabled"
+        for b in self.row_btns:
+            b.configure(state=st)
+
+    def node_info(self):
+        """Fiche du compagnon de la ligne choisie (si TiltoCore le connaît)."""
+        e = self.selected()
+        if not e:
+            return
+        k = self.full_key(e["key"])
+        if len(k) == 64:
+            NodeInfoWindow(self.app, k, refresh=True)
+        else:
+            messagebox.showinfo("TiltoCore", f"La clé {e['key']}… ne correspond à aucun nœud connu de TiltoCore "
+                                "(ni annonce, ni contact) : pas de fiche à ouvrir.", parent=self.win)
 
     def selected(self):
         sel = self.t.selection()
@@ -275,8 +302,11 @@ class RepeaterAdminWindow:
         w.protocol("WM_DELETE_WINDOW", self.close)
         top = ttk.Frame(w, padding=8)
         top.pack(fill="x")
-        self.title_lbl = ttk.Label(top, text=f"{name}   ({key[:8]})", font=(UI_FONT, 10, "bold"))
+        self.title_lbl = ttk.Label(top, text=f"{name}   ({key[:8]})", font=(UI_FONT, 10, "bold underline"),
+                                   foreground="#0b57d0", cursor="hand2")
         self.title_lbl.pack(side="left")
+        self.title_lbl.bind("<Button-1>", lambda e: NodeInfoWindow(self.app, self.key, refresh=True))
+        Tooltip(self.title_lbl, "Fiche du répéteur (remise à jour avec les dernières infos lues)")
         lf = ttk.LabelFrame(w, text="Connexion", padding=6)
         lf.pack(fill="x", padx=8)
         self.pwf = ttk.Frame(lf)                    # caché une fois connecté en administrateur
@@ -306,31 +336,42 @@ class RepeaterAdminWindow:
                 ("Lire le hash", "get path.hash.mode", None),
                 ("Modèle de région…", None, None),
                 ("Lire les régions", "@regions", None),
-                ("Annonce flood", "advert", None),
+                ("Voisins…", None, "nb"),
+                ("Annonces", "@annonces", None),
                 ("Redémarrer", "reboot", "Redémarrer le répéteur ?"),
                 ("Firmware…", None, "fw")]
+        self.need_admin, self.need_login = [], []      # boutons grisés tant que pas connecté (admin / invité)
         for i, (lbl, cmd, conf) in enumerate(acts):
             if cmd is None and conf == "fw":
                 b = ttk.Button(qf, text=lbl, command=lambda: FirmwareWindow.open(
                     self.app, {}, role="room_server" if self.typ == 3 else "repeater",
                     repeater={"key": self.key, "name": self.name, "typ": self.typ}))
+            elif cmd is None and conf == "nb":
+                b = ttk.Button(qf, text=lbl, command=lambda: RepeaterNeighboursWindow(
+                    self.app, self.key, self.name, self.typ))
             elif cmd is None:
                 b = ttk.Button(qf, text=lbl, command=self.region_model)
             else:
                 b = ttk.Button(qf, text=lbl, command=lambda c=cmd, q=conf: self.run(c, q))
             b.grid(row=i // 5, column=i % 5, padx=2, pady=2, sticky="we")
+            if conf == "nb":
+                self.need_login.append(b)              # demande binaire : invité suffit
+            elif conf != "fw":
+                self.need_admin.append(b)              # commandes CLI : administrateur
         for c in range(5):
             qf.columnconfigure(c, weight=1)
         lp = ttk.Frame(qf)
-        lp.grid(row=2, column=0, columnspan=5, sticky="w", pady=(4, 0))
+        lp.grid(row=(len(acts) + 4) // 5, column=0, columnspan=5, sticky="w", pady=(4, 0))
         ttk.Label(lp, text="Détection de boucle :").pack(side="left")
         self.loop = tk.StringVar(value=self.app.cfg.get("loop_detect") or "moderate")
         self.loop_menu = tk.OptionMenu(lp, self.loop, "off", "minimal", "moderate", "strict",
                                        command=lambda v: self.mark(self.loop_menu, True))
         self.loop_menu.configure(width=9, relief="solid", bd=1, highlightthickness=0, anchor="w")
         self.loop_menu.pack(side="left", padx=4)
-        ttk.Button(lp, text="Appliquer", command=self.set_loop).pack(side="left")
-        ttk.Button(lp, text="Lire", command=lambda: self.run("get loop.detect")).pack(side="left", padx=4)
+        for t, c, px in (("Appliquer", self.set_loop, 0), ("Lire", lambda: self.run("get loop.detect"), 4)):
+            b = ttk.Button(lp, text=t, command=c)
+            b.pack(side="left", padx=px)
+            self.need_admin.append(b)
         ttk.Label(lp, foreground="#888", text="(firmware 1.14+ ; jette les floods où son ID "
                                               "revient trop dans le chemin)").pack(side="left", padx=4)
         gp = ttk.Frame(qf)
@@ -339,8 +380,10 @@ class RepeaterAdminWindow:
         self.gps = tk.Entry(gp, width=28, relief="solid", bd=1)
         self.gps.pack(side="left", padx=4)
         self.gps.bind("<Return>", lambda e: self.set_position())
-        ttk.Button(gp, text="Forcer la position", command=self.set_position).pack(side="left")
-        ttk.Button(gp, text="Lire", command=self.get_position).pack(side="left", padx=4)
+        for t, c, px in (("Forcer la position", self.set_position, 0), ("Lire", self.get_position, 4)):
+            b = ttk.Button(gp, text=t, command=c)
+            b.pack(side="left", padx=px)
+            self.need_admin.append(b)
         ttk.Label(gp, foreground="#888", text="(lat, lon — vide = position du PC)").pack(side="left", padx=4)
         npf = ttk.Frame(qf)
         npf.grid(row=4, column=0, columnspan=5, sticky="w", pady=(4, 0))
@@ -352,7 +395,9 @@ class RepeaterAdminWindow:
         self.new_name.bind("<KeyRelease>", lambda e: self.show_lieu())
         self.btn_rename = ttk.Button(npf, text="Renommer", command=self.rename)
         self.btn_rename.pack(side="left")
-        ttk.Button(npf, text="Lire", command=lambda: self.run("get name")).pack(side="left", padx=4)
+        b = ttk.Button(npf, text="Lire", command=lambda: self.run("get name"))
+        b.pack(side="left", padx=4)
+        self.need_admin.append(b)
         self.lieu_lbl = ttk.Label(npf, foreground="#888")
         self.lieu_lbl.pack(side="left", padx=4)
         self.pending_advert = False
@@ -363,10 +408,12 @@ class RepeaterAdminWindow:
         ttk.Label(of, text="Texte :").pack(side="left")
         self.owner = tk.Entry(of, width=50, relief="solid", bd=1)
         self.owner.pack(side="left", padx=4, fill="x", expand=True)
-        self.owner.insert(0, self.app.cfg.get("owner_info") or "Tchiniss.net")
+        # vide tant que le répéteur n'a pas été lu (pas de valeur inventée)
         self.owner.bind("<Return>", lambda e: self.set_owner())
-        ttk.Button(of, text="Enregistrer sur le répéteur", command=self.set_owner).pack(side="left", padx=4)
-        ttk.Button(of, text="Lire", command=lambda: self.run("get owner.info")).pack(side="left")
+        b = ttk.Button(of, text="Enregistrer sur le répéteur", command=self.set_owner)
+        b.pack(side="left", padx=4)
+        self.need_admin.append(b)
+        ttk.Button(of, text="Lire", command=self.read_owner).pack(side="left")   # marche aussi sans connexion
         ttk.Label(of, text="| = retour à la ligne", foreground="#888").pack(side="left", padx=6)
 
         tf = ttk.LabelFrame(w, text="Terminal (commandes CLI du répéteur)", padding=6)
@@ -377,11 +424,12 @@ class RepeaterAdminWindow:
                            wrap="word", state="disabled", height=12)
         sb = ttk.Scrollbar(fr, command=self.out.yview)
         self.out.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")          # d'abord : jamais poussé hors de la fenêtre
         self.out.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
         self.out.tag_configure("cmd", foreground="#7ee787")
         self.out.tag_configure("err", foreground="#ff7b72")
         self.out.tag_configure("info", foreground="#8b949e")
+        self.out.tag_configure("tip", foreground="#ffd54f")
         self.out.bind("<Button-1>", lambda e: self.out.focus_set())
         cf = ttk.Frame(tf)
         cf.pack(fill="x", pady=(4, 0))
@@ -486,7 +534,7 @@ class RepeaterAdminWindow:
             w = self.app.worker
 
             async def quiet():
-                for c in REGION_READ:
+                for c in REGION_READ + ("get owner.info",):
                     try:
                         res = await w.admin_cmd(self.key, c, self.name, self.typ)
                     except Exception:
@@ -495,6 +543,9 @@ class RepeaterAdminWindow:
             w.submit(quiet())
 
     def run(self, cmd, confirm=None):
+        if cmd == "@annonces":                 # annonce 0 saut, 3 s, puis annonce flood
+            self.adverts()
+            return
         if cmd == "@regions":                  # régions + limite des messages sans région
             self.read_regions()
             return
@@ -649,9 +700,20 @@ class RepeaterAdminWindow:
             v = res.strip()
             if v.startswith(">"):
                 v = v[1:].strip()
-            if v and not v.upper().startswith(("ERR", "UNKNOWN")):
+            if what == "owner.info" and (not v or v.upper() == "OK" or v == "(réponse vide)"):   # vide
+                try:
+                    self.app.worker.store_owner(self.key, "")
+                    self.owner.delete(0, "end")
+                    self.mark(self.owner, True)
+                    self.owner_tip()
+                except tk.TclError:
+                    pass
+                return
+            if v and not v.upper().startswith(("ERR", "UNKNOWN")) and v.upper() != "OK":
                 try:
                     if what == "owner.info":          # retours à la ligne -> | (format de set owner.info)
+                        self.app.worker.store_owner(self.key, "\n".join(x.strip() for x in v.splitlines()
+                                                                           if x.strip()))
                         self.owner.delete(0, "end")
                         self.owner.insert(0, "|".join(x.strip() for x in v.splitlines() if x.strip()))
                         self.mark(self.owner, True)
@@ -780,6 +842,13 @@ class RepeaterAdminWindow:
         except (tk.TclError, AttributeError):
             pass
         try:
+            for b in getattr(self, "need_admin", []):
+                b.configure(state="normal" if self.admin else "disabled")
+            for b in getattr(self, "need_login", []):
+                b.configure(state="normal" if self.logged else "disabled")
+        except (tk.TclError, AttributeError):
+            pass
+        try:
             st = "normal" if self.admin else "disabled"
             self.btn_rename.configure(state=st)
             self.new_name.configure(state="normal" if self.admin else "readonly")
@@ -813,6 +882,51 @@ class RepeaterAdminWindow:
             return
         self.pending_advert = True
         self.run("set name " + new)
+
+    def read_owner(self):
+        """Lire l'info propriétaire : en admin par « get owner.info » ; sinon demande connectée (invité) ou
+        anonyme (voisin direct, sans connexion). Mémorisée dans la fiche du répéteur."""
+        if not self.app.connected:
+            messagebox.showinfo("TiltoCore", "Module non connecté.", parent=self.win)
+            return
+        if self.admin:
+            self.run("get owner.info")
+            return
+        self.write("> lecture de l'info propriétaire " + ("(connecté en invité)" if self.logged else
+                                                           "(sans connexion : demande anonyme, voisin direct)")
+                   + "\n", "cmd")
+        fut = self.app.worker.submit(self.app.worker.read_owner(self.key, self.name, self.typ, self.logged))
+
+        def done(f):
+            try:
+                ow = f.result()
+            except Exception as e:
+                ow = e
+            self.ui(lambda: self.show_owner(ow))
+        fut.add_done_callback(done)
+
+    def show_owner(self, ow):
+        if isinstance(ow, Exception) or ow is None:
+            self.write(("Pas de réponse" if ow is None else f"Erreur : {ow}") + (
+                " — sans connexion, seul un voisin direct répond (et pas trop souvent)." if not self.logged else "")
+                + "\n\n", "err")
+            return
+        self.write((ow or "(vide)") + "\n\n")
+        try:
+            self.owner.delete(0, "end")
+            self.owner.insert(0, "|".join(x.strip() for x in ow.splitlines() if x.strip()))
+            self.mark(self.owner, True)
+        except tk.TclError:
+            pass
+        if not ow.strip():
+            self.owner_tip()
+
+    def owner_tip(self):
+        """Propriétaire vide : conseil dans le terminal."""
+        self.write("ℹ Le propriétaire (owner info) de ce répéteur est vide. C'est mieux d'y mettre de quoi être "
+                   "contacté : par exemple le site du groupe (ex. tchiniss.net) et ton pseudo. Tape le texte "
+                   "dans « Texte » puis « Enregistrer sur le répéteur » (| = retour à la ligne ; connexion admin "
+                   "nécessaire).\n\n", "tip")
 
     def set_owner(self):
         """Écrit l'info propriétaire sur le répéteur (set owner.info, firmware 1.12+) ; texte mémorisé."""
@@ -979,6 +1093,25 @@ class RepeaterAdminWindow:
         out.append(f"region default {dft if dft else '<null>' if dft == '' else '?'}")
         out.append(f"region home {home or '?'}")
         self.write("\n".join(out) + "\n\n")
+
+    def adverts(self):
+        """Annonces du répéteur : 0 saut (voisins directs), puis 3 s après, flood (tout le réseau)."""
+        if not self.app.connected:
+            messagebox.showinfo("TiltoCore", "Module non connecté.", parent=self.win)
+            return
+        self.write("> annonces (0 saut, puis flood)\n", "cmd")
+        w = self.app.worker
+
+        async def seq():
+            for i, c in enumerate(("advert.zerohop", "advert")):
+                if i:
+                    await asyncio.sleep(3)
+                res = await w.admin_cmd(self.key, c, self.name, self.typ)
+                self.ui(lambda c=c, res=res: self.write(f"  {c}  →  {res}\n",
+                                                        "err" if res.startswith("Erreur") else None))
+            self.ui(lambda: self.write("\n"))
+        w.submit(seq())
+        log.info("Annonces 0 saut puis flood demandées au répéteur %s", self.name)
 
     def run_sequence(self, cmds, title="modèle de région"):
         """Envoie plusieurs commandes l'une après l'autre (attend chaque réponse)."""
@@ -1176,6 +1309,117 @@ def regions_repeteurs(app):
             if r not in out:
                 out.append(r)
     return out
+
+
+class RepeaterNeighboursWindow:
+    """Voisins d'un répéteur : les nœuds qu'il entend en direct (0 saut), lus par la radio
+    (demande « neighbours », connexion au répéteur nécessaire)."""
+    COLS = (("nom", "Nom", 240), ("id", "ID", 110), ("vu", "Entendu il y a", 120), ("snr", "SNR dB", 70),
+            ("type", "Type", 90))
+
+    def __init__(self, app, key, name, typ=2):
+        if reuse_window(app, ("voisins_rep", key)):
+            return
+        self.app, self.key, self.name, self.typ = app, key, name, typ
+        self.keys = {}
+        w = self.win = tk.Toplevel(app.root)
+        register_window(app, ("voisins_rep", key), w)
+        w.title(f"TiltoCore — voisins de {name}")
+        w.geometry("700x420")
+        top = ttk.Frame(w, padding=(8, 8, 8, 0))
+        top.pack(fill="x")
+        self.info = ttk.Label(top, foreground="#555", text="")
+        self.info.pack(side="left", fill="x", expand=True)
+        ttk.Button(top, text="Fermer", command=w.destroy).pack(side="right")
+        self.btn = ttk.Button(top, text="Actualiser", command=self.load)
+        self.btn.pack(side="right", padx=4)
+        f = ttk.Frame(w, padding=8)
+        f.pack(fill="both", expand=True)
+        self.tree = ttk.Treeview(f, columns=[c[0] for c in self.COLS], show="headings")
+        for c, t, wd in self.COLS:
+            self.tree.heading(c, text=t)
+            self.tree.column(c, width=wd, anchor="w" if c in ("nom", "id", "type") else "center")
+        sb = ttk.Scrollbar(f, command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")          # d'abord : jamais poussé hors de la fenêtre
+        self.tree.pack(side="left", fill="both", expand=True)
+        self.tree.bind("<Double-1>", self.open_node)
+        ttk.Label(w, foreground="#777", padding=(8, 0, 8, 6), wraplength=660, justify="left", text=(
+            "Nœuds que ce répéteur entend en direct (sans relais), du plus récent au plus ancien, avec le SNR "
+            "de leur dernier paquet reçu par le répéteur. Double-clic : fiche du nœud (si TiltoCore le "
+            "connaît).")).pack(anchor="w")
+        self.load()
+
+    def load(self):
+        if not self.app.connected:
+            self.info.configure(text="Module non connecté.", foreground="#c00000")
+            return
+        self.btn.configure(state="disabled")
+        self.t0 = time.time()
+        self._tick()
+        w = self.app.worker
+
+        async def get():
+            return await w.rep_neighbours(self.key, self.name, self.typ)
+        fut = w.submit(get())
+
+        def done(f):
+            try:
+                res = f.result()
+            except Exception as e:
+                res = f"Erreur : {e}"
+            self.app.ui_queue.put(("call", {"fn": lambda: self.show(res)}))   # retour dans le fil de l'interface
+        fut.add_done_callback(done)
+
+    def _tick(self):
+        if str(self.btn.cget("state")) != "disabled":
+            return
+        try:
+            self.info.configure(text=f"⏳ Demande des voisins au répéteur par la radio… {int(time.time() - self.t0)} s",
+                                foreground="#a15c00")
+            self.win.after(1000, self._tick)
+        except tk.TclError:
+            pass
+
+    def show(self, res):
+        try:
+            self.btn.configure(state="normal")
+        except tk.TclError:
+            return
+        if isinstance(res, str):
+            self.info.configure(text=f"✖ {res}", foreground="#c00000")
+            return
+        self.tree.delete(*self.tree.get_children())
+        self.keys = {}
+        nodes = self.app.worker.nb.snapshot()[0]
+        odd = False
+        for i, n in enumerate(sorted(res, key=lambda n: n.get("secs_ago", 0))):
+            pre = str(n.get("pubkey", "")).lower()
+            match = [(k, v) for k, v in nodes.items() if (v.get("cle") or "").lower().startswith(pre)]
+            nom, typ = "?", ""
+            if len(match) == 1:
+                k, v = match[0]
+                nom = v.get("nom") or "?"
+                typ = {1: "compagnon", 2: "répéteur", 3: "room server", 4: "capteur"}.get(v.get("type"), "")
+                self.keys[str(i)] = v.get("cle") or k
+            sa = int(n.get("secs_ago") or 0)
+            vu = (f"{sa} s" if sa < 120 else f"{sa // 60} min" if sa < 7200 else
+                  f"{sa // 3600} h" if sa < 172800 else f"{sa // 86400} j" if sa < 60 * 86400 else
+                  "avant mise à l'heure")         # entendu quand l'horloge du répéteur était fausse
+            odd = odd or (sa >= 60 * 86400 or sa < 0)
+            snr = n.get("snr")
+            self.tree.insert("", "end", iid=str(i), values=(nom, pre, vu, f"{snr:g}" if snr is not None else "",
+                                                            typ))
+        self.info.configure(text=f"✔ {len(res)} voisin(s) direct(s) — lu à {datetime.datetime.now():%H:%M:%S} "
+                                 f"({int(time.time() - self.t0)} s)"
+                                 + ("  —  « avant mise à l'heure » : entendus quand l'horloge du répéteur était "
+                                    "fausse (après un redémarrage), date inconnue" if odd else ""),
+                            foreground="#1a7f37" if not odd else "#a15c00")
+
+    def open_node(self, _e=None):
+        sel = self.tree.selection()
+        if sel and sel[0] in self.keys:
+            NodeInfoWindow(self.app, self.keys[sel[0]])
 
 
 def open_own_firmware(app):

@@ -2,6 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
+Fait partie de TiltoCore 1.9.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -80,7 +81,22 @@ class SettingsWindow:
 
         # ---- Réseau
         f = page("MeshCore")
-        row(f, 0, "Région attendue", entry(f, "region_attendue", 10), "en rouge dans « Mon nœud » si différente")
+        rv = tk.StringVar(value=str(cfg.get("region_attendue", "be") or "be").lstrip("#"))
+        self.v["region_attendue"] = rv
+        reg_cb = ttk.Combobox(f, textvariable=rv, values=app.region_values_prog(), state="readonly", width=16)
+        self.reg_prev = rv.get()
+
+        def reg_pick(_e=None):
+            v = app.region_from_label(rv.get(), parent=w)
+            if v in (None, "", "*"):                 # séparateur, « Autre… » annulé
+                rv.set(self.reg_prev)
+                return
+            rv.set(v)
+            self.reg_prev = v
+            reg_cb.configure(values=app.region_values_prog())
+        reg_cb.bind("<<ComboboxSelected>>", reg_pick)
+        row(f, 0, "Région du programme", reg_cb,
+            "be à l'installation ; bouton « région … » de « Mon nœud » (en rouge si le module diffère)")
         row(f, 1, "Identifiants des chemins", combo(f, "hash_octets", ["1", "2", "3"], 4), "octets (redémarrage)")
         row(f, 2, "Vérifier la file du module", spin(f, "verif_messages_minutes", 0, 1440), "minutes (0 = jamais)")
         row(f, 3, "Canaux détectés", check(f, "afficher_detectes_nom", "afficher ceux dont le nom est connu (mauves)"),
@@ -96,10 +112,10 @@ class SettingsWindow:
         tcp_cb = check(f, "tcp_actif", "Activer le serveur de commandes TCP")
         tcp_cb.grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 6))
         tcp_w = [spin(f, "tcp_port", 1, 65535, 7), combo(f, "tcp_ecoute", ["127.0.0.1", "0.0.0.0"], 12),
-                 entry(f, "tcp_motdepasse", 18, show="•")]
+                 entry(f, "tcp_motdepasse", 18)]
         row(f, 1, "Port", tcp_w[0], "868 par défaut")
         row(f, 2, "Écoute", tcp_w[1], "0.0.0.0 = aussi les autres PC du réseau")
-        row(f, 3, "Mot de passe", tcp_w[2], "vide = pas d'AUTH")
+        row(f, 3, "Mot de passe", tcp_w[2], "vide = pas d'AUTH ; brouillé dans config.json")
 
         def tcp_state(*_):
             st = "normal" if self.v["tcp_actif"].get() else "disabled"
@@ -200,7 +216,7 @@ class SettingsWindow:
         row(f, 4, "Canaux détectés", spin(f, "arch_detectes_jours", 0, 3650),
             "jours — canaux non revus depuis oubliés")
         row(f, 5, "Journal tiltocore.log", spin(f, "arch_journal_mo", 0, 1000),
-            "Mo — au-delà, renommé en .log.1 au démarrage")
+            "Mo — au-delà, renommé en tiltocore-old.log (au démarrage et à chaque nettoyage)")
         row(f, 6, "Nettoyer tous les", spin(f, "arch_nettoyage_jours", 0, 365), "jours (0 = jamais automatiquement)")
         af = ttk.Frame(f)
         af.grid(row=7, column=0, columnspan=3, sticky="w", pady=(10, 0))
@@ -446,6 +462,13 @@ class SettingsWindow:
         app.worker.poll_minutes = float(cfg.get("verif_messages_minutes") or 0)
         app.worker.radio.set_max(cfg.get("arch_radio_max", RadioLog.MAX))
         app.redraw_list()
+        nw = getattr(app, "node_win", None)                # « Mon nœud » ouvert : bouton région, couleur
+        if nw:
+            try:
+                nw.update_presets()
+                nw.refresh()
+            except Exception:
+                log.exception("Mise à jour de « Mon nœud »")
         if app.cur and app.cur.startswith("det:") and not app.entry(app.cur):
             k = app.pick_default()
             if k:

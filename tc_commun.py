@@ -3,6 +3,7 @@
 Mêmes valeurs que dans tiltocore.pyw (le fichier à lancer). Chaque module tc_*.py fait
 « from tc_commun import * » ; les fonctions et classes de tiltocore.pyw (fenêtres, worker,
 config…) y sont reliées au démarrage par tiltocore.pyw (relier_modules).
+Fait partie de TiltoCore 1.9.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 import asyncio  # noqa: F401
@@ -45,7 +46,56 @@ try:
 except Exception:                       # pragma: no cover
     EventType = None
 
-MODULES_SEPARES = ("tc_carte", "tc_mqtt", "tc_firmware", "tc_localites", "tc_repeteur", "tc_reglages", "tc_fiches", "tc_outils")
+# ---------------------------------------------------------------- brouillage des secrets dans les fichiers
+# Clés privées (cles_privees.json) et mots de passe TCP / MQTT (config.json) sont enregistrés « brouillés »
+# avec une clé dérivée de la clé du canal Public (écrite dans le code). Ce n'est PAS un vrai chiffrement :
+# le but est qu'on ne les lise pas en ouvrant ou en fouillant les fichiers (recherche de texte, copie, partage).
+_BROUILLE_CLE = hashlib.sha256(b"TiltoCore-brouillage-v1" + bytes.fromhex("8b3387e9c5cdea6ac9e5edbaa115cd72")).digest()
+BROUILLE_PREFIXE = "tc1:"
+
+
+def _flux(nonce, n):
+    out = bytearray()
+    i = 0
+    while len(out) < n:
+        out += hashlib.sha256(_BROUILLE_CLE + nonce + i.to_bytes(4, "big")).digest()
+        i += 1
+    return bytes(out[:n])
+
+
+def brouiller(texte):
+    """Texte -> « tc1:… » (illisible dans le fichier). Vide reste vide ; déjà brouillé reste tel quel."""
+    if not texte or str(texte).startswith(BROUILLE_PREFIXE):
+        return texte or ""
+    import base64
+    import hmac
+    data = str(texte).encode("utf-8")
+    nonce = os.urandom(12)
+    ct = bytes(a ^ b for a, b in zip(data, _flux(nonce, len(data))))
+    tag = hmac.new(_BROUILLE_CLE, nonce + ct, "sha256").digest()[:8]
+    return BROUILLE_PREFIXE + base64.urlsafe_b64encode(nonce + ct + tag).decode("ascii")
+
+
+def debrouiller(texte):
+    """« tc1:… » -> texte d'origine ; un texte non brouillé (ancien fichier) est rendu tel quel ;
+    un texte abîmé donne "" (et un avertissement dans le journal)."""
+    if not texte or not str(texte).startswith(BROUILLE_PREFIXE):
+        return texte or ""
+    import base64
+    import hmac
+    try:
+        raw = base64.urlsafe_b64decode(str(texte)[len(BROUILLE_PREFIXE):].encode("ascii"))
+        nonce, ct, tag = raw[:12], raw[12:-8], raw[-8:]
+        if not hmac.compare_digest(tag, hmac.new(_BROUILLE_CLE, nonce + ct, "sha256").digest()[:8]):
+            raise ValueError("contrôle incorrect")
+        return bytes(a ^ b for a, b in zip(ct, _flux(nonce, len(ct)))).decode("utf-8")
+    except Exception as e:
+        log.warning("Secret illisible dans un fichier (%s) : ignoré", e)
+        return ""
+
+
+MODULES_SEPARES = ("tc_carte", "tc_mqtt", "tc_firmware", "tc_localites", "tc_repeteur", "tc_reglages", "tc_fiches",
+                   "tc_outils", "tc_radio", "tc_fenetres")
 
 
 def reuse_window(app, key):

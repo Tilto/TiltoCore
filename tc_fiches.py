@@ -2,6 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
+Fait partie de TiltoCore 1.9.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -171,9 +172,9 @@ class SenderRelaysWindow:
         for cid, title, wd in cols:
             t.heading(cid, text=title, anchor="w")
             t.column(cid, width=wd, anchor="w" if cid in ("nom", "d", "id") else "center", stretch=(cid == "nom"))
-        t.pack(side="left", fill="both", expand=True)
         sb = ttk.Scrollbar(fr, orient="vertical", command=t.yview)
-        sb.pack(side="left", fill="y")
+        sb.pack(side="right", fill="y")          # d'abord : jamais poussé hors de la fenêtre
+        t.pack(side="left", fill="both", expand=True)
         t.configure(yscrollcommand=sb.set)
         nb = app.worker.nb
         self.names = {}
@@ -268,9 +269,9 @@ class RepeaterSendersWindow:
         for cid, title, wd in cols:
             t.heading(cid, text=title, anchor="w")
             t.column(cid, width=wd, anchor="w" if cid in ("de", "c", "d") else "center", stretch=(cid == "c"))
-        t.pack(side="left", fill="both", expand=True)
         sb = ttk.Scrollbar(fr, orient="vertical", command=t.yview)
-        sb.pack(side="left", fill="y")
+        sb.pack(side="right", fill="y")          # d'abord : jamais poussé hors de la fenêtre
+        t.pack(side="left", fill="both", expand=True)
         t.configure(yscrollcommand=sb.set)
         self.tree, self.sender_names = t, {}
 
@@ -436,7 +437,7 @@ class NodeInfoWindow:
         messagebox.showinfo("TiltoCore", f"{key} = {v.strip() or 'table officielle'}\n"
                             "(pris en compte à la prochaine ouverture d'une fiche)", parent=self.win)
 
-    def __init__(self, app, node_id, direct_id=None, display_name=None):
+    def __init__(self, app, node_id, direct_id=None, display_name=None, refresh=False):
         self.app = app
         nb = app.worker.nb
         nodes, direct, _, _ = nb.snapshot()
@@ -469,11 +470,24 @@ class NodeInfoWindow:
         if is_mine and typ is None:
             typ = 1                            # le compagnon actif lui-même
         wkey = ("noeud", (key or node_id or direct_id or f"nom:{name}").lower())
+        pos = None
+        if refresh:                            # fiche déjà ouverte : refaite avec les infos à jour, même place
+            old = (app.__dict__.get("detail_wins") or {}).get(wkey)
+            old = getattr(old, "win", old)
+            try:
+                if old is not None and old.winfo_exists():
+                    pos = f"+{old.winfo_x()}+{old.winfo_y()}"
+                    old.destroy()
+            except tk.TclError:
+                pass
+            (app.__dict__.get("detail_wins") or {}).pop(wkey, None)
         self.win = reuse_window(app, wkey)
         if self.win:                           # fiche de ce nœud déjà ouverte
             return
         w = self.win = tk.Toplevel(app.root)
         register_window(app, wkey, w)
+        if pos:
+            w.geometry(pos)
         w.title(f"TiltoCore — {name}")
         w.resizable(False, False)
         body = ttk.Frame(w, padding=10)
@@ -513,6 +527,9 @@ class NodeInfoWindow:
                                           f"{fmt(round(moy, 1) if moy is not None else None, ' dB')} ({src})"))
         else:
             rows.append(("Voisin direct", "non observé"))
+        if n.get("proprio") is not None and "proprio_date" in n:
+            rows.append(("Propriétaire", (" / ".join(x for x in str(n["proprio"]).splitlines() if x.strip())
+                                          or "(vide)") + f"  (lu le {str(n['proprio_date'])[:16]})"))
         rr = (app.cfg.get("regions_repeteurs") or {}).get(key) if key else None
         if rr and rr.get("regions") is not None:
             rows.append(("Régions relayées", (", ".join(rr.get("regions") or []) or "aucune (seulement les messages "
@@ -570,7 +587,10 @@ class NodeInfoWindow:
         self.note.insert("1.0", self.note_saved)
         nb_bar = ttk.Frame(nf)
         nb_bar.pack(fill="x", pady=(2, 0))
-        ttk.Button(nb_bar, text="Enregistrer la note", command=self.save_note).pack(side="left")
+        bn = ttk.Button(nb_bar, text="Enregistrer la note", command=self.save_note)
+        bn.pack(side="left")
+        Tooltip(bn, "Garde ta note sur ce nœud (adresse, contact, remarque…) dans notes.json, sur ce PC.\n"
+                    "Elle n'est jamais envoyée sur le réseau ; 📝 la signale dans la liste des voisins.")
         self.note_msg = ttk.Label(nb_bar, foreground="#888",
                                   text=f"modifiée le {nt['modifiee'][:16]}" if nt.get("modifiee") else
                                   "commentaire, adresse, contact… (gardée dans notes.json)")
@@ -588,6 +608,9 @@ class NodeInfoWindow:
             url = (f"https://www.openstreetmap.org/?mlat={n['lat']}&mlon={n['lon']}#map=14/{n['lat']}/{n['lon']}"
                    if app.cfg.get("carte") == "osm" else f"https://www.google.com/maps?q={n['lat']},{n['lon']}")
             lk.bind("<Button-1>", lambda e, u=url: app.open_url(u))
+            Tooltip(lk, "Ouvre cette position dans le navigateur ("
+                        + ("OpenStreetMap" if app.cfg.get("carte") == "osm" else "Google Maps")
+                        + ", réglage « Carte des positions »).")
             ref, ref_lbl = reference_position(app, nodes, direct)
             if ref:
                 try:
@@ -597,6 +620,18 @@ class NodeInfoWindow:
                 except (TypeError, ValueError):
                     pass
             r += 1
+        if key and len(key) == 64:
+            if not (n.get("lat") and n.get("lon")):
+                ttk.Label(left, text="Position :", foreground="#555").grid(row=r, column=0, sticky="w", pady=1)
+                pf = ttk.Frame(left)
+                pf.grid(row=r, column=1, sticky="w", padx=6, pady=1)
+                ttk.Label(pf, text="inconnue", foreground="#555").pack(side="left")
+                r += 1
+            mk = tk.Label(pf, text="Carte MeshCore", fg="#0645ad", cursor="hand2", font=(UI_FONT, 9, "underline"))
+            mk.bind("<Button-1>", lambda e, kk=key: app.open_url(f"https://map.meshcore.io/?public_key={kk}"))
+            mk.pack(side="left", padx=(10, 0))
+            Tooltip(mk, "Ouvre la fiche de ce nœud sur la carte publique MeshCore (map.meshcore.io).\n"
+                        "Il n'y figure que si son propriétaire l'a publié.")
 
         self.lieu_row(left, r, app, name, n, nodes, direct)
         r += 1
@@ -615,39 +650,64 @@ class NodeInfoWindow:
         b1.pack(side="left")
         b2 = ttk.Button(bf, text="Enregistrer le QR (PNG)…", command=lambda: self.save_png(name))
         b2.pack(side="left", padx=4)
+        Tooltip(b1, "Copie le lien meshcore://contact/add… : collé dans l'appli MeshCore (ou envoyé à "
+                    "quelqu'un), il ajoute ce nœud comme contact.")
+        Tooltip(b2, "Enregistre le QR code dans une image PNG : à scanner avec l'appli MeshCore "
+                    "pour ajouter ce nœud comme contact.")
         self.copied = ttk.Label(bf, text="", foreground="#1a7f37")
         self.copied.pack(side="left", padx=4)
         rid = key or (direct_id if direct_id and not direct_id.startswith("nom:") else "")
         if rid and typ not in (1, 4):          # répéteur, room server ou type inconnu (vu seulement en relais)
             rbf = ttk.Frame(left)
             rbf.grid(row=r + 1, column=1, sticky="w", padx=6, pady=(4, 1))
-            ttk.Button(rbf, text="Émetteurs partis par ce répéteur (trouver le propriétaire)…",
-                       command=lambda: open_repeater_senders(app, rid, name)).pack(side="left")
+            bb = ttk.Button(rbf, text="Émetteurs partis par ce répéteur (trouver le propriétaire)…",
+                            command=lambda: open_repeater_senders(app, rid, name))
+            bb.pack(side="left")
+            Tooltip(bb, "Liste les nœuds dont les messages passent EN PREMIER par ce répéteur (il les a reçus "
+                        "en direct).\nCelui qui revient le plus est souvent son propriétaire ou son voisin.")
             if key and typ in (2, 3):
-                ttk.Button(rbf, text="Configuration (admin)…",
-                           command=lambda: open_repeater_admin(app, key, name, typ)).pack(side="left", padx=(6, 0))
-                ttk.Button(rbf, text="Firmware…", command=lambda: FirmwareWindow.open(
+                bb = ttk.Button(rbf, text="Configuration (admin)…",
+                                command=lambda: open_repeater_admin(app, key, name, typ))
+                bb.pack(side="left", padx=(6, 0))
+                Tooltip(bb, "Configuration à distance par la radio : heure, régions, voisins, annonces, nom, "
+                            "position, propriétaire, terminal CLI.\nCertaines lectures marchent sans mot de "
+                            "passe ; les réglages demandent la connexion admin.")
+                bb = ttk.Button(rbf, text="Firmware…", command=lambda: FirmwareWindow.open(
                     app, {}, role="room_server" if typ == 3 else "repeater",
-                    repeater={"key": key, "name": name, "typ": typ})).pack(side="left", padx=(6, 0))
+                    repeater={"key": key, "name": name, "typ": typ}))
+                bb.pack(side="left", padx=(6, 0))
+                Tooltip(bb, "Version installée, dernière version disponible et mise à jour du firmware de ce "
+                            "répéteur (sans fil par OTA, ou par USB).")
             if key and typ == 3:
-                ttk.Button(rbf, text="Message privé…",
-                           command=lambda: app.open_private(key, name)).pack(side="left", padx=(6, 0))
+                bb = ttk.Button(rbf, text="Message privé…", command=lambda: app.open_private(key, name))
+                bb.pack(side="left", padx=(6, 0))
+                Tooltip(bb, "Ouvre une conversation privée avec ce room server.")
         elif typ == 1 or (typ is None and not key and name and name != "?"):
             # compagnon (ou émetteur connu par son nom) : par quel relais il arrive
             cbf = ttk.Frame(left)
             cbf.grid(row=r + 1, column=1, sticky="w", padx=6, pady=(4, 1))
-            ttk.Button(cbf, text="Relais d'où il émet le plus souvent…",
-                       command=lambda: open_sender_relays(app, name)).pack(side="left")
+            bb = ttk.Button(cbf, text="Relais d'où il émet le plus souvent…",
+                            command=lambda: open_sender_relays(app, name))
+            bb.pack(side="left")
+            Tooltip(bb, "Premier répéteur qui a reçu ses messages (en direct) : indique d'où il émet.\n"
+                        "Seuls comptent les messages reçus pendant que TiltoCore était connecté (chemin connu).")
             if is_mine:
-                ttk.Button(cbf, text="Firmware…", command=lambda: open_own_firmware(app)).pack(side="left", padx=(6, 0))
+                bb = ttk.Button(cbf, text="Firmware…", command=lambda: open_own_firmware(app))
+                bb.pack(side="left", padx=(6, 0))
+                Tooltip(bb, "Version installée, dernière version disponible et mise à jour du firmware "
+                            "de ton module.")
             elif key:
-                ttk.Button(cbf, text="Message privé…",
-                           command=lambda: app.open_private(key, name)).pack(side="left", padx=(6, 0))
+                bb = ttk.Button(cbf, text="Message privé…", command=lambda: app.open_private(key, name))
+                bb.pack(side="left", padx=(6, 0))
+                Tooltip(bb, "Ouvre une conversation privée (chiffrée) avec ce nœud.")
         if key and len(key) == 64:             # clé privée de MES nœuds (publication sur la carte)
             pk = ttk.Frame(left)
             pk.grid(row=r + 3, column=1, sticky="w", padx=6, pady=(4, 1))
             self.btn_priv = ttk.Button(pk, command=lambda: self.edit_priv(app, key, name))
             self.btn_priv.pack(side="left")
+            Tooltip(self.btn_priv, "Pour TES nœuds seulement : la clé privée permet à TiltoCore de publier ce "
+                                   "nœud sur la carte MeshCore.\nElle est vérifiée puis gardée sur ce PC "
+                                   "(cles_privees.json), jamais envoyée ni partagée.")
             self.lbl_priv = ttk.Label(pk, foreground="#777")
             self.lbl_priv.pack(side="left", padx=6)
             self.priv_ui(key)
@@ -670,8 +730,9 @@ class NodeInfoWindow:
                     f"clé {it['cle'][:16]}… — module {it['module']} ({it['source']}), vu le {it['derniere'][:16]}")
                          ).pack(side="left")
                 if it["cle"]:
-                    ttk.Button(line, text="Reprendre dans ce module",
-                               command=lambda it=it: self.import_foreign(it)).pack(side="right", padx=4)
+                    bb = ttk.Button(line, text="Reprendre dans ce module", command=lambda it=it: self.import_foreign(it))
+                    bb.pack(side="right", padx=4)
+                    Tooltip(bb, "Copie la clé, le nom, le type et la position trouvés dans la liste de ce module.")
         if not self.url:
             b1.configure(state="disabled")
             b2.configure(state="disabled")
@@ -807,8 +868,8 @@ class NeighboursWindow:
                      else "center")
         sb = ttk.Scrollbar(fr, command=t.yview)
         t.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")          # d'abord : jamais poussé hors de la fenêtre
         t.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
         return t
 
     def _tick(self):
@@ -1034,6 +1095,9 @@ class NeighboursWindow:
             self.refresh()
 
 
+NOMMAGE_URL = "https://tchiniss.net/nommage.html"     # générateur de nom (un générateur local viendra plus tard)
+
+
 class MyNodeWindow:
     """Fenêtre « Mon nœud » : infos du module connecté et console de commandes."""
 
@@ -1116,10 +1180,12 @@ class MyNodeWindow:
                            insertbackground="#d7e0e8", state="disabled")
         sb = ttk.Scrollbar(tf, command=self.out.yview)
         self.out.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")          # d'abord : jamais poussé hors de la fenêtre
         self.out.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
         self.out.tag_configure("cmd", foreground="#7fd1ff")
         self.out.tag_configure("err", foreground="#ff8a80")
+        self.out.tag_configure("warn", foreground="#ffd54f")
+        self.out.tag_configure("ok", foreground="#a5d6a7")
         ef = ttk.Frame(cf)
         ef.pack(fill="x", pady=(6, 4))
         ttk.Label(ef, text=">", font=(MONO_FONT, 11, "bold")).pack(side="left")
@@ -1131,13 +1197,12 @@ class MyNodeWindow:
         ttk.Button(ef, text="Envoyer", command=self.send).pack(side="left")
         pf = ttk.Frame(cf)
         pf.pack(fill="x")
-        subst = {"region": app.cfg.get("region_attendue", "be"), "hash": app.cfg.get("hash_octets", 2)}
+        self.preset_btns = []
         for i, (label, text, tip) in enumerate(self.PRESETS):
-            b = ttk.Button(pf, text=label.format(**subst), width=14,
-                           command=lambda t=text.format(**subst): self.preset(t))
+            b = ttk.Button(pf, width=14)
             b.grid(row=i // 7, column=i % 7, padx=1, pady=1, sticky="we")
-            Tooltip(b, (label.format(**subst) if text.startswith("@") else text.format(**subst).strip())
-                    + f"\n{tip.format(**subst)}")
+            self.preset_btns.append((b, Tooltip(b, ""), label, text, tip))
+        self.update_presets()
         for col in range(7):
             pf.columnconfigure(col, weight=1)
         ttk.Label(cf, foreground="#888", text="Les boutons sans « … » envoient la commande tout de suite ; ceux avec « … » "
@@ -1217,6 +1282,10 @@ class MyNodeWindow:
         hb = mode + 1 if isinstance(mode, int) else None
         rows.insert(9, ("Hash des chemins", (f"{hb} octet(s)" if hb else "inconnu")
                         + ("" if hb == want_hash else f"   (attendu : {want_hash})"), hb != want_hash))
+        try:
+            self.check_config(si, info, reg, want_reg, hb, want_hash, bat)
+        except Exception:
+            log.exception("Vérification de la configuration")
         half = (len(rows) + 1) // 2
         for i, row in enumerate(rows):
             k, v = row[0], row[1]
@@ -1236,7 +1305,7 @@ class MyNodeWindow:
                     lk = ttk.Label(pf, text=v)
                 lk.pack(side="left")
                 if key:
-                    ck = tk.Label(pf, text="Carte", fg="#0645ad", cursor="hand2", font=(UI_FONT, 9, "underline"))
+                    ck = tk.Label(pf, text="Carte MeshCore", fg="#0645ad", cursor="hand2", font=(UI_FONT, 9, "underline"))
                     ck.bind("<Button-1>", lambda e, kk=key: webbrowser.open(
                         f"https://map.meshcore.io/?public_key={kk}"))
                     ck.pack(side="left", padx=(10, 0))
@@ -1246,6 +1315,15 @@ class MyNodeWindow:
                 nf.grid(row=r, column=col + 1, sticky="nw", padx=6, pady=1)
                 SelLabel(nf, text=v, wraplength=220).pack(side="left")
                 ttk.Button(nf, text="Renommer…", command=self.rename_dialog).pack(side="left", padx=(10, 0))
+                continue
+            if bad and k in ("Région", "Hash des chemins"):   # en rouge : bouton -> Réglages > MeshCore
+                bf = ttk.Frame(self.info_box)
+                bf.grid(row=r, column=col + 1, sticky="nw", padx=6, pady=1)
+                SelLabel(bf, text=v, wraplength=220, foreground="#c00000", font=(UI_FONT, 9, "bold")).pack(side="left")
+                cb = ttk.Button(bf, text="Configurer…", command=self.open_meshcore_settings)
+                cb.pack(side="left", padx=(8, 0))
+                Tooltip(cb, "Valeur attendue : Réglages > MeshCore.\nLe bouton « "
+                            + ("région" if k == "Région" else "hash") + " … » ci-dessous corrige le module.")
                 continue
             SelLabel(self.info_box, text=v, wraplength=300, foreground="#c00000" if bad else "black",
                      font=(UI_FONT, 9, "bold" if bad else "normal")
@@ -1258,6 +1336,66 @@ class MyNodeWindow:
             if qrcode is not None:
                 self.qr_img = ImageTk.PhotoImage(qr_pil(self.link, box_size=3))
                 self.qr.configure(image=self.qr_img)
+
+    def open_meshcore_settings(self):
+        """Ouvre les réglages sur l'onglet MeshCore (région du programme, hash)."""
+        self.app.open_settings()
+        sw = getattr(self.app, "settings_win", None)
+        try:
+            for tab in sw.nb.tabs():
+                if sw.nb.tab(tab, "text") == "MeshCore":
+                    sw.nb.select(tab)
+        except Exception:
+            log.exception("Onglet MeshCore")
+
+    def check_config(self, si, info, reg, want_reg, hb, want_hash, bat):
+        """Points de configuration à vérifier, expliqués dans la console (seulement quand la liste change)."""
+        cfg = self.app.cfg
+        warn = []
+        if reg.lower() != want_reg:
+            warn.append(("region", f"Région : le programme est réglé sur « {want_reg} », mais le module est en "
+                                   f"« {reg or 'aucune'} ». Il faut changer l'un des deux :\n"
+                                   f"    – régler le module : bouton « région {want_reg} » ci-dessous ;\n"
+                                   f"    – ou changer la région du programme : bouton « Configurer… » "
+                                   f"(Réglages > MeshCore)."))
+        if hb is not None and hb != want_hash:
+            warn.append(("hash", f"Hash des chemins : le module utilise {hb} octet(s), le programme en attend "
+                                 f"{want_hash}. Il doit être le même que celui du réseau :\n"
+                                 f"    – régler le module : bouton « hash {want_hash} octets » ;\n"
+                                 f"    – ou changer la valeur du programme : « Configurer… » (Réglages > MeshCore)."))
+        t = info.get("time") or {}
+        if t.get("time"):
+            ecart = int(t["time"] - time.time())
+            if abs(ecart) > 60:
+                warn.append(("heure", f"Heure : l'horloge du module a {abs(ecart)} s "
+                                      f"{"d'avance" if ecart > 0 else "de retard"} sur le PC. "
+                                      f"Bouton « régler l'heure » (clock sync). Une heure fausse "
+                                      f"perturbe l'ordre des messages et les annonces."))
+        if not (si.get("adv_lat") or si.get("adv_lon")):
+            warn.append(("position", "Position : non réglée. Ton nœud n'apparaît pas sur les cartes"
+                                     + (" (ni sur la carte MeshCore publiée par TiltoCore)"
+                                        if cfg.get("carte_publier", True) else "")
+                                     + ". Bouton « position du PC », ou tape coords <lat> <lon>."))
+        mv = (bat or {}).get("level")
+        if mv and mv >= 3000:                       # en dessous : pas d'accu (alimenté par l'USB)
+            pc = MeshWorker.battery_pct(mv)
+            if pc is not None and pc < 20:
+                warn.append(("batterie", f"Batterie : {mv / 1000:.2f} V (~{pc} %). Pense à recharger le module."))
+        tx, txmax = si.get("tx_power"), si.get("max_tx_power")
+        if isinstance(tx, (int, float)) and isinstance(txmax, (int, float)) and tx > txmax:
+            warn.append(("tx", f"Puissance : {tx} dBm réglés pour {txmax} dBm maximum sur ce module. "
+                               f"Bouton « puissance… » (ex. tx {txmax})."))
+        keys = tuple(sorted(k for k, _ in warn))
+        prev = getattr(self, "warned", None)
+        if keys == prev:
+            return
+        self.warned = keys
+        if warn:
+            self.write("\nÀ vérifier dans la configuration :\n", "warn")
+            for _, txt in warn:
+                self.write("  ⚠ " + txt + "\n", "warn")
+        elif prev:
+            self.write("\n✓ Configuration conforme (région, hash, heure, position).\n", "ok")
 
     def remember_name(self, name):
         """Mémorise les noms utilisés par ce module (module.json, réglage noms_utilises)."""
@@ -1289,9 +1427,18 @@ class MyNodeWindow:
         ttk.Label(f, foreground="#777", wraplength=400, justify="left", text=(
             "La liste contient les noms déjà utilisés par ce module. Le nouveau nom est enregistré dans le "
             "module et diffusé dans ses prochaines annonces ; le nom Bluetooth change au prochain "
-            "redémarrage du module.")).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 8))
+            "redémarrage du module.")).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 4))
+        gf = ttk.Frame(f)
+        gf.grid(row=3, column=0, columnspan=2, sticky="w", pady=(0, 8))
+        ttk.Label(gf, text="Besoin d'idée ou de la règle de nommage :").pack(side="left")
+        gl = tk.Label(gf, text="générateur de nom (tchiniss.net)", fg="#0645ad", cursor="hand2",
+                      font=(UI_FONT, 9, "underline"))
+        gl.pack(side="left", padx=(4, 0))
+        gl.bind("<Button-1>", lambda e: self.app.open_url(NOMMAGE_URL))
+        Tooltip(gl, "Ouvre " + NOMMAGE_URL + " dans le navigateur : propose un nom selon la règle du réseau.\n"
+                    "Copie le nom proposé puis colle-le ici.")
         bf = ttk.Frame(f)
-        bf.grid(row=3, column=0, columnspan=2, sticky="e")
+        bf.grid(row=4, column=0, columnspan=2, sticky="e")
 
         def ok(_e=None):
             new = var.get().strip()
@@ -1320,6 +1467,15 @@ class MyNodeWindow:
         self.out.insert("end", text, tag)
         self.out.configure(state="disabled")
         self.out.see("end")
+
+    def update_presets(self):
+        """Libellés et commandes des boutons selon les réglages (région du programme, hash)."""
+        subst = {"region": str(self.app.cfg.get("region_attendue", "be") or "be").lstrip("#"),
+                 "hash": self.app.cfg.get("hash_octets", 2)}
+        for b, tt, label, text, tip in self.preset_btns:
+            b.configure(text=label.format(**subst), command=lambda t=text.format(**subst): self.preset(t))
+            tt.text = ((label.format(**subst) if text.startswith("@") else text.format(**subst).strip())
+                       + f"\n{tip.format(**subst)}")
 
     def preset(self, text):
         if text == "@pcpos":
