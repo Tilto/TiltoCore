@@ -51,13 +51,13 @@ régions relayées, limite des messages sans région, émetteurs qui passent par
 
 ![Fiche d'un répéteur](captures/tiltocore-fiche-repeteur.png)
 
-## Mon nœud
+## Mon compagnon
 
 État du module, réglages radio, vérification de la configuration (région, hash, heure, position,
 batterie…) expliquée dans la console, console de commandes avec boutons, QR code de contact.
 Les changements sensibles demandent une confirmation.
 
-![Mon nœud : état du module, QR code de contact et console](captures/tiltocore-mon-noeud-qr.png)
+![Mon compagnon : état du module, QR code de contact et console](captures/tiltocore-mon-noeud-qr.png)
 
 ## Administrer un répéteur à distance
 
@@ -115,7 +115,7 @@ intégrée.
 2. Double-clic sur `Installer.bat` (une seule fois). Il cherche un Python 3.10 à 3.13 ; s'il n'y en a
    pas, il installe Python 3.12 tout seul (winget). Il crée l'environnement, installe les librairies
    testées et met un raccourci « TiltoCore » sur le bureau.
-3. Lance **TiltoCore** : dans « Liaison module », clique « Ajouter un module… » et choisis ton module.
+3. Lance **TiltoCore** : dans « Liaison compagnon », clique « Ajouter un compagnon… » et choisis ton compagnon.
 
 ### Linux (Debian, Ubuntu, Raspberry Pi OS…)
 
@@ -147,9 +147,9 @@ Remarques, bugs et idées : ouvre une *issue* ici, ou passe au
 fichiers séparés du même dossier : `tc_commun.py` (base commune), `tc_carte.py` (carte MeshCore,
 clés privées), `tc_firmware.py` (mise à jour firmware, DFU), `tc_localites.py`, `tc_mqtt.py`
 (observateur MQTT), `tc_repeteur.py` (administration d'un répéteur), `tc_reglages.py` (réglages),
-`tc_fiches.py` (fiche d'un nœud, voisins, mon nœud), `tc_outils.py` (fenêtre Outils),
+`tc_fiches.py` (fiche d'un nœud, voisins, mon compagnon), `tc_outils.py` (fenêtre Outils),
 `tc_radio.py` (détection des canaux, noms, journal radio), `tc_fenetres.py` (fenêtres secondaires)
-`tc_liaison.py` (liaison module : profils, connexion Bluetooth / USB) et `tc_preparation.py`
+`tc_liaison.py` (liaison compagnon : profils, connexion Bluetooth / USB) et `tc_preparation.py`
 (assistant « Préparer un module »).
 Chaque fichier indique dans son en-tête la version de TiltoCore dont il fait partie.
 

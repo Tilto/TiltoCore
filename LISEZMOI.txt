@@ -1,4 +1,17 @@
-TiltoCore 1.11.0 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.11.1 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+
+NOUVEAUTES 1.11.1 : Repeteurs (configuration) : bouton "Envoyer toute la configuration..." :
+  modele de configuration (la meme boite que "Preparer un module") et modele de region
+  envoyes par la radio, bilan des commandes refusees, avertissement si la radio du modele
+  differe de celle du compagnon ; choix "Aucun" dans les modeles de region ; boutons
+  reordonnes. Fiche d'un repeteur : "Configuration (admin)..." en haut, a droite du nom ;
+  "Firmware..." se trouve dans la configuration. Macros : un clic insere directement la
+  valeur dans le message (les &macros tapees restent remplacees a l'envoi). Le mot
+  "compagnon" remplace "module" pour le module relie au PC : "Liaison compagnon...",
+  "Mon compagnon...", "Firmware du compagnon..." (aussi dans les reponses du serveur TCP, ex.
+  "compagnon non connecte"). "Outils" se ferme quand on choisit un outil ; "Preparer un
+  module" peut passer derriere la fenetre principale. Fenetre principale rapetissee : la
+  zone de saisie et les boutons restent visibles, ascenseur dans la liste des canaux.
 
 NOUVEAUTES 1.11.0 : Outils > "Preparer un module..." (fichier tc_preparation.py) : assistant
   pour un module neuf ou a recycler branche en USB. 1. Detection (port, puce, firmware,
@@ -160,8 +173,8 @@ TiltoCore - messages sur les canaux # via le module MeshCore en Bluetooth
 
 INSTALLATION
 1. Double-clic sur Installer.bat (une seule fois).
-2. Lance "TiltoCore" (raccourci sur le bureau) : la fenetre "Liaison module" s'ouvre ;
-   clique "Ajouter un module...", choisis ton module (Bluetooth ou USB).
+2. Lance "TiltoCore" (raccourci sur le bureau) : la fenetre "Liaison compagnon" s'ouvre ;
+   clique "Ajouter un compagnon...", choisis ton compagnon (Bluetooth ou USB).
    Ensuite l'appli se reconnecte toute seule au demarrage et reessaie chaque minute
    si le module est occupe ou absent. Le bouton "Deconnecter" coupe et met en pause.
    Le Bluetooth du PC est verifie avant chaque recherche et chaque essai : s'il est
@@ -182,8 +195,8 @@ ce qui lui est propre.
    manquants (python3-tk, python3-venv, libnotify-bin, bluez), cree l'environnement,
    installe les librairies testees et ajoute "TiltoCore" au menu des applications (et sur
    le bureau). Fedora & co : installer python3-tkinter libnotify bluez a la main.
-2. Lance TiltoCore depuis le menu (ou ./lancer.sh), puis "Liaison module..." > "Ajouter un
-   module..." comme sous Windows.
+2. Lance TiltoCore depuis le menu (ou ./lancer.sh), puis "Liaison compagnon..." > "Ajouter un
+   compagnon..." comme sous Windows.
 3. Premier appairage : si le module n'est pas encore appaire avec le PC, TiltoCore demande
    son code PIN Bluetooth (affiche sur l'ecran du module, 123456 par defaut) et fait
    l'appairage lui-meme via BlueZ. Ne pas utiliser la fenetre d'appairage du bureau : le
@@ -217,7 +230,8 @@ Le meme programme fonctionne aussi sur Mac (version a tester : signale tout souc
    Refuse par erreur : Reglages Systeme > Confidentialite et securite > Bluetooth.
 3. Appairage : si le module demande un code PIN, macOS l'affiche dans sa propre fenetre.
    Sur Mac, les modules n'ont pas d'adresse MAC visible : TiltoCore les trouve par la
-   recherche ("Liaison module..." > "Ajouter un module..."), l'adresse affichee est un
+   recherche ("Liaison compagnon..." >
+   "Ajouter un compagnon..."), l'adresse affichee est un
    identifiant propre a ce Mac.
 Differences avec Windows :
 - Pas d'icone dans la barre des menus : la fenetre se reduit dans le Dock (clic sur
@@ -314,7 +328,7 @@ AFFICHAGE
 - Clic sur une notification : TiltoCore s'ouvre sur le canal du message (le plus recent
   s'il y en a plusieurs). Marche tant que la notification est affichee ; plus tard, depuis
   le centre de notifications de Windows, le clic n'arrive pas toujours.
-- Les valeurs des fiches (Mon noeud, infos d'un noeud, d'un canal, canal detecte) se
+- Les valeurs des fiches (Mon compagnon, infos d'un noeud, d'un canal, canal detecte) se
   selectionnent a la souris (surlignees en bleu) et se copient avec Ctrl+C ; clic droit :
   "Copier la selection", "Copier ce texte", "Copier tout le texte de la fenetre".
   Ailleurs, clic droit sur un texte > "Copier ..." ; dans un tableau sans menu propre :
@@ -352,7 +366,7 @@ AFFICHAGE
   souvent..." = liste des premiers relais de ses messages (le repeteur qui l'a recu en
   direct), avec nombre et %, le plus frequent en tete. Double-clic sur un relais :
   emetteurs partis par ce relais. Base : historique, canaux detectes et journal radio.
-  Clic droit sur TON nom (tes messages) : "Mon noeud..." et "Voir le paquet radio..." quand un
+  Clic droit sur TON nom (tes messages) : "Mon compagnon..." et "Voir le paquet radio..." quand un
   repeteur a renvoye ton message a portee de ton module (sinon grise).
   "Voir le paquet radio..." = detail du paquet de ce message, avec la region mise par
   l'emetteur (indiquee aussi dans le menu). Grise si le paquet n'est pas dans le journal
@@ -531,14 +545,16 @@ moment de l'envoi (depuis la fenetre et depuis le serveur TCP). Le # reste reser
 noms de canaux. Exemple : "Salut &user, meteo : &meteo".
   &meteo    meteo actuelle (Open-Meteo) du lieu regle, avec min/max du jour
   &date     date du jour (jj/mm/aaaa)    &heure  heure (hh:mm)   &jour  lundi, mardi...
-  &canal    nom du canal                 &moi    nom de mon noeud
+  &canal    nom du canal                 &moi    nom de mon compagnon
   &gps      position de mon module, ex. 50.838141,4.349876 (reglee sur le module)
   &user     auteur du dernier message recu sur ce canal
   &mention  @[auteur du dernier message recu] (le notifie dans son appli)
   &message  texte du dernier message recu sur ce canal
   &snr &sauts  SNR et nombre de sauts du dernier message recu sur ce canal
 Fenetre "Macros..." : liste des macros avec leur valeur actuelle pour le canal affiche ;
-double-clic = inserer la macro dans la zone de saisie. En bas : lieu de &meteo (bouton
+un clic sur une macro insere directement sa valeur dans la zone de saisie (on peut encore la
+modifier avant l'envoi). Les &macros tapees a la main restent remplacees a l'envoi. Sans
+valeur (ex. aucun message recu), rien n'est insere. En bas : lieu de &meteo (bouton
 "Chercher les coordonnees" a partir du nom, puis "Enregistrer" ; garde dans config.json,
 bloc "meteo"). Un message est limite a 140 octets apres remplacement (coupe au-dela).
 Les reponses automatiques (ancien module "Automatisations") ont ete retirees ; le lieu
@@ -576,7 +592,7 @@ VOISINS (bouton "Voisins...")
   Zone "Filtrer" au-dessus : taper un morceau du nom, de l'ID, du type ou des sources
   (ex. "tchs" = tous les .tchs.be), sans tenir compte des majuscules.
 - SNR/RSSI = qualite du DERNIER saut (dernier repeteur -> ton module).
-- Boutons "Annonce 0 saut" (ton nœud s'annonce a ses voisins directs, sans relais) et
+- Boutons "Annonce 0 saut" (ton compagnon s'annonce a ses voisins directs, sans relais) et
   "Annonce flood (tout le reseau)" (annonce relayee par les repeteurs) ; le resultat
   s'affiche dans la barre d'etat de la fenetre principale.
 - "Lire les contacts du module" ajoute les noeuds memorises par le module
@@ -600,14 +616,16 @@ VOISINS (bouton "Voisins...")
   dans la liste des voisins ("Koen-4chj (ex-Koen)"), les listes relais/emetteurs regroupent
   les messages des deux noms, et une note prise sur l'ancien nom est retrouvee.
   Impossible pour un noeud dont on n'a jamais recu d'annonce (pas de cle pour faire le lien).
-- Fiche d'un repeteur (ou room server) : bouton "Configuration (admin)..." = administration a
+- Fiche d'un repeteur (ou room server) : bouton "Configuration (admin)..." (en haut, a droite
+  du nom) = administration a
   distance par la radio. Le repeteur est ajoute aux contacts du module s'il n'y est pas.
   "Passer en mode configuration" : connexion avec le mot de passe admin (vide = invite).
   Le mot de passe reste en memoire jusqu'a la fermeture de TiltoCore, il n'est jamais ecrit
-  sur le disque. Boutons : Synchroniser l'heure (PC) (envoie time <heure du PC>),
-  Lire l'heure, Version,
-  Hash 2 octets (set path.hash.mode 1, firmware 1.14+), Lire le hash, Modele de region...,
-  Lire les regions, Voisins..., Annonces (advert.zerohop, puis 3 s apres advert = flood), Redemarrer. Terminal : toute commande CLI du repeteur
+  sur le disque. Boutons : ligne 1, Firmware..., Envoyer toute la
+  configuration..., Annonces (advert.zerohop, puis 3 s apres advert = flood) ; ligne 2,
+  Modele de region..., Lire les regions, Voisins..., Synchroniser l'heure (PC) (envoie
+  time <heure du PC>), Lire l'heure ; ligne 3, Hash 2 octets (set path.hash.mode 1,
+  firmware 1.14+), Lire le hash, Version, Redemarrer. Terminal : toute commande CLI du repeteur
   (fleches haut/bas = historique) ; les reponses arrivent par radio (quelques secondes).
 - Nom du repeteur en titre (cliquable) : ouvre sa fiche, refaite avec les dernieres infos lues.
 - Boutons grises tant qu'on n'est pas connecte au repeteur : les commandes (heure, version,
@@ -661,10 +679,9 @@ VOISINS (bouton "Voisins...")
   pas ete lu (pas de valeur par defaut). Bouton "Lire" = get owner.info. Si le proprietaire
   lu est vide, le terminal conseille d'y mettre de quoi etre contacte (ex. le site du
   groupe, tchiniss.net, et ton pseudo).
-- Bouton "Firmware..." (configuration du repeteur, et fiche d'un repeteur ou room server,
-  a cote de "Configuration (admin)...") : meme fenetre que pour le compagnon, avec le
+- Bouton "Firmware..." (dans la configuration d'un repeteur ou room server) : meme fenetre que pour le compagnon, avec le
   firmware officiel "repeteur" ou "room server". La fiche du compagnon actif (ton propre
-  module) a aussi un bouton "Firmware..." (meme fenetre que "Mon noeud" > "Firmware..."). La version (ver) et la carte (board) sont lues par
+  module) a aussi un bouton "Firmware..." (meme fenetre que "Mon compagnon" > "Firmware..."). La version (ver) et la carte (board) sont lues par
   la radio (se connecter en admin d'abord). Deux methodes :
   * USB : repeteur branche au PC (ESP32 : esptool ; nRF52 : copie UF2) ;
   * WiFi a distance (ESP32 seulement, PC a portee WiFi du repeteur, quelques dizaines de
@@ -686,7 +703,7 @@ VOISINS (bouton "Voisins...")
     liste est gardee 30 minutes (rouvrir la fenetre est alors immediat).
     Compagnon : meme ligne d'etat pendant la lecture du modele et de la version (par
     Bluetooth), avec "Reessayer" en cas d'echec, ou "Relire" si les infos viennent de
-    "Mon noeud".
+    "Mon compagnon".
     A l'ouverture, une ligne d'etat montre l'interrogation du repeteur par la radio
     (connexion admin automatique, ver, board) avec les secondes ecoulees ; en cas d'echec,
     message en rouge et bouton "Reessayer".
@@ -729,7 +746,14 @@ VOISINS (bouton "Voisins...")
   "Region unique ({region})" : {region} = region du programme (reglages). Modeles perso (fichier
   modeles_region_perso.json) : "Enregistrer comme modele perso...", ou en appliquant un
   modele commun modifie ; jamais remplaces par une mise a jour ; "Supprimer" pour en retirer
-  un. Le dernier modele utilise est repropose.
+  un. Le dernier modele utilise est repropose. "Aucun" (aussi dans Modele de configuration) :
+  aucune commande de region envoyee, les regions deja reglees restent.
+- "Envoyer toute la configuration..." (modele de configuration) : meme boite que dans "Preparer un module" (modeles de type
+  repeteur, communs et perso). "Appliquer au repeteur" demande confirmation, puis envoie par
+  la radio les commandes du modele et celles du modele de region associe ; le terminal donne
+  a la fin les commandes refusees ou sans reponse. Un avertissement s'affiche si la radio du
+  modele differe de celle du compagnon. "set radio" ne prend effet qu'au redemarrage du
+  repeteur (bouton "Redemarrer", pas automatique).
 - Noeud inconnu dans le module actuel (pas de cle) : sa fiche cherche dans les AUTRES
   modules (leurs voisins.json) et dans les journaux radio de tous les modules (annonces
   recues). Si UNE seule cle correspond, la jonction est faite automatiquement (cle, type
@@ -806,7 +830,7 @@ TiltoCore peut envoyer les paquets radio recus par le module a un serveur d'anal
   Format identique a meshcoretomqtt.
 - Seuls les paquets bruts sont envoyes (ce que capte n'importe quel recepteur) : les
   messages prives et des canaux prives restent chiffres. Mais le serveur voit le nom et
-  la position de ton noeud, et a quelle heure ton module recoit.
+  la position de ton compagnon, et a quelle heure ton module recoit.
 - Ne fonctionne que pendant que TiltoCore tourne ET est connecte au module.
   Etat affiche dans la barre du bas et dans l'onglet (nombre de paquets envoyes).
 - Reglages enregistres dans config.json, bloc "observateur" (le mot de passe y est en clair).
@@ -857,17 +881,18 @@ VERSIONS ET MISES A JOUR
 - Librairies non testees : MettreAJour_librairies.bat (a tes risques ; Installer.bat
   pour revenir en arriere).
 
-OUTILS (bouton "Outils...", a cote de "Mon noeud...")
+OUTILS (bouton "Outils...", a cote de "Mon compagnon...")
 - Fenetre qui regroupe les outils ponctuels, un bouton par outil avec son explication.
-  "Firmware du module..." : version installee, derniere version officielle, mise a jour
+  Choisir un outil ferme cette fenetre et ouvre celle de l'outil.
+  "Firmware du compagnon..." : version installee, derniere version officielle, mise a jour
   par USB ou Bluetooth (DFU), bootloader OTAFIX. D'autres outils viendront s'y ajouter.
   (fichier tc_outils.py)
 
-MON NOEUD (bouton "Mon noeud...")
+MON COMPAGNON (bouton "Mon compagnon...")
 - Informations du module connecte : nom, type, ID, firmware et modele, batterie (tension
   et % estime pour un accu LiPo), stockage, radio, position, region, uptime, mesures radio,
   paquets, heure du noeud (ecart avec le PC), capteurs. Bouton "Actualiser".
-- Bouton "Firmware..." (fenetre Mon noeud) : compare le firmware du module a la derniere
+- Bouton "Firmware..." (fenetre Mon compagnon) : compare le firmware du module a la derniere
   version compagnon officielle de MeshCore (GitHub meshcore-dev/MeshCore) et l'installe :
   * la carte est choisie d'apres le modele annonce par le module (a verifier, liste
     complete disponible) ; firmware "compagnon Bluetooth" ;

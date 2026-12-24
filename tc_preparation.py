@@ -6,7 +6,7 @@ BOOT + RESET), flashe, puis configure le module : il est prêt à l'emploi.
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) et des autres modules (tc_firmware, tc_repeteur…) y sont
 reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.1 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -382,11 +382,12 @@ def _perso_config_raw():
         return {}
 
 
-def config_model_dialog(app, parent, select, ctype, region_labels, on_use):
+def config_model_dialog(app, parent, select, ctype, region_labels, on_use, wkey=("modele_config", "preparation"),
+                        apply_label="Utiliser cette configuration"):
     """Boîte « Modèle de configuration » (même principe que « Modèle de région ») : choisir, modifier les
     commandes et le modèle de région associé, enregistrer comme modèle perso, supprimer ;
-    « Utiliser cette configuration » appelle on_use(libellé, commandes)."""
-    wkey = ("modele_config", "preparation")
+    le bouton `apply_label` appelle on_use(libellé, commandes, libellé du modèle de région ou « Aucun »).
+    Utilisée par « Préparer un module » et par l'administration d'un répéteur."""
     if reuse_window(app, wkey):
         return
     d = tk.Toplevel(parent)
@@ -417,7 +418,7 @@ def config_model_dialog(app, parent, select, ctype, region_labels, on_use):
     ttk.Label(rf, text="Modèle de région associé :").pack(side="left")
     regvar = tk.StringVar()
     ttk.Combobox(rf, textvariable=regvar, state="readonly", width=34,
-                 values=["(aucun)"] + list(region_labels)).pack(side="left", padx=4)
+                 values=["Aucun"] + list(region_labels)).pack(side="left", padx=4)
     st = {"mods": {}, "cur": None}
 
     def load_list(sel=None):
@@ -436,7 +437,7 @@ def config_model_dialog(app, parent, select, ctype, region_labels, on_use):
         t.delete("1.0", "end")
         t.insert("1.0", "\n".join(str(c) for c in m.get("commandes") or []))
         reg = m.get("region") or ""
-        regvar.set(next((x for x in region_labels if x in (reg, reg + " (perso)")), "(aucun)"))
+        regvar.set(next((x for x in region_labels if x in (reg, reg + " (perso)")), "Aucun"))
         perso = lab.endswith(" (perso)")
         kind.configure(text="Modèle perso (modeles_config_perso.json) : jamais remplacé." if perso else
                        "Modèle commun (GitHub) : une nouvelle version publiée le remplace.")
@@ -447,7 +448,7 @@ def config_model_dialog(app, parent, select, ctype, region_labels, on_use):
 
     def region_name():
         r = regvar.get()
-        return "" if r == "(aucun)" else (r[:-8] if r.endswith(" (perso)") else r)
+        return "" if r == "Aucun" else (r[:-8] if r.endswith(" (perso)") else r)
 
     def save_perso(name=None):
         lab = st["cur"]
@@ -503,7 +504,7 @@ def config_model_dialog(app, parent, select, ctype, region_labels, on_use):
     btn_del = ttk.Button(bf, text="Supprimer", command=delete)
     btn_del.pack(side="left", padx=4)
     ttk.Button(bf, text="Annuler", command=d.destroy).pack(side="right")
-    ttk.Button(bf, text="Utiliser cette configuration", command=use).pack(side="right", padx=6)
+    ttk.Button(bf, text=apply_label, command=use).pack(side="right", padx=6)
     cb.bind("<<ComboboxSelected>>", lambda e: show(var.get()))
     load_list()
     d.grab_set()
@@ -660,8 +661,7 @@ class PrepareWindow:
         w = self.win = tk.Toplevel(app.root)
         w.title("TiltoCore — préparer un module")
         h = min(820, max(500, app.root.winfo_screenheight() - 120))
-        w.geometry(f"900x{h}")
-        w.transient(app.root)
+        w.geometry(f"900x{h}")          # pas de transient : la fenêtre principale peut passer devant
         # bas de fenêtre fixe, le reste défile (ascenseur, et défilement automatique à chaque étape)
         bot = ttk.Frame(w)
         bot.pack(side="bottom", fill="x")
@@ -996,7 +996,7 @@ class PrepareWindow:
         self.load_region_models()
         mods = self.models
         best = next((n for n in mods if f"region default {reg}" in mods[n]), None)
-        self.set_region(best or next(iter(mods), "(aucun)"))
+        self.set_region(best or next(iter(mods), "Aucun"))
 
     def load_region_models(self):
         """Modèles de région, avec les mêmes libellés que la boîte « Modèle de région » (région remplacée)."""
@@ -1047,10 +1047,10 @@ class PrepareWindow:
                 else None
             self.conf_changed(quiet=True)
             self.load_region_models()
-            if reg and reg != "(aucun)" and reg in self.models:
+            if reg and reg != "Aucun" and reg in self.models:
                 self.set_region(reg)
-            elif reg == "(aucun)":
-                self.set_region("(aucun)", [])
+            elif reg == "Aucun":
+                self.set_region("Aucun", [])
             self.update_ui()
         config_model_dialog(self.app, self.win, self.conf.get(), role_conf_type(self.role_def()), sorted(self.models),
                             use)
@@ -1343,7 +1343,7 @@ class PrepareWindow:
         hint = {"cli": "Nom, mot de passe (laissé vide : inchangé), configuration et modèle de région, puis "
                        "redémarrage du module.",
                 "usb": "Nom, heure et radio du compagnon USB.",
-                "ble": "Compagnon Bluetooth : ajoute-le d'abord (Liaison module… > Ajouter un module, code 123456) "
+                "ble": "Compagnon Bluetooth : ajoute-le d'abord (Liaison compagnon… > Ajouter un compagnon, code 123456) "
                        "et connecte-le ; nom et radio lui sont alors envoyés par Bluetooth."}[conf]
         try:
             self.btn_conf.configure(state="normal" if can_conf else "disabled")
@@ -1507,7 +1507,7 @@ class PrepareWindow:
             if d.get("famille") == "esp32":
                 msgs.append("Le module ne répond pas sur l'USB. Si c'est un compagnon Bluetooth, c'est normal : il ne "
                             "se pilote qu'en Bluetooth (rôle « Compagnon Bluetooth » ; nom et radio s'envoient une "
-                            "fois connecté par « Liaison module… »). Sinon : vierge, autre firmware, ou port occupé.")
+                            "fois connecté par « Liaison compagnon… »). Sinon : vierge, autre firmware, ou port occupé.")
                 col = "#b26b00"
             else:
                 msgs.append("Le module ne répond pas sur l'USB : vierge, autre firmware, ou port occupé par un autre "
@@ -2471,8 +2471,8 @@ class PrepareWindow:
     # ------------------------------------------------------------ compagnon Bluetooth
     def apply_ble(self):
         if not self.app.connected:
-            messagebox.showinfo("TiltoCore", "Connecte d'abord le nouveau module (Liaison module… > Ajouter un "
-                                "module).", parent=self.win)
+            messagebox.showinfo("TiltoCore", "Connecte d'abord le nouveau module (Liaison compagnon… > Ajouter un "
+                                "compagnon).", parent=self.win)
             return
         cur = (self.app.worker.mc.self_info or {}).get("name", "?") if self.app.worker.mc else "?"
         err = self.check_form()

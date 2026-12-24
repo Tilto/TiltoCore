@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-TiltoCore 1.11.0 — messages des canaux # et conversations privées d'un module MeshCore Companion
+TiltoCore 1.11.1 — messages des canaux # et conversations privées d'un module MeshCore Companion
 en Bluetooth (BLE), depuis Windows, Linux ou macOS.
 
 Fichier à lancer : Lancer.bat (Windows), lancer.sh (Linux) ou l'application TiltoCore (macOS).
@@ -201,7 +201,7 @@ DEFAULT_CONFIG = {
     "mes_repeteurs": {},           # répéteurs où je me suis connecté en admin : {clé: nom} (publiés sur la carte)
 }
 PUBLIC_KEY = "8b3387e9c5cdea6ac9e5edbaa115cd72"
-VERSION = "1.11.0"
+VERSION = "1.11.1"
 LICENCE = "Creative Commons BY-NC-SA 4.0"
 LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.fr"
 AUTEUR = "Tilto / Pascal Duc"
@@ -729,8 +729,8 @@ MACROS = [
     ("heure", "heure actuelle (hh:mm)"),
     ("jour", "jour de la semaine (lundi…)"),
     ("canal", "nom du canal où le message est envoyé"),
-    ("moi", "nom de mon nœud"),
-    ("gps", "position de mon module (latitude,longitude), ex. 50.838141,4.349876"),
+    ("moi", "nom de mon compagnon"),
+    ("gps", "position de mon compagnon (latitude,longitude), ex. 50.838141,4.349876"),
     ("user", "auteur du dernier message reçu sur ce canal"),
     ("mention", "@[auteur du dernier message reçu] : le notifie dans son appli"),
     ("message", "texte du dernier message reçu sur ce canal"),
@@ -974,9 +974,9 @@ class Macros:
         si = (self.worker.mc.self_info or {}) if self.worker.mc else {}
         lat, lon = si.get("adv_lat"), si.get("adv_lon")
         if lat is None or lon is None:
-            return "position inconnue (module non connecté)"
+            return "position inconnue (compagnon non connecté)"
         if not lat and not lon:
-            return "position non réglée sur le module"
+            return "position non réglée sur le compagnon"
         return f"{lat:.6f},{lon:.6f}"
 
     def values(self, key, canal):
@@ -1471,7 +1471,7 @@ BT_MESSAGES = {
               "de périphériques)." if IS_WIN else
               "Aucun adaptateur Bluetooth trouvé (ou service bluetooth arrêté : « sudo systemctl start bluetooth »).",
     "no_le": "L'adaptateur Bluetooth de ce PC ne gère pas le Bluetooth Low Energy (BLE) nécessaire "
-             "aux modules MeshCore.",
+             "aux compagnons MeshCore.",
     "denied": ("macOS refuse l'accès au Bluetooth : Réglages Système > Confidentialité et sécurité > Bluetooth, "
                "autorise TiltoCore (ou Terminal s'il est lancé depuis le Terminal), puis relance TiltoCore.")
               if IS_MAC else "Windows refuse l'accès au Bluetooth à TiltoCore (Paramètres > Confidentialité > Radios).",
@@ -1600,7 +1600,7 @@ class MeshWorker:
             self.post("error", text=BT_MESSAGES[st])
             self.post("scan", found=usb or None)
             return
-        self.post("status", text="Recherche des modules Bluetooth (8 s)…")
+        self.post("status", text="Recherche des compagnons Bluetooth (8 s)…")
         found = []
         try:
             res = await BleakScanner.discover(timeout=8.0, return_adv=True)
@@ -1629,7 +1629,7 @@ class MeshWorker:
             return
         self.post("scan", found=found + usb)
         n = sum(1 for f in found if f["type"] != "autre")
-        self.post("status", text=f"{n} module(s) MeshCore possible(s) trouvé(s)")
+        self.post("status", text=f"{n} compagnon(s) MeshCore possible(s) trouvé(s)")
 
     async def usb_scan(self):
         """Ports série USB (modules MeshCore branchés au PC, firmware compagnon USB)."""
@@ -1720,7 +1720,7 @@ class MeshWorker:
                         delay = 5
                     elif not ok and self.want:
                         nxt = datetime.datetime.now() + datetime.timedelta(seconds=self.RETRY_SECONDS)
-                        self.post("status", text=f"Module occupé ou hors de portée — "
+                        self.post("status", text=f"Compagnon occupé ou hors de portée — "
                                                  f"nouvel essai à {nxt:%H:%M:%S}")
                 last_bt = st
             self.wake.clear()
@@ -1869,7 +1869,7 @@ class MeshWorker:
     def _on_disconnected(self, event):
         if self.obs.client:
             asyncio.ensure_future(self.obs.stop())
-            self.obs.set_state("en attente du module")
+            self.obs.set_state("en attente du compagnon")
         log.info("Déconnexion : %s", getattr(event, "payload", None))
         self.post("link", up=False)
         if self.want:
@@ -1894,8 +1894,8 @@ class MeshWorker:
             other = read_module_json(path).get("nom") or name or mid
             log.warning("Liaison %s du profil %s : c'est le module %s (%s) qui répond — liaison oubliée",
                         address, expect, name, mid)
-            raise WrongModule(f"La liaison mémorisée pour ce profil ({address}) mène au module {other} "
-                              f"[{mid}], pas à celui-ci : elle est oubliée. Utilise « Ajouter un module… » "
+            raise WrongModule(f"La liaison mémorisée pour ce profil ({address}) mène au compagnon {other} "
+                              f"[{mid}], pas à celui-ci : elle est oubliée. Utilise « Ajouter un compagnon… » "
                               f"pour retrouver le bon.")
         forget_liaison_ailleurs(mid, address)      # une même liaison ne peut appartenir qu'à un profil
         if os.path.normcase(path) == os.path.normcase(DATA_DIR):
@@ -1969,7 +1969,7 @@ class MeshWorker:
         """Consultation sans connexion : charge les données d'un autre profil (modules/<mid>) pour relire
         ses messages. Refusé si un module est connecté (ses données doivent rester les siennes)."""
         if self.is_connected():                   # pendant une recherche (module introuvable) : permis
-            self.post("status", text="Déconnecte d'abord le module pour consulter un autre profil.")
+            self.post("status", text="Déconnecte d'abord le compagnon pour consulter un autre profil.")
             return
         path = os.path.join(MODULES_DIR, mid)
         if not os.path.isdir(path):
@@ -2031,7 +2031,7 @@ class MeshWorker:
             log.warning("Connexion impossible : %s (%s)", e, type(e).__name__)
             if IS_LINUX and ("pair" in str(e).lower() or "auth" in str(e).lower()
                              or type(e).__name__ == "BlePairingError"):
-                self.post("error", text="Appairage Bluetooth refusé : vérifie le code PIN du module "
+                self.post("error", text="Appairage Bluetooth refusé : vérifie le code PIN du compagnon "
                                         "(Réglages > MeshCore > Code PIN Bluetooth).")
             elif IS_LINUX:
                 self.retry_soon = True             # souvent : appairage du bureau qui vient de finir
@@ -2138,7 +2138,7 @@ class MeshWorker:
             return False
         if mc is None or not (getattr(mc, "self_info", None) or {}).get("public_key"):
             log.warning("Port %s : pas de réponse d'un module MeshCore compagnon", port)
-            self.post("status", text=f"{port} : pas de réponse d'un module MeshCore (firmware compagnon USB ?)")
+            self.post("status", text=f"{port} : pas de réponse d'un compagnon MeshCore (firmware compagnon USB ?)")
             try:
                 if mc is not None:
                     await mc.disconnect()
@@ -2248,7 +2248,7 @@ class MeshWorker:
         """Message privé (avec accusé de réception et nouveaux essais). Le contact est ajouté au module
         s'il n'y est pas (clé complète nécessaire)."""
         if not self.is_connected():
-            self.post("error", text="Message non envoyé : pas connecté au module")
+            self.post("error", text="Message non envoyé : pas connecté au compagnon")
             return
         key = self.remember_private(cle, name)
         try:
@@ -2291,7 +2291,7 @@ class MeshWorker:
     async def resend_private(self, m):
         """Renvoie un message privé émis resté sans accusé (ou interrompu)."""
         if not self.is_connected():
-            self.post("error", text="Pas connecté au module : renvoi impossible pour l'instant.")
+            self.post("error", text="Pas connecté au compagnon : renvoi impossible pour l'instant.")
             return
         pv = (self.cfg.get("privees") or {}).get(m["key"]) or {}
         cle, name = pv.get("cle") or m["key"][3:], pv.get("nom") or m["canal"].lstrip("✉ ")
@@ -2303,7 +2303,7 @@ class MeshWorker:
                 self.post("error", text=f"Renvoi impossible : {e}")
                 return
         if not ct:
-            self.post("error", text=f"Renvoi impossible : {name} n'est pas dans les contacts du module.")
+            self.post("error", text=f"Renvoi impossible : {name} n'est pas dans les contacts du compagnon.")
             return
         log.info("Renvoi d'un message privé à %s", name)
         await self._deliver_private(m, ct, name)
@@ -2390,7 +2390,7 @@ class MeshWorker:
     async def send_raw(self, idx, text):
         """Envoie sur le canal idx (macros &xxx remplacées). Retourne (ok, message_erreur)."""
         if not self.is_connected():
-            return False, "pas connecté au module"
+            return False, "pas connecté au compagnon"
         c0 = self.find_chan(str(idx)) or {"idx": idx, "name": ""}
         try:
             text = await self.macros.expand(text, chan_key(c0), c0["name"])
@@ -2430,7 +2430,7 @@ class MeshWorker:
         if not ok:
             self.post("error", text=f"Message non envoyé : {err}")
 
-    # ------------------------------------------------------ mon nœud
+    # ------------------------------------------------------ mon compagnon
     @staticmethod
     def battery_pct(mv):
         """Estimation pour un accu LiPo (3,3 V = vide, 4,2 V = plein)."""
@@ -2447,11 +2447,11 @@ class MeshWorker:
     async def add_contact_link(self, info):
         """Ajoute un contact au module depuis un lien (meshcore://contact/add… ou carte de visite)."""
         if not self.is_connected():
-            raise RuntimeError("module non connecté")
+            raise RuntimeError("compagnon non connecté")
         mc = self.mc
         key = info["key"]
         if mc.get_contact_by_key_prefix(key[:12]):
-            return "déjà dans les contacts du module"
+            return "déjà dans les contacts du compagnon"
         if info.get("advert"):
             r = await asyncio.wait_for(mc.commands.import_contact(info["advert"][2:]
                                                                   if info["advert"][:1] == b"\x11" else info["advert"]),
@@ -2459,14 +2459,14 @@ class MeshWorker:
             if r is None or r.type == EventType.ERROR:
                 r = await asyncio.wait_for(mc.commands.import_contact(info["advert"]), timeout=10)
             if r is None or r.type == EventType.ERROR:
-                raise RuntimeError("le module refuse cette carte de visite")
+                raise RuntimeError("le compagnon refuse cette carte de visite")
         else:
             ct = {"public_key": key, "type": int(info.get("type") or 1), "flags": 0, "out_path_len": -1,
                   "out_path": "", "out_path_hash_mode": 0, "adv_name": (info.get("name") or key[:8])[:31],
                   "last_advert": int(time.time()), "adv_lat": 0.0, "adv_lon": 0.0}
             r = await asyncio.wait_for(mc.commands.add_contact(ct), timeout=10)
             if r is None or r.type == EventType.ERROR:
-                raise RuntimeError("le module refuse d'ajouter ce contact (liste pleine ?)")
+                raise RuntimeError("le compagnon refuse d'ajouter ce contact (liste pleine ?)")
         try:
             await asyncio.wait_for(mc.ensure_contacts(follow=True), timeout=20)
         except Exception:
@@ -2479,13 +2479,13 @@ class MeshWorker:
                 n["sources"].append("contact")
         self.nb.save(force=True)
         log.info("Contact ajouté par lien : %s (%s)", info.get("name"), key[:8])
-        return "ajouté aux contacts du module"
+        return "ajouté aux contacts du compagnon"
 
     async def read_owner(self, key, name="", typ=2, logged=False):
         """Infos propriétaire d'un répéteur (owner.info). Connecté (invité ou admin) : demande binaire, passe par
         les relais ; sinon demande anonyme (voisin direct seulement). Renvoie le texte ("" si vide) ou None."""
         if not self.is_connected():
-            raise RuntimeError("module non connecté")
+            raise RuntimeError("compagnon non connecté")
         cmds = self.mc.commands
         res = None
         if logged and getattr(cmds, "req_owner_info_sync", None):
@@ -2516,7 +2516,7 @@ class MeshWorker:
         """Voisins directs d'un répéteur : [{pubkey (préfixe hex), secs_ago, snr}]. Demande binaire
         « neighbours » (liste complète) ; sinon commande texte « neighbors » (limitée à ~7 voisins)."""
         if not self.is_connected():
-            raise RuntimeError("module non connecté")
+            raise RuntimeError("compagnon non connecté")
         ct = await self.admin_contact(key, name, typ)
         fn = getattr(self.mc.commands, "fetch_all_neighbours", None)
         if fn:
@@ -2552,7 +2552,7 @@ class MeshWorker:
               "adv_lat": float(lat or 0), "adv_lon": float(lon or 0)}
         r = await asyncio.wait_for(mc.commands.add_contact(ct), timeout=10)
         if r is None or r.type == EventType.ERROR:
-            raise RuntimeError("le module refuse d'ajouter ce répéteur à ses contacts (liste pleine ?)")
+            raise RuntimeError("le compagnon refuse d'ajouter ce répéteur à ses contacts (liste pleine ?)")
         log.info("Répéteur %s ajouté aux contacts du module pour l'administration", name)
         try:
             await asyncio.wait_for(mc.ensure_contacts(follow=True), timeout=20)
@@ -2626,7 +2626,7 @@ class MeshWorker:
         rep_keys = {k: v for k, v in rep_keys.items() if k not in privs}
         if not self.is_connected():
             if not out:
-                raise RuntimeError("module non connecté")
+                raise RuntimeError("compagnon non connecté")
             return out
         pub = (si.get("public_key") or "").lower()
         own = [] if pub in privs else [(None, si.get("name") or self.my_name or "ce compagnon")]
@@ -2634,12 +2634,12 @@ class MeshWorker:
             try:
                 ev = await self.mc.commands.export_contact(key) if key else await self.mc.commands.export_contact()
                 if ev.type != EventType.CONTACT_URI:
-                    out.append((name, key or pub, "annonce indisponible (pas dans les contacts du module ?)"))
+                    out.append((name, key or pub, "annonce indisponible (pas dans les contacts du compagnon ?)"))
                     continue
                 data = json.dumps({"params": params, "links": [ev.payload["uri"]]}, separators=(",", ":"))
                 sig = await self.mc.commands.sign(hashlib.sha256(data.encode("utf-8")).digest(), timeout=15)
                 if sig.type != EventType.SIGNATURE:
-                    out.append((name, key or pub, f"signature refusée par le module ({sig.payload})"))
+                    out.append((name, key or pub, f"signature refusée par le compagnon ({sig.payload})"))
                     continue
                 body = json.dumps({"data": data, "signature": sig.payload["signature"].hex(),
                                    "publicKey": pub}).encode("utf-8")
@@ -2688,7 +2688,7 @@ class MeshWorker:
     async def admin_login(self, key, name, pwd, typ=2, lat=None, lon=None):
         """Connexion admin (ou invité si mot de passe vide). Renvoie (ok, texte)."""
         if not self.is_connected():
-            return False, "Module non connecté."
+            return False, "Compagnon non connecté."
         mc = self.mc
         ct = await self.admin_contact(key, name, typ, lat, lon)
         flt = {"pubkey_prefix": key[:12]}
@@ -2697,7 +2697,7 @@ class MeshWorker:
         try:
             r = await asyncio.wait_for(mc.commands.send_login(ct, pwd or ""), timeout=10)
             if r is None or r.type == EventType.ERROR:
-                return False, "Le module n'a pas pu envoyer la demande de connexion."
+                return False, "Le compagnon n'a pas pu envoyer la demande de connexion."
             done, _ = await asyncio.wait({ok_t, ko_t}, return_when=asyncio.FIRST_COMPLETED, timeout=42)
             ev = None
             for t in done:
@@ -2797,7 +2797,7 @@ class MeshWorker:
     async def admin_cmd(self, key, cmd, name="", typ=2):
         """Commande CLI envoyée au répéteur ; renvoie sa réponse (texte)."""
         if not self.is_connected():
-            return "Erreur : module non connecté."
+            return "Erreur : compagnon non connecté."
         locks = self.__dict__.setdefault("_admin_locks", {})
         lock = locks.setdefault(key, asyncio.Lock())
         async with lock:                       # une commande à la fois par répéteur (sinon réponses mélangées)
@@ -2811,7 +2811,7 @@ class MeshWorker:
         try:
             r = await asyncio.wait_for(mc.commands.send_cmd(ct, cmd), timeout=10)
             if r is None or r.type == EventType.ERROR:
-                return "Erreur : le module n'a pas pu envoyer la commande."
+                return "Erreur : le compagnon n'a pas pu envoyer la commande."
             ev = await waiter
             if ev is None:
                 return "Erreur : pas de réponse du répéteur (hors de portée, ou pas connecté en admin)."
@@ -2866,8 +2866,8 @@ class MeshWorker:
         "  region <nom>             région par défaut (ex. region be ; region aucune)",
         "  hash <1|2|3>             taille des identifiants de nœud dans les chemins (octets)",
         "  contacts [n]             derniers contacts (n = nombre, 20 par défaut)",
-        "  channels                 canaux du module",
-        "  reboot                   redémarrer le module",
+        "  channels                 canaux du compagnon",
+        "  reboot                   redémarrer le compagnon",
         "  cli <commande>           envoyer une commande brute au firmware",
         "Toute autre commande est transmise telle quelle au firmware (si celui-ci a une console).",
     ]
@@ -2883,12 +2883,12 @@ class MeshWorker:
         if cmd in ("help", "aide", "?"):
             return "\n".join(self.CONSOLE_HELP)
         if not self.is_connected():
-            return "Erreur : module non connecté."
+            return "Erreur : compagnon non connecté."
         mc = self.mc
         c = mc.commands
 
         def ok(r, msg):
-            return msg if r is not None else "Erreur : commande refusée par le module."
+            return msg if r is not None else "Erreur : commande refusée par le compagnon."
 
         if cmd == "info":
             si = mc.self_info or {}
@@ -2980,7 +2980,7 @@ class MeshWorker:
             if r is None:
                 return "Erreur : paramètres refusés."
             await self._q(c.send_appstart())
-            return "Paramètres radio modifiés (un redémarrage du module peut être nécessaire)."
+            return "Paramètres radio modifiés (un redémarrage du compagnon peut être nécessaire)."
         if cmd == "coords":
             if len(args) != 2:
                 return "Usage : coords <latitude> <longitude>   (ex. coords 50.61 5.49)"
@@ -3008,7 +3008,7 @@ class MeshWorker:
             return "\n".join(f"  {ch['idx']:2d}  {ch['name'] or '(vide)'}" for ch in self.channels) or "Aucun canal."
         if cmd in ("region", "région"):
             if not args:
-                return (f"Région par défaut du module : {self.default_scope or 'aucune'}\n"
+                return (f"Région par défaut du compagnon : {self.default_scope or 'aucune'}\n"
                         "Usage : region <nom>  (ex. region be)   |   region aucune")
             name = args[0].lstrip("#")
             if name.lower() in ("aucune", "none", "0", "*"):
@@ -3233,8 +3233,8 @@ class MeshWorker:
 HELP_TEXT = [
     "+OK commandes disponibles :",
     "AUTH motdepasse        s'authentifier (si un mot de passe est configure)",
-    "STATUS                 etat de la liaison avec le module",
-    "CHANNELS               liste des canaux du module (index<TAB>nom)",
+    "STATUS                 etat de la liaison avec le compagnon",
+    "CHANNELS               liste des canaux du compagnon (index<TAB>nom)",
     "CHAN numero|#nom       choisir le canal de travail (CHAN * = tous)",
     "CHAN                   afficher le canal choisi",
     "SEND texte             envoyer un message sur le canal choisi",
@@ -3684,23 +3684,23 @@ class App:
         top.pack(fill="x")
         self.dev_var = tk.StringVar(value=self.device_label())
         self.liaison_win = None
-        self.btn_liaison = ttk.Button(top, text="Liaison module…", command=lambda: LiaisonWindow.open(self))
+        self.btn_liaison = ttk.Button(top, text="Liaison compagnon…", command=lambda: LiaisonWindow.open(self))
         self.btn_liaison.pack(side="left")
         ttk.Separator(top, orient="vertical").pack(side="left", fill="y", padx=(8, 2))
-        Tooltip(self.btn_liaison, "Modules (profils) de ce PC : choisir, connecter, déconnecter, ajouter.\n"
-                                  "Le module affiché est dans le titre et en bas à gauche.")
+        Tooltip(self.btn_liaison, "Compagnons (profils) de ce PC : choisir, connecter, déconnecter, ajouter.\n"
+                                  "Le compagnon affiché est dans le titre et en bas à gauche.")
         self.conn_frame = ttk.Frame(top)          # anciens boutons de connexion (gardés, non affichés)
         self.btn_scan = ttk.Button(self.conn_frame, text="Rechercher…", command=self.on_scan)
         self.btn_connect = ttk.Button(self.conn_frame, text="Connecter", command=self.on_connect)
         self.btn_disconnect = ttk.Button(self.conn_frame, text="Déconnecter", command=self.on_disconnect)
         self.btn_view = ttk.Button(self.conn_frame, text="Consulter…", command=self.open_profiles)
-        Tooltip(self.btn_view, "Sans module connecté : relire les messages d'un autre module (profil).\n"
-                               "Chaque module a ses propres données (dossier modules\\xxxx).")
+        Tooltip(self.btn_view, "Sans compagnon connecté : relire les messages d'un autre compagnon (profil).\n"
+                               "Chaque compagnon a ses propres données (dossier modules\\xxxx).")
         self.viewing = False
         self.set_conn_buttons(False)
         ttk.Button(top, text="Voisins…", command=self.open_nb).pack(side="left", padx=(8, 2))
         ttk.Button(top, text="Radio…", command=self.open_radio).pack(side="left", padx=2)
-        ttk.Button(top, text="Mon nœud…", command=self.open_node).pack(side="left", padx=2)
+        ttk.Button(top, text="Mon compagnon…", command=self.open_node).pack(side="left", padx=2)
         ttk.Button(top, text="Outils…", command=lambda: ToolsWindow(self)).pack(side="left", padx=2)
         self.node_win = None
         self.macros_win = None
@@ -3738,11 +3738,16 @@ class App:
 
         left = ttk.Frame(body, width=200)
         ttk.Label(left, text="Canaux").pack(anchor="w")
-        self.lst = tk.Listbox(left, exportselection=False, font=(UI_FONT, 11))
-        self.lst.pack(fill="both", expand=True)
-        self.lst.bind("<<ListboxSelect>>", self.on_select)
         btns = ttk.Frame(left)
-        btns.pack(fill="x", pady=4)
+        btns.pack(side="bottom", fill="x", pady=4)        # d'abord : toujours visibles
+        lf = ttk.Frame(left)
+        lf.pack(fill="both", expand=True)
+        self.lst = tk.Listbox(lf, exportselection=False, font=(UI_FONT, 11))
+        lsb = ttk.Scrollbar(lf, command=self.lst.yview)
+        self.lst.configure(yscrollcommand=lsb.set)
+        lsb.pack(side="right", fill="y")
+        self.lst.pack(side="left", fill="both", expand=True)
+        self.lst.bind("<<ListboxSelect>>", self.on_select)
         self.btn_add = ttk.Button(btns, text="+ Canal #", command=self.on_add, state="disabled")
         self.btn_add.pack(side="left", expand=True, fill="x")
         self.btn_add_ct = ttk.Button(btns, text="+ Contact", command=self.add_contact_dialog)
@@ -3754,7 +3759,7 @@ class App:
         right = ttk.Frame(body)
         head = ttk.Frame(right)
         head.pack(fill="x")
-        self.title_var = tk.StringVar(value="Connecte-toi au module pour commencer")
+        self.title_var = tk.StringVar(value="Connecte-toi au compagnon pour commencer")
         ttk.Label(head, textvariable=self.title_var, font=(UI_FONT, 12, "bold")).pack(side="left")
         self.tri_var = tk.BooleanVar(value=bool(self.cfg.get("tri_envoi", True)))
         ttk.Checkbutton(head, text="Trier par heure d'envoi", variable=self.tri_var,
@@ -3772,14 +3777,21 @@ class App:
         self.reg_cb.pack(side="left")
         self.reg_cb.bind("<<ComboboxSelected>>", self.on_region_pick)
         Tooltip(self.reg_cb, "Région des messages que tu envoies sur ce canal (mémorisée par canal).\n"
-                             "« Par défaut » = région par défaut du module ; « Aucune région » = message relayé "
+                             "« Par défaut » = région par défaut du compagnon ; « Aucune région » = message relayé "
                              "partout.\nLes répéteurs ne relaient un message avec région que s'ils ont cette région.\n"
                              "En haut : les régions relayées par tes répéteurs (lues dans leur configuration).")
-        txt_frame = ttk.Frame(right)
+        txt_frame = self.txt_frame = ttk.Frame(right)
         txt_frame.pack(fill="both", expand=True)
-        self.txt = tk.Text(txt_frame, wrap="word", state="disabled", font=(UI_FONT, 10))
+        self.txt = tk.Text(txt_frame, wrap="word", state="disabled", font=(UI_FONT, 10), height=8)
         sb = ttk.Scrollbar(txt_frame, command=self.txt.yview)
-        self.txt.configure(yscrollcommand=sb.set)
+        self._txt_at_end = True
+
+        def txt_scroll(first, last, sb=sb):
+            sb.set(first, last)
+            self._txt_at_end = float(last) >= 0.999
+        self.txt.configure(yscrollcommand=txt_scroll)
+        # fenêtre rapetissée : si on était sur les derniers messages, on y reste
+        self.txt.bind("<Configure>", lambda e: self._txt_at_end and self.txt.see("end"), add="+")
         sb.pack(side="right", fill="y")          # d'abord : jamais poussé hors de la fenêtre
         self.txt.pack(side="left", fill="both", expand=True)
         self.txt.tag_configure("time", foreground="#888")
@@ -3833,7 +3845,8 @@ class App:
                                   cursor="hand2", font=(UI_FONT, 9, "underline"))
         self.hint_link.bind("<Button-1>", lambda ev: self.hint_add())
         bottom = self.bottom_bar = ttk.Frame(right)
-        bottom.pack(fill="x", pady=(4, 0))
+        # placée avant la zone des messages : c'est elle qui rapetisse, la saisie reste visible
+        bottom.pack(side="bottom", fill="x", pady=(4, 0), before=txt_frame)
         self.msg_var = tk.StringVar()
         self.entry_box = ttk.Entry(bottom, textvariable=self.msg_var, font=(UI_FONT, 11))
         self.entry_box.pack(side="left", fill="x", expand=True)
@@ -3958,7 +3971,7 @@ class App:
         if e.get("det"):
             return f"{name}  (détecté · {e['nb']} msg)"
         if e["orphan"]:
-            name += "  (absent du module)"
+            name += "  (absent du compagnon)"
         if self.has_unread(e["key"]):
             name = "● " + name
         return name
@@ -4089,19 +4102,19 @@ class App:
         """Explique pourquoi on ne peut pas émettre sur le canal affiché."""
         text, link = "", False
         if e and e.get("det"):
-            text = "Canal détecté à la radio : installe-le sur le module pour pouvoir y émettre."
+            text = "Canal détecté à la radio : installe-le sur le compagnon pour pouvoir y émettre."
             link = self.connected
             if not self.connected:
-                text += " (module non connecté)"
+                text += " (compagnon non connecté)"
         elif e and e.get("orphan"):
-            text = "Ce canal n'est plus sur le module : réinstalle-le pour pouvoir y émettre."
+            text = "Ce canal n'est plus sur le compagnon : réinstalle-le pour pouvoir y émettre."
         if text:
             self.hint_var.set(text)
             if link:
                 self.hint_link.pack(side="left", padx=(4, 6))
             else:
                 self.hint_link.pack_forget()
-            self.hint_bar.pack(fill="x", pady=(4, 0), before=self.bottom_bar)
+            self.hint_bar.pack(side="bottom", fill="x", pady=(4, 0), before=self.txt_frame)
         else:
             self.hint_bar.pack_forget()
 
@@ -4145,7 +4158,7 @@ class App:
                 start = self.txt.index("end-1c")
                 self.txt.insert("end", f"{when:%H:%M} ", "time")
                 if m["sortant"]:
-                    tag = f"nk{len(self.link_urls)}"            # moi : clic droit = mon nœud, paquet relayé
+                    tag = f"nk{len(self.link_urls)}"            # moi : clic droit = mon compagnon, paquet relayé
                     self.link_urls[tag] = m["de"]
                     self.txt.insert("end", m["de"], ("me", tag))
                     self.txt.tag_bind(tag, "<Button-3>", lambda ev, mm=m: self.my_menu(ev, mm) or "break")
@@ -4240,7 +4253,7 @@ class App:
             self.show_channel(e["key"])
             return
         if not self.connected:
-            messagebox.showinfo("TiltoCore", f"Le canal {name} n'est pas installé. Connecte le module pour "
+            messagebox.showinfo("TiltoCore", f"Le canal {name} n'est pas installé. Connecte le compagnon pour "
                                              "pouvoir l'ajouter.", parent=self.root)
             return
         det = next((k for k, d in self.worker.scan.snapshot().items()
@@ -4304,9 +4317,9 @@ class App:
         mnu.tk_popup(ev.x_root, ev.y_root)
 
     def my_menu(self, ev, m):
-        """Clic droit sur mon nom (message que j'ai envoyé) : mon nœud et le paquet tel que relayé."""
+        """Clic droit sur mon nom (message que j'ai envoyé) : mon compagnon et le paquet tel que relayé."""
         mnu = tk.Menu(self.root, tearoff=0)
-        mnu.add_command(label="Mon nœud… (infos, console)", command=self.open_node)
+        mnu.add_command(label="Mon compagnon… (infos, console)", command=self.open_node)
         if not (self.entry(self.cur) or {}).get("pv"):
             pk = paquets_du_message(self.worker, m)
             mnu.add_separator()
@@ -4326,8 +4339,8 @@ class App:
         self.status_var.set("Code PIN Bluetooth nécessaire pour le premier appairage")
         pin = simpledialog.askstring(
             "TiltoCore — appairage Bluetooth",
-            f"Le module {target} n'est pas encore appairé avec ce PC.\n\n"
-            "Code PIN Bluetooth du module (affiché sur son écran, ou 123456 par défaut) :",
+            f"Le compagnon {target} n'est pas encore appairé avec ce PC.\n\n"
+            "Code PIN Bluetooth du compagnon (affiché sur son écran, ou 123456 par défaut) :",
             initialvalue="123456", parent=self.root)
         pin = (pin or "").strip()
         if not pin:
@@ -4353,7 +4366,7 @@ class App:
 
     def resend(self, m):
         if not self.connected:
-            self.warn("Module non connecté : « Liaison module… » pour le connecter.")
+            self.warn("Compagnon non connecté : « Liaison compagnon… » pour le connecter.")
             return
         self.worker.submit(self.worker.resend_private(m))
 
@@ -4396,7 +4409,7 @@ class App:
                                foreground="#a15c00")
                 btn.configure(state="normal", text="Ajouter le canal")
                 return
-            btn.configure(text="Ajouter au module")
+            btn.configure(text="Ajouter au compagnon")
             try:
                 info = parse_contact_link(t)
                 if info is None and re.fullmatch(r"[0-9a-fA-F]{64}", t):
@@ -4423,7 +4436,7 @@ class App:
                                                       + (" — déjà connu de TiltoCore" if known else ""))
             btn.configure(state="normal" if self.connected else "disabled")
             if not self.connected:
-                hint.configure(text=hint.cget("text") + " (module non connecté)", foreground="#a15c00")
+                hint.configure(text=hint.cget("text") + " (compagnon non connecté)", foreground="#a15c00")
 
         def ok():
             info = dict(st["info"] or {})
@@ -4435,7 +4448,7 @@ class App:
                 return
             info["name"] = nvar.get().strip() or info.get("name") or info["key"][:8]
             btn.configure(state="disabled")
-            hint.configure(text="Ajout au module…", foreground="#555")
+            hint.configure(text="Ajout au compagnon…", foreground="#555")
             fut = self.worker.submit(self.worker.add_contact_link(info))
 
             def done(fu):
@@ -4463,7 +4476,7 @@ class App:
             fut.add_done_callback(done)
         b = ttk.Frame(f)
         b.pack(anchor="w", pady=(8, 0))
-        btn = ttk.Button(b, text="Ajouter au module", command=ok, state="disabled")
+        btn = ttk.Button(b, text="Ajouter au compagnon", command=ok, state="disabled")
         btn.pack(side="left")
         ttk.Button(b, text="Annuler", command=d.destroy).pack(side="left", padx=4)
         var.trace_add("write", parse)
@@ -4495,7 +4508,7 @@ class App:
         if not cands:
             messagebox.showinfo("TiltoCore", f"Clé de {name} inconnue : impossible de lui écrire en privé.\n\n"
                                 "Il faut avoir reçu au moins une de ses annonces (ou l'avoir dans les "
-                                "contacts du module).")
+                                "contacts du compagnon).")
             return
         n = max(cands, key=lambda n: n.get("derniere") or "")
         self.open_private(n["cle"], n.get("nom") or name)
@@ -4635,12 +4648,12 @@ class App:
             return
         self.cur = key
         if e.get("det"):
-            self.title_var.set(e["name"] + ("  — détecté à la radio, pas sur le module" if e["identified"]
+            self.title_var.set(e["name"] + ("  — détecté à la radio, pas sur le compagnon" if e["identified"]
                                             else "  — canal privé ou nom inconnu (clic droit pour le configurer)"))
         elif e.get("pv"):
             self.title_var.set(e["name"] + "  — conversation privée")
         else:
-            self.title_var.set(e["name"] + ("  (absent du module)" if e["orphan"] else ""))
+            self.title_var.set(e["name"] + ("  (absent du compagnon)" if e["orphan"] else ""))
         self.new_floor = self.cfg["lus"].get(key, 0)
         if self.cfg.get("canal") != key:
             self.cfg["canal"] = key
@@ -4653,7 +4666,7 @@ class App:
         self.focus_entry()
 
     def focus_entry(self):
-        """Focus dans la zone de saisie, SAUF si une autre fenêtre de TiltoCore a le focus (« Mon nœud »…) :
+        """Focus dans la zone de saisie, SAUF si une autre fenêtre de TiltoCore a le focus (« Mon compagnon »…) :
         sous Windows, donner le focus à la fenêtre principale la ferait repasser devant."""
         try:
             f = self.root.focus_get()
@@ -4727,7 +4740,7 @@ class App:
     def open_profiles(self):
         """Choix d'un profil (module) à consulter sans connexion."""
         if self.connected:
-            messagebox.showinfo("TiltoCore", "Déconnecte d'abord le module pour consulter un autre profil.",
+            messagebox.showinfo("TiltoCore", "Déconnecte d'abord le compagnon pour consulter un autre profil.",
                                 parent=self.root)
             return
         profs = list_module_profiles()
@@ -4741,14 +4754,14 @@ class App:
         w.title("TiltoCore — consulter un profil")
         w.transient(self.root)
         ttk.Label(w, padding=(10, 10, 10, 4), wraplength=520, justify="left", text=(
-            "Relire les messages d'un module sans le connecter. Chaque module a ses propres données "
-            "(historique, voisins, radio…). À la connexion d'un module, TiltoCore reprend automatiquement "
+            "Relire les messages d'un compagnon sans le connecter. Chaque compagnon a ses propres données "
+            "(historique, voisins, radio…). À la connexion d'un compagnon, TiltoCore reprend automatiquement "
             "ses données à lui.")).pack(anchor="w")
         f = ttk.Frame(w, padding=(10, 0, 10, 0))
         f.pack(fill="both", expand=True)
         t = ttk.Treeview(f, columns=("nom", "id", "dernier"), show="headings", height=min(10, len(profs)),
                          selectmode="browse")
-        for c, txt, wd in (("nom", "Module", 240), ("id", "Dossier", 80), ("dernier", "Dernier message", 150)):
+        for c, txt, wd in (("nom", "Compagnon", 240), ("id", "Dossier", 80), ("dernier", "Dernier message", 150)):
             t.heading(c, text=txt)
             t.column(c, width=wd, anchor="w" if c == "nom" else "center")
         cur = MODULE_INFO.get("id")
@@ -4783,13 +4796,13 @@ class App:
         if not found:
             messagebox.showwarning("TiltoCore",
                                    "Aucun appareil Bluetooth trouvé.\n\n"
-                                   "- Vérifie que le module est allumé et proche du PC.\n"
+                                   "- Vérifie que le compagnon est allumé et proche du PC.\n"
                                    "- Déconnecte-le du téléphone (coupe le Bluetooth du téléphone) : "
-                                   "un module déjà connecté n'est plus visible.\n"
+                                   "un compagnon déjà connecté n'est plus visible.\n"
                                    "- Vérifie que le Bluetooth du PC est activé.")
             return
         win = tk.Toplevel(self.root)
-        win.title("Choisir le module")
+        win.title("Choisir le compagnon")
         win.transient(self.root)
         win.grab_set()
         head = ttk.Label(win, padding=6, justify="left", wraplength=520)
@@ -4812,10 +4825,10 @@ class App:
                     lb.itemconfig("end", foreground="#888888")
             if shown:
                 lb.selection_set(0)
-            head.configure(text=("Modules MeshCore possibles :" if likely and not show_all.get() else
-                                 "Aucun appareil nommé « MeshCore » : un module dont le nom Bluetooth n'a pas "
+            head.configure(text=("Compagnons MeshCore possibles :" if likely and not show_all.get() else
+                                 "Aucun appareil nommé « MeshCore » : un compagnon dont le nom Bluetooth n'a pas "
                                  "été réglé peut s'afficher sous un autre nom (souvent « ESP32 »). Choisis-le "
-                                 "dans la liste ; si ce n'est pas un module MeshCore, la connexion échouera "
+                                 "dans la liste ; si ce n'est pas un compagnon MeshCore, la connexion échouera "
                                  "simplement." if not likely else
                                  "Tous les appareils Bluetooth à portée (en gris : sans lien apparent avec "
                                  "MeshCore) :"))
@@ -4889,12 +4902,12 @@ class App:
         self.menu.add_separator()
         if e["idx"] is None:
             can_restore = self.connected and e["name"].startswith("#")
-            self.menu.add_command(label="Remettre sur le module", command=lambda: self.restore(e),
+            self.menu.add_command(label="Remettre sur le compagnon", command=lambda: self.restore(e),
                                   state="normal" if can_restore else "disabled")
             self.menu.add_command(label="Retirer du logiciel (archiver l'historique)",
                                   command=lambda: self.forget(e))
         else:
-            self.menu.add_command(label="Supprimer du module", command=self.on_del,
+            self.menu.add_command(label="Supprimer du compagnon", command=self.on_del,
                                   state="normal" if self.connected else "disabled")
         try:
             self.menu.tk_popup(event.x_root, event.y_root)
@@ -4907,11 +4920,11 @@ class App:
     def install_channel(self, name, secret_hex=None, region=None):
         """Installe un canal sur le module (nom #…, ou nom + clé d'un lien de partage)."""
         if not self.connected:
-            self.warn("Module non connecté : « Liaison module… » pour le connecter.")
+            self.warn("Compagnon non connecté : « Liaison compagnon… » pour le connecter.")
             return False
         slot = self.free_slot()
         if slot is None:
-            messagebox.showwarning("TiltoCore", "Plus d'emplacement de canal libre sur le module.")
+            messagebox.showwarning("TiltoCore", "Plus d'emplacement de canal libre sur le compagnon.")
             return False
         key = safe_filename(name)
         # reprend dans l'historique les messages vus pendant la détection
@@ -4990,7 +5003,7 @@ class App:
             return
         slot = self.free_slot()
         if slot is None:
-            messagebox.showwarning("TiltoCore", "Plus d'emplacement de canal libre sur le module.")
+            messagebox.showwarning("TiltoCore", "Plus d'emplacement de canal libre sur le compagnon.")
             return
         self.pending_select = e["key"]
         self.worker.submit(self.worker.add_channel(e["name"], slot))
@@ -5033,9 +5046,9 @@ class App:
         if e["idx"] == 0:
             messagebox.showinfo("TiltoCore", "Le canal 0 (Public) ne peut pas être supprimé ici.")
             return
-        if not messagebox.askyesno("TiltoCore", f"Retirer {e['name']} du module ?\n\n"
+        if not messagebox.askyesno("TiltoCore", f"Retirer {e['name']} du compagnon ?\n\n"
                                                 "Son historique reste dans le logiciel "
-                                                "(affiché en gris, « absent du module »)."):
+                                                "(affiché en gris, « absent du compagnon »)."):
             return
         self.worker.submit(self.worker.remove_channel(e["idx"]))
 
@@ -5178,7 +5191,7 @@ class App:
                     pass
             self.ui_queue.put(("call", {"fn": show}))
         if not self.connected and not priv_keys_load():
-            say("module non connecté")
+            say("compagnon non connecté")
             return
         say("publication…")
         reps = dict(self.cfg.get("mes_repeteurs") or {})
@@ -5589,7 +5602,7 @@ class App:
         try:
             n = self.worker.nb.auto_link()
             if n:
-                self.status_var.set(f"{n} nœud(s) inconnu(s) relié(s) grâce aux autres modules / journaux radio")
+                self.status_var.set(f"{n} nœud(s) inconnu(s) relié(s) grâce aux autres compagnons / journaux radio")
         except Exception:
             log.exception("Jonction automatique")
         finally:
@@ -5760,7 +5773,7 @@ class App:
                 self.status_var.set(f"Consultation de {d['name']} (non connecté) — dossier modules\\{d['mid']}")
                 self.root.title(f"TiltoCore {VERSION} — consultation de {d['name']} (non connecté)  [{d['mid']}]")
             else:
-                self.status_var.set(f"Données du module {d['name']} (dossier modules\\{d['mid']})")
+                self.status_var.set(f"Données du compagnon {d['name']} (dossier modules\\{d['mid']})")
             self.liaison_refresh()
             self.root.after(3000, lambda: self.link_tick(again=False))
         elif kind == "archives_done":

@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.1 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -378,14 +378,15 @@ class FirmwareWindow:
 
     def __init__(self, app, dev, role="companion", repeater=None):
         self.app, self.dev, self.role, self.rep = app, dev, role, repeater
+        self.mot = FW_ROLES[role][2] if repeater else "compagnon"     # nom de l'appareil dans les textes
         self.rel, self.boards, self.busy = None, {}, False
         w = self.win = tk.Toplevel(app.root)
-        w.title("TiltoCore — firmware " + (f"de {repeater['name']} ({FW_ROLES[role][2]})" if repeater else "du module"))
+        w.title("TiltoCore — firmware " + (f"de {repeater['name']} ({FW_ROLES[role][2]})" if repeater else "du compagnon"))
         w.geometry("860x640")
         w.protocol("WM_DELETE_WINDOW", self.close)
         f = ttk.Frame(w, padding=10)
         f.pack(fill="both", expand=True)
-        inf = ttk.LabelFrame(f, text=FW_ROLES[role][2].capitalize() if repeater else "Module", padding=8)
+        inf = ttk.LabelFrame(f, text=FW_ROLES[role][2].capitalize() if repeater else "Compagnon", padding=8)
         inf.pack(fill="x")
         if repeater:
             self.v_inst = "?"
@@ -421,7 +422,7 @@ class FirmwareWindow:
         mf.pack(fill="x", pady=(0, 6))
         ttk.Label(mf, text="Méthode :").pack(side="left")
         ttk.Radiobutton(mf, text="USB (répéteur branché au PC)" if repeater else
-                        "USB (module branché au PC — le plus rapide)", variable=self.mode, value="usb",
+                        f"USB ({self.mot} branché au PC — le plus rapide)", variable=self.mode, value="usb",
                         command=self.update_choice).pack(side="left", padx=6)
         self.rb_ota = ttk.Radiobutton(mf, text="À distance (WiFi pour ESP32, Bluetooth pour nRF52 ; PC à proximité)"
                                       if repeater else "Bluetooth (nRF52 seulement, plus lent)",
@@ -440,7 +441,7 @@ class FirmwareWindow:
         r2.pack(fill="x", pady=(6, 0))
         self.full = tk.BooleanVar(value=False)
         self.chk_full = ttk.Checkbutton(r2, variable=self.full, command=self.update_choice, text=(
-            "Installation complète (fichier « merged » depuis 0x0 : efface les réglages et les contacts du module)"))
+            f"Installation complète (fichier « merged » depuis 0x0 : efface les réglages et les contacts du {self.mot})"))
         self.chk_full.pack(side="left")
         r3 = ttk.Frame(cf)
         r3.pack(fill="x", pady=(6, 0))
@@ -503,11 +504,11 @@ class FirmwareWindow:
                        "Une mise à jour normale garde les réglages du répéteur.\n")
             self.start_read()
         else:
-            self.write("Mise à jour par le câble USB (le plus rapide) ; un module nRF52 peut aussi être mis à jour "
+            self.write(f"Mise à jour par le câble USB (le plus rapide) ; un {self.mot} nRF52 peut aussi être mis à jour "
                        "par Bluetooth. Une mise à jour normale garde les réglages, les contacts et les canaux du "
-                       "module.\n")
+                       f"{self.mot}.\n")
             if dev.get("ver") and dev.get("model"):
-                self.rd_lbl.configure(text="✔ Infos du module déjà lues (fenêtre « Mon nœud »).", foreground="#1a7f37")
+                self.rd_lbl.configure(text=f"✔ Infos du {self.mot} déjà lues (fenêtre « Mon compagnon »).", foreground="#1a7f37")
                 self.rd_btn.configure(text="Relire")
                 self.rd_btn.pack(side="left", padx=(8, 0))
             else:
@@ -532,19 +533,19 @@ class FirmwareWindow:
         """Modèle et version du compagnon connecté (par Bluetooth)."""
         w = self.app.worker
         if not self.app.connected:
-            self.ui(lambda: self.read_done(False, "Module non connecté : impossible de lire son modèle et sa "
+            self.ui(lambda: self.read_done(False, f"{self.mot.capitalize()} non connecté : impossible de lire son modèle et sa "
                                                   "version (le flash USB reste possible en choisissant la carte)."))
             return
         try:
             info = w.submit(w.node_info()).result(60)
             d = (info or {}).get("device") or {}
-            err = None if d.get("ver") or d.get("model") else "le module n'a pas donné son modèle ni sa version"
+            err = None if d.get("ver") or d.get("model") else f"le {self.mot} n'a pas donné son modèle ni sa version"
         except Exception as e:
             d, err = {}, str(e) or "pas de réponse"
 
         def done():
             if err:
-                self.read_done(False, f"Lecture impossible ({err}). Vérifie la connexion du module, puis réessaie.")
+                self.read_done(False, f"Lecture impossible ({err}). Vérifie la connexion du {self.mot}, puis réessaie.")
                 return
             self.dev.update(d)
             self.v_inst = d.get("ver", "?")
@@ -559,7 +560,7 @@ class FirmwareWindow:
             return
         try:
             self.rd_lbl.configure(text=("⏳ Interrogation du répéteur par la radio (connexion, ver, board)… "
-                                        if self.rep else "⏳ Lecture du modèle et de la version du module… ")
+                                        if self.rep else f"⏳ Lecture du modèle et de la version du {self.mot}… ")
                                   + f"{int(time.time() - self._read_t0)} s")
             self.win.after(1000, self._read_tick)
         except tk.TclError:
@@ -569,7 +570,7 @@ class FirmwareWindow:
         self._reading = False
         try:
             if ok:
-                self.rd_lbl.configure(text=f"✔ {'Répéteur interrogé' if self.rep else 'Module lu'} "
+                self.rd_lbl.configure(text=f"✔ {'Répéteur interrogé' if self.rep else 'Compagnon lu'} "
                                            f"({int(time.time() - self._read_t0)} s).", foreground="#1a7f37")
                 self.rd_btn.pack_forget()
             else:
@@ -583,7 +584,7 @@ class FirmwareWindow:
         w, r = self.app.worker, self.rep
         if not self.app.connected:
             self.ui(lambda: (self.lbl_inst.configure(text="      Firmware installé : inconnu"),
-                             self.read_done(False, "Module non connecté : impossible d'interroger le répéteur.")))
+                             self.read_done(False, "Compagnon non connecté : impossible d'interroger le répéteur.")))
             return
         try:                                   # connexion (sans mot de passe si la clé du compagnon est connue)
             w.submit(w.admin_login(r["key"], r["name"], RepeaterAdminWindow.PASSWORDS.get(r["key"], ""),
@@ -698,7 +699,7 @@ class FirmwareWindow:
         self.boards = fw_boards(rel["assets"], FW_ROLES[self.role][1])
         latest, inst = fw_version(rel["version"]), fw_version(self.v_inst)
         if inst and latest and inst >= latest:
-            txt, col = f"Dernière version officielle : v{rel['version']} — ton module est à jour", "#1a7f37"
+            txt, col = f"Dernière version officielle : v{rel['version']} — ton {self.mot} est à jour", "#1a7f37"
         elif inst and latest:
             txt, col = f"Dernière version officielle : v{rel['version']} — mise à jour disponible", "#a15c00"
         else:
@@ -713,7 +714,7 @@ class FirmwareWindow:
             g = self.board.get()
         if g:
             self.board.set(g)
-            self.lbl_guess.configure(text="(choisie d'après le modèle du module — vérifie)")
+            self.lbl_guess.configure(text=f"(choisie d'après le modèle du {self.mot} — vérifie)")
         else:
             self.lbl_guess.configure(text="(modèle non reconnu : choisis ta carte)", foreground="#c00000")
         self.update_choice()
@@ -749,14 +750,14 @@ class FirmwareWindow:
         if not b:
             if self.otafix:
                 self.lbl_bl.configure(text=f"Dernière version : OTAFIX {self.otafix['version']}. Choisis d'abord la "
-                                           "carte du module.", foreground="#555")
+                                           f"carte du {self.mot}.", foreground="#555")
             return
         ob, ba = self.bl_assets()
         nrf = "uf2" in b and "zip" in b
         found = ""
         if self.bl_found:
             bi = self.bl_found
-            found = ("Bootloader du module : " + (f"OTAFIX {bi['otafix']}" if bi["otafix"] else
+            found = (f"Bootloader du {self.mot} : " + (f"OTAFIX {bi['otafix']}" if bi["otafix"] else
                                                   "OTAFIX (version lisible en USB)" if bi.get("probable") else
                                                   "pas OTAFIX")
                      + (f" ({bi['texte']})" if bi["texte"] else "") + ".  ")
@@ -774,7 +775,7 @@ class FirmwareWindow:
             else:
                 col = "#a15c00" if self.bl_found else "#555"
             txt = (found + f"Dernière version : OTAFIX {last} ({ob}). "
-                   + ("Méthode USB : mise à jour par copie sur le lecteur du module, puis firmware. "
+                   + (f"Méthode USB : mise à jour par copie sur le lecteur du {self.mot}, puis firmware. "
                       if self.mode.get() != "ota" else
                       "Méthode à distance : SoftDevice + bootloader par Bluetooth, puis firmware. ")
                    + "Le bootloader efface le programme : le firmware est réinstallé juste après (réglages gardés).")
@@ -800,10 +801,10 @@ class FirmwareWindow:
             if chip == "nrf":
                 self.write(f"\n{self.board.get()} est un nRF52 : la mise à jour est possible par Bluetooth "
                            "(méthode « Bluetooth »), mais elle est plus rapide et plus sûre par USB (copie sur le "
-                           "lecteur du module, quelques secondes).\n")
+                           f"lecteur du {self.mot}, quelques secondes).\n")
             elif chip == "esp":
                 self.write(f"\n{self.board.get()} est un ESP32 : pas de mise à jour par Bluetooth pour ce "
-                           "module, il faut le brancher en USB et choisir son port.\n", "warn")
+                           f"{self.mot}, il faut le brancher en USB et choisir son port.\n", "warn")
         kind, a = self.choice()
         if kind in ("ota", "dfu"):
             self.full.set(False)
@@ -816,8 +817,8 @@ class FirmwareWindow:
         where = ("à l'adresse 0x0 (complète)" if self.full.get() else "à l'adresse 0x10000 (programme seul)") \
             if kind == "esp32" else "par WiFi (point d'accès MeshCore-OTA du répéteur)" if kind == "ota" \
             else ("par Bluetooth (mode DFU du répéteur, PC à portée Bluetooth)" if self.rep else
-                  "par Bluetooth (le module passe en mode DFU ; plus lent que l'USB)") if kind == "dfu" \
-            else "par copie sur le lecteur USB du module (mode bootloader)"
+                  f"par Bluetooth (le {self.mot} passe en mode DFU ; plus lent que l'USB)") if kind == "dfu" \
+            else f"par copie sur le lecteur USB du {self.mot} (mode bootloader)"
         self.lbl_file.configure(text=f"{a['nom']}  ({a['taille'] // 1024} Ko) — {where}")
         self.cb_port.configure(state="normal" if kind == "esp32" else "disabled")
         self.btn_flash.configure(state="disabled" if self.busy else "normal")
@@ -842,12 +843,12 @@ class FirmwareWindow:
                    "4. TiltoCore envoie le firmware ; le répéteur redémarre ensuite.\n\n"
                    "Le PC doit être à portée WiFi du répéteur." + warn)
         elif kind == "dfu" and not self.rep:
-            msg = (f"Mettre à jour le module par Bluetooth avec {a['nom']} ?\n\n"
+            msg = (f"Mettre à jour le {self.mot} par Bluetooth avec {a['nom']} ?\n\n"
                    "1. TiltoCore télécharge le firmware.\n"
-                   "2. Il coupe la liaison MeshCore et fait passer le module en mode DFU Bluetooth.\n"
-                   "3. Il envoie le firmware (quelques minutes, plus lent que l'USB), puis le module redémarre "
+                   f"2. Il coupe la liaison MeshCore et fait passer le {self.mot} en mode DFU Bluetooth.\n"
+                   f"3. Il envoie le firmware (quelques minutes, plus lent que l'USB), puis le {self.mot} redémarre "
                    "et TiltoCore se reconnecte.\n\n"
-                   "Garde le module près du PC. Si l'envoi échoue, le module reste en mode DFU : relance "
+                   f"Garde le {self.mot} près du PC. Si l'envoi échoue, le {self.mot} reste en mode DFU : relance "
                    "l'installation (ou « Sortir du mode DFU »), ou passe par l'USB." + warn)
         elif kind == "dfu":
             msg = (f"Mettre à jour le répéteur {self.rep['name']} par Bluetooth avec {a['nom']} ?\n\n"
@@ -861,18 +862,18 @@ class FirmwareWindow:
         elif kind == "esp32":
             port = (self.port.get().split(" — ")[0]).strip()
             if not port:
-                messagebox.showwarning("TiltoCore", "Choisis le port USB du module.", parent=self.win)
+                messagebox.showwarning("TiltoCore", f"Choisis le port USB du {self.mot}.", parent=self.win)
                 return
-            msg = (f"Installer {a['nom']} sur le {'répéteur' if self.rep else 'module'} branché en USB ({port}) ?\n\n"
+            msg = (f"Installer {a['nom']} sur le {'répéteur' if self.rep else 'compagnon'} branché en USB ({port}) ?\n\n"
                    + ("Installation COMPLÈTE : les réglages, contacts et canaux seront effacés."
                       if self.full.get() else "Mise à jour : réglages, contacts et canaux sont gardés.")
                    + ("" if self.rep else "\n\nLa connexion Bluetooth de TiltoCore sera coupée pendant le flash.")
                    + warn)
         elif kind == "uf2":
-            msg = (f"Installer {a['nom']} par USB ?\n\n1. Branche le module au PC avec un câble USB (de données, "
+            msg = (f"Installer {a['nom']} par USB ?\n\n1. Branche le {self.mot} au PC avec un câble USB (de données, "
                    "pas seulement de charge).\n2. Après le téléchargement, appuie DEUX FOIS rapidement sur le "
-                   "bouton RESET du module : il apparaît comme une clé USB.\n3. TiltoCore y copie le firmware, "
-                   "puis le module redémarre." + warn)
+                   f"bouton RESET du {self.mot} : il apparaît comme une clé USB.\n3. TiltoCore y copie le firmware, "
+                   f"puis le {self.mot} redémarre." + warn)
         if not messagebox.askyesno("TiltoCore — firmware", msg, parent=self.win, icon="warning" if warn else "question"):
             return
         self.busy = True
@@ -911,10 +912,10 @@ class FirmwareWindow:
             elif kind == "dfu":
                 ok = self.run_dfu(data, a)
             elif kind == "uf2":
-                self.say("➜ Branche le module en USB, puis appuie DEUX FOIS rapidement sur son bouton RESET "
+                self.say(f"➜ Branche le {self.mot} en USB, puis appuie DEUX FOIS rapidement sur son bouton RESET "
                          "(environ une demi-seconde entre les deux appuis).\n"
                          "   Le voyant change (clignote ou pulse lentement) et un lecteur USB apparaît "
-                         "(RAK4631, XIAO-SENSE, T1000-E…).\nAttente du lecteur du module (2 minutes max)…\n",
+                         f"(RAK4631, XIAO-SENSE, T1000-E…).\nAttente du lecteur du {self.mot} (2 minutes max)…\n",
                          "warn")
                 t0 = time.time()
                 t_end = t0 + 120
@@ -928,7 +929,7 @@ class FirmwareWindow:
                                  "que charger).\n", "warn")
                     time.sleep(1)
                 if not drive:
-                    raise RuntimeError("lecteur du module introuvable (mode bootloader non détecté)")
+                    raise RuntimeError(f"lecteur du {self.mot} introuvable (mode bootloader non détecté)")
                 self.say(f"Lecteur trouvé : {drive} — copie du firmware…\n")
                 try:
                     shutil.copyfile(path, os.path.join(drive, a["nom"]))
@@ -949,12 +950,12 @@ class FirmwareWindow:
                     if r.returncode != 0:
                         raise RuntimeError("installation d'esptool impossible : " + (r.stderr or r.stdout)[-300:])
                 if not self.rep:
-                    self.say("Déconnexion Bluetooth du module…\n")
+                    self.say(f"Déconnexion Bluetooth du {self.mot}…\n")
                     try:
                         self.app.worker.submit(self.app.worker.stop_auto()).result(20)
                     except Exception:
                         pass
-                self.say("Module ESP32 branché en USB sur " + port + ". Si la connexion échoue : maintiens le "
+                self.say(f"{self.mot.capitalize()} ESP32 branché en USB sur " + port + ". Si la connexion échoue : maintiens le "
                          "bouton BOOT, appuie sur RESET, relâche BOOT, puis relance l'installation.\n")
                 offset = "0x0" if self.full.get() else "0x10000"
                 cmd = [py, "-m", "esptool", "--port", port, "--baud", "460800", "write_flash", offset, path]
@@ -981,7 +982,7 @@ class FirmwareWindow:
                     if IS_LINUX:
                         hint = " (Linux : ajoute-toi au groupe « dialout » : sudo usermod -aG dialout $USER, " \
                                "puis reconnecte-toi)"
-                    raise RuntimeError(f"esptool a échoué (code {rc}){hint}. Mets le module en mode "
+                    raise RuntimeError(f"esptool a échoué (code {rc}){hint}. Mets le {self.mot} en mode "
                                        "téléchargement (maintiens BOOT, appuie sur RESET, relâche BOOT) et "
                                        "réessaie ; vérifie aussi le port USB choisi")
                 ok = True
@@ -995,7 +996,7 @@ class FirmwareWindow:
                 self.btn_cancel.configure(state="disabled")
                 self.btn_dfu_out.configure(state="normal")
                 if not ok and not self.rep and kind == "dfu" and target:
-                    self.write("Reconnexion Bluetooth au module dans 20 s…\n")
+                    self.write(f"Reconnexion Bluetooth au {self.mot} dans 20 s…\n")
                     self.app.root.after(20000, lambda: self.app.worker.submit(self.app.worker.start_auto(target)))
                 if ok and self.rep:
                     self.write("\nFirmware installé. Le répéteur redémarre." + (
@@ -1003,7 +1004,7 @@ class FirmwareWindow:
                     if kind in ("ota", "dfu"):
                         self.verify_later(a)
                 elif ok:
-                    self.write("\nFirmware installé. Le module redémarre ; reconnexion Bluetooth dans 15 s.\n", "ok")
+                    self.write(f"\nFirmware installé. Le {self.mot} redémarre ; reconnexion Bluetooth dans 15 s.\n", "ok")
                     if target:
                         self.app.root.after(15000, lambda: self.app.worker.submit(self.app.worker.start_auto(target)))
             self.ui(done)
@@ -1023,7 +1024,7 @@ class FirmwareWindow:
         else:
             target = w.target
             if not target:
-                return "Erreur : adresse Bluetooth du module inconnue (connecte-le une fois)"
+                return f"Erreur : adresse Bluetooth du {self.mot} inconnue (connecte-le une fois)"
             addr = target.get("address") if isinstance(target, dict) else target
             self.say("Déconnexion de la liaison MeshCore…\n")
             try:
@@ -1031,10 +1032,10 @@ class FirmwareWindow:
             except Exception:
                 pass
             time.sleep(3)
-            self.say(f"Passage du module en mode DFU Bluetooth ({addr})…\n")
+            self.say(f"Passage du {self.mot} en mode DFU Bluetooth ({addr})…\n")
             try:
                 w.submit(dfu_buttonless(addr, self.say)).result(90)
-                res = "OK, le module redémarre en mode DFU"
+                res = f"OK, le {self.mot} redémarre en mode DFU"
             except Exception as e:
                 res = f"Erreur : {e}"
         self.say(f"Réponse : {res}\n", "err" if res.startswith("Erreur") else None)
@@ -1056,12 +1057,12 @@ class FirmwareWindow:
             self.dfu_out(w)
             return False
         if not found:
-            raise RuntimeError("aucun module en mode DFU Bluetooth trouvé : PC hors de portée Bluetooth du "
+            raise RuntimeError(f"aucun {self.mot} en mode DFU Bluetooth trouvé : PC hors de portée Bluetooth du "
                                + ("répéteur, ou « start ota » refusé (connexion admin ?)" if self.rep else
-                                  "module, ou passage en mode DFU refusé : utilise l'USB"))
+                                  f"{self.mot}, ou passage en mode DFU refusé : utilise l'USB"))
         dev, name, rssi, n = found
         self.say(f"Trouvé : {name or '?'} ({dev.address}, {rssi} dBm)"
-                 + (f" — {n} modules en mode DFU, je prends le plus proche" if n > 1 else "") + "\n", "ok")
+                 + (f" — {n} {self.mot}s en mode DFU, je prends le plus proche" if n > 1 else "") + "\n", "ok")
         log.info("DFU %s via %s %s", (self.rep or {}).get("name", "compagnon"), name, dev.address)
         last = None
         for essai in (1, 2):
@@ -1081,7 +1082,7 @@ class FirmwareWindow:
                     again = w.submit(dfu_find(45, self.say, stop)).result(90)
                     if again:
                         dev = again[0]
-        self.say(f"Échec : {last}\nSortie du mode DFU (le module relance son programme actuel s'il est "
+        self.say(f"Échec : {last}\nSortie du mode DFU (le {self.mot} relance son programme actuel s'il est "
                  "intact ; sinon il reste en mode DFU et il faut relancer l'installation)…\n", "err")
         time.sleep(2)
         self.dfu_out(w, dev)
@@ -1094,12 +1095,12 @@ class FirmwareWindow:
             if dev is None:
                 found = w.submit(dfu_find(30, self.say)).result(60)
                 if not found:
-                    self.say("Aucun module en mode DFU à portée Bluetooth : rien à faire (ou PC trop loin).\n")
+                    self.say(f"Aucun {self.mot} en mode DFU à portée Bluetooth : rien à faire (ou PC trop loin).\n")
                     return False
                 dev = found[0]
                 self.say(f"Trouvé : {found[1] or '?'} ({dev.address}). Envoi de la commande « reset »…\n")
             w.submit(dfu_reset(dev)).result(60)
-            self.say("Commande « reset » envoyée : le module quitte le mode DFU et relance son programme "
+            self.say(f"Commande « reset » envoyée : le {self.mot} quitte le mode DFU et relance son programme "
                      "actuel. Vérifie sa version dans une minute ; s'il ne répond pas, c'est que son programme "
                      "a été effacé par un envoi interrompu : il est resté en mode DFU, relance l'installation.\n", "ok")
             log.info("Sortie du mode DFU : %s", dev.address)
@@ -1160,7 +1161,7 @@ class FirmwareWindow:
         """Lit INFO_UF2.TXT sur le lecteur du module en mode bootloader USB."""
         drive = find_uf2_drive()
         if not drive:
-            self.write("\nBranche le module en USB et mets-le en mode bootloader (double appui rapide sur reset) : "
+            self.write(f"\nBranche le {self.mot} en USB et mets-le en mode bootloader (double appui rapide sur reset) : "
                        "un lecteur apparaît, puis clique à nouveau sur « Lire le bootloader (USB) ».\n")
             return
         try:
@@ -1175,7 +1176,7 @@ class FirmwareWindow:
             self.write(f"Bootloader OTAFIX {self.bl_found['otafix']} déjà installé.\n", "ok")
         else:
             self.write("Ce n'est pas le bootloader OTAFIX.\n", "err")
-        self.write("Le module est en mode bootloader : remets-le en marche (débranche-le, ou installe le "
+        self.write(f"Le {self.mot} est en mode bootloader : remets-le en marche (débranche-le, ou installe le "
                    "firmware).\n")
         self.update_choice()
 
@@ -1196,12 +1197,12 @@ class FirmwareWindow:
             if not messagebox.askyesno("TiltoCore", f"Le bootloader OTAFIX {self.bl_found['otafix']} est déjà "
                                        "installé et à jour. Le réinstaller quand même ?", parent=self.win):
                 return
-        who = f"le répéteur {self.rep['name']}" if self.rep else "le module"
+        who = f"le répéteur {self.rep['name']}" if self.rep else f"le {self.mot}"
         if remote:
             msg = (f"Installer le bootloader OTAFIX {self.otafix['version']} ({ob}) sur {who} PAR BLUETOOTH, "
                    f"puis le firmware {fwa['nom']} ?\n\n"
                    + ("1. « start ota » : le répéteur passe en mode DFU Bluetooth.\n" if self.rep else
-                      "1. TiltoCore coupe la liaison MeshCore et fait passer le module en mode DFU Bluetooth.\n") +
+                      f"1. TiltoCore coupe la liaison MeshCore et fait passer le {self.mot} en mode DFU Bluetooth.\n") +
                    "2. TiltoCore lit son bootloader ; s'il est déjà OTAFIX à jour, il passe directement au firmware.\n"
                    "3. Sinon il envoie SoftDevice + bootloader (environ 190 Ko). Le répéteur les installe puis "
                    "redémarre en mode DFU, sans programme.\n"
@@ -1212,12 +1213,12 @@ class FirmwareWindow:
         else:
             msg = (f"Installer le bootloader OTAFIX {self.otafix['version']} ({ob}) sur {who} branché en USB, "
                    f"puis le firmware {fwa['nom']} ?\n\n"
-                   "1. Mets le module en mode bootloader (double appui rapide sur reset) : un lecteur apparaît.\n"
+                   f"1. Mets le {self.mot} en mode bootloader (double appui rapide sur reset) : un lecteur apparaît.\n"
                    "2. TiltoCore lit INFO_UF2.TXT ; si OTAFIX est déjà à jour, il installe seulement le firmware.\n"
-                   "3. Sinon il copie le fichier de mise à jour du bootloader ; le module le recopie puis revient "
+                   f"3. Sinon il copie le fichier de mise à jour du bootloader ; le {self.mot} le recopie puis revient "
                    "en mode bootloader (lecteur).\n"
                    "4. TiltoCore copie ensuite le firmware.\n\n"
-                   "Ne débranche pas le module pendant l'opération. Les réglages du module sont gardés.")
+                   f"Ne débranche pas le {self.mot} pendant l'opération. Les réglages du {self.mot} sont gardés.")
         if not messagebox.askyesno("TiltoCore — bootloader", msg, parent=self.win, icon="warning"):
             return
         self.busy, self.cancel = True, False
@@ -1257,12 +1258,12 @@ class FirmwareWindow:
                 self.btn_dfu_out.configure(state="normal")
                 self.update_choice()
                 if remote and not self.rep and getattr(self.app.worker, "target", None):
-                    self.write("Reconnexion Bluetooth au module dans 20 s…\n")
+                    self.write(f"Reconnexion Bluetooth au {self.mot} dans 20 s…\n")
                     tg = self.app.worker.target
                     self.app.root.after(20000, lambda: self.app.worker.submit(self.app.worker.start_auto(tg)))
                 if ok:
                     self.write(("\nBootloader OTAFIX et firmware installés" if self.bl_done else
-                                "\nFirmware installé (bootloader OTAFIX déjà présent)") + ". Le module redémarre.\n",
+                                "\nFirmware installé (bootloader OTAFIX déjà présent)") + f". Le {self.mot} redémarre.\n",
                                "ok")
                     if self.rep and remote:
                         self.verify_later(fwa)
@@ -1296,11 +1297,11 @@ class FirmwareWindow:
             log.info("Copie UF2 %s : %s (le module a redémarré)", name, e)
 
     def run_bl_usb(self, bl, fw, bla, fwa):
-        self.say("Mets le module en mode bootloader (double appui rapide sur reset).\n"
-                 "Attente du lecteur USB du module (2 minutes max)…\n")
+        self.say(f"Mets le {self.mot} en mode bootloader (double appui rapide sur reset).\n"
+                 f"Attente du lecteur USB du {self.mot} (2 minutes max)…\n")
         drive = self.wait_drive(True, 120)
         if not drive:
-            raise RuntimeError("lecteur du module introuvable (mode bootloader non détecté)")
+            raise RuntimeError(f"lecteur du {self.mot} introuvable (mode bootloader non détecté)")
         info = self.read_info(drive)
         self.bl_found = info
         self.say(f"Lecteur {drive} — bootloader actuel : {info['texte'] or '?'}\n")
@@ -1310,11 +1311,11 @@ class FirmwareWindow:
         else:
             self.say(f"Copie de la mise à jour du bootloader ({bla['nom']})…\n")
             self.copy_uf2(drive, bla["nom"], bl)
-            self.say("Le module installe son nouveau bootloader (ne pas débrancher)…\n")
+            self.say(f"Le {self.mot} installe son nouveau bootloader (ne pas débrancher)…\n")
             self.wait_drive(False, 30)
             drive = self.wait_drive(True, 90)
             if not drive:
-                raise RuntimeError("le module n'est pas revenu en mode bootloader : refais un double appui sur "
+                raise RuntimeError(f"le {self.mot} n'est pas revenu en mode bootloader : refais un double appui sur "
                                    "reset, puis installe le firmware avec « Installer ce firmware »")
             info = self.read_info(drive)
             self.bl_found = info
@@ -1339,7 +1340,7 @@ class FirmwareWindow:
             self.dfu_out(w)
             raise
         if not found:
-            raise RuntimeError("aucun module en mode DFU Bluetooth trouvé (PC hors de portée, ou « start ota » "
+            raise RuntimeError(f"aucun {self.mot} en mode DFU Bluetooth trouvé (PC hors de portée, ou « start ota » "
                                "refusé)")
         dev, name = found[0], found[1]
         self.say(f"Trouvé : {name or '?'} ({dev.address}).\n", "ok")
@@ -1401,7 +1402,7 @@ class FirmwareWindow:
         self.btn_flash.configure(state="disabled")
         self.btn_bl.configure(state="disabled")
         self.btn_dfu_out.configure(state="disabled")
-        self.write("\nRecherche d'un module en mode DFU Bluetooth (30 s)…\n")
+        self.write(f"\nRecherche d'un {self.mot} en mode DFU Bluetooth (30 s)…\n")
 
         def run():
             try:

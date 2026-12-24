@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.1 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -99,16 +99,16 @@ class SettingsWindow:
             reg_cb.configure(values=app.region_values_prog())
         reg_cb.bind("<<ComboboxSelected>>", reg_pick)
         row(f, 0, "Région du programme", reg_cb,
-            "be à l'installation ; bouton « région … » de « Mon nœud » (en rouge si le module diffère)")
+            "be à l'installation ; bouton « région … » de « Mon compagnon » (en rouge si le compagnon diffère)")
         row(f, 1, "Identifiants des chemins", combo(f, "hash_octets", ["1", "2", "3"], 4), "octets (redémarrage)")
-        row(f, 2, "Vérifier la file du module", spin(f, "verif_messages_minutes", 0, 1440), "minutes (0 = jamais)")
+        row(f, 2, "Vérifier la file du compagnon", spin(f, "verif_messages_minutes", 0, 1440), "minutes (0 = jamais)")
         row(f, 3, "Canaux détectés", check(f, "afficher_detectes_nom", "afficher ceux dont le nom est connu (mauves)"),
             "liste principale seulement")
         row(f, 4, "", check(f, "afficher_detectes_inconnus", "afficher ceux sans nom (orange)"),
             "toujours proposés dans « + Canal # »")
         if IS_LINUX:
             row(f, 5, "Code PIN Bluetooth", entry(f, "pin_ble", 10),
-                "appairage avec le module (souvent 123456) ; vide = pas d'appairage")
+                "appairage avec le compagnon (souvent 123456) ; vide = pas d'appairage")
 
         # ---- Serveur TCP
         f = page("Serveur TCP")
@@ -142,7 +142,7 @@ class SettingsWindow:
             var = tk.BooleanVar(value=bool(oc.get(key))) if kind is bool else tk.StringVar(value=str(oc.get(key, "")))
             self.ov[key] = var
             return var
-        ttk.Checkbutton(f, text="Envoyer les paquets reçus par le module à un serveur MQTT d'analyse",
+        ttk.Checkbutton(f, text="Envoyer les paquets reçus par le compagnon à un serveur MQTT d'analyse",
                         variable=ovar("actif", bool)).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 6))
         sf = ttk.Frame(f)
         ttk.Entry(sf, textvariable=ovar("serveur"), width=30).pack(side="left")
@@ -163,7 +163,7 @@ class SettingsWindow:
         ttk.Checkbutton(pf, text="TLS", variable=ovar("tls", bool)).pack(side="left")
         ttk.Checkbutton(pf, text="statut retenu", variable=ovar("statut_retenu", bool)).pack(side="left", padx=6)
         row(f, 2, "Port / transport", pf, "souvent 443 + websockets + TLS")
-        self.auth_labels = {"jeton": "jeton signé par le module", "motdepasse": "utilisateur + mot de passe",
+        self.auth_labels = {"jeton": "jeton signé par le compagnon", "motdepasse": "utilisateur + mot de passe",
                             "aucune": "aucune"}
         av = tk.StringVar(value=self.auth_labels.get(oc.get("auth"), self.auth_labels["jeton"]))
         self.ov["auth"] = av
@@ -196,8 +196,8 @@ class SettingsWindow:
         ttk.Label(f, foreground="#888", wraplength=560, justify="left", text=(
             "Seuls les paquets radio bruts sont envoyés (ce que n'importe quel récepteur capte) : les messages "
             "privés restent chiffrés. Format compatible meshcoretomqtt / CoreScope / LetsMesh : topics "
-            "meshcore/{IATA}/{clé publique}/packets et …/status. Le jeton est signé par ton module : sa clé "
-            "privée ne le quitte jamais. Fonctionne tant que TiltoCore est connecté au module.")).grid(
+            "meshcore/{IATA}/{clé publique}/packets et …/status. Le jeton est signé par ton compagnon : sa clé "
+            "privée ne le quitte jamais. Fonctionne tant que TiltoCore est connecté au compagnon.")).grid(
             row=8, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
         # ---- Archives
@@ -406,7 +406,7 @@ class SettingsWindow:
         ttk.Label(f, foreground="#888", text=f"Python {sys.version.split()[0]}" + (f" — {libs}" if libs else "")).grid(
             row=5, column=0, sticky="w")
         ttk.Label(f, foreground="#888", text=f"Dossier : {APP_DIR}").grid(row=6, column=0, sticky="w")
-        ttk.Label(f, foreground="#888", text=f"Données du module : {DATA_DIR}"
+        ttk.Label(f, foreground="#888", text=f"Données du compagnon : {DATA_DIR}"
                   + (f"  ({MODULE_INFO.get('nom', '')})" if MODULE_INFO else "")).grid(row=7, column=0, sticky="w")
 
         b = ttk.Frame(w, padding=(8, 0, 8, 8))
@@ -465,13 +465,13 @@ class SettingsWindow:
         app.worker.poll_minutes = float(cfg.get("verif_messages_minutes") or 0)
         app.worker.radio.set_max(cfg.get("arch_radio_max", RadioLog.MAX))
         app.redraw_list()
-        nw = getattr(app, "node_win", None)                # « Mon nœud » ouvert : bouton région, couleur
+        nw = getattr(app, "node_win", None)                # « Mon compagnon » ouvert : bouton région, couleur
         if nw:
             try:
                 nw.update_presets()
                 nw.refresh()
             except Exception:
-                log.exception("Mise à jour de « Mon nœud »")
+                log.exception("Mise à jour de « Mon compagnon »")
         if app.cur and app.cur.startswith("det:") and not app.entry(app.cur):
             k = app.pick_default()
             if k:

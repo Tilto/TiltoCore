@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.1 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -327,21 +327,24 @@ class RepeaterAdminWindow:
 
         qf = ttk.LabelFrame(w, text="Actions", padding=6)
         qf.pack(fill="x", padx=8, pady=(6, 0))
-        acts = [("Synchroniser l'heure (PC)", "@heure_pc", None),
-                ("Lire l'heure", "clock", None),
-                ("Version", "ver", None),
-                ("Hash 2 octets", "set path.hash.mode 1",
-                 "Forcer le hash des chemins sur 2 octets (path.hash.mode 1) ?\n\n"
-                 "Il doit correspondre à celui utilisé par le réseau. Firmware 1.14 ou plus récent."),
-                ("Lire le hash", "get path.hash.mode", None),
-                ("Modèle de région…", None, None),
-                ("Lire les régions", "@regions", None),
-                ("Voisins…", None, "nb"),
-                ("Annonces", "@annonces", None),
-                ("Redémarrer", "reboot", "Redémarrer le répéteur ?"),
-                ("Firmware…", None, "fw")]
+        lignes = [                             # une liste par ligne de boutons (5 au maximum)
+            [("Firmware…", None, "fw"),
+             ("Envoyer toute la configuration…", None, "conf"),
+             ("Annonces", "@annonces", None)],
+            [("Modèle de région…", None, None),
+             ("Lire les régions", "@regions", None),
+             ("Voisins…", None, "nb"),
+             ("Synchroniser l'heure (PC)", "@heure_pc", None),
+             ("Lire l'heure", "clock", None)],
+            [("Hash 2 octets", "set path.hash.mode 1",
+              "Forcer le hash des chemins sur 2 octets (path.hash.mode 1) ?\n\n"
+              "Il doit correspondre à celui utilisé par le réseau. Firmware 1.14 ou plus récent."),
+             ("Lire le hash", "get path.hash.mode", None),
+             ("Version", "ver", None),
+             ("Redémarrer", "reboot", "Redémarrer le répéteur ?")]]
+        acts = [(li, co, *a) for li, lg in enumerate(lignes) for co, a in enumerate(lg)]
         self.need_admin, self.need_login = [], []      # boutons grisés tant que pas connecté (admin / invité)
-        for i, (lbl, cmd, conf) in enumerate(acts):
+        for li, co, lbl, cmd, conf in acts:
             if cmd is None and conf == "fw":
                 b = ttk.Button(qf, text=lbl, command=lambda: FirmwareWindow.open(
                     self.app, {}, role="room_server" if self.typ == 3 else "repeater",
@@ -350,17 +353,17 @@ class RepeaterAdminWindow:
                 b = ttk.Button(qf, text=lbl, command=lambda: RepeaterNeighboursWindow(
                     self.app, self.key, self.name, self.typ))
             elif cmd is None:
-                b = ttk.Button(qf, text=lbl, command=self.region_model)
+                b = ttk.Button(qf, text=lbl, command=self.config_model if conf == "conf" else self.region_model)
             else:
                 b = ttk.Button(qf, text=lbl, command=lambda c=cmd, q=conf: self.run(c, q))
-            b.grid(row=i // 5, column=i % 5, padx=2, pady=2, sticky="we")
+            b.grid(row=li, column=co, padx=2, pady=2, sticky="we")
             if conf == "nb":
                 self.need_login.append(b)              # demande binaire : invité suffit
             elif conf != "fw":
                 self.need_admin.append(b)              # commandes CLI : administrateur
         for c in range(5):
             qf.columnconfigure(c, weight=1)
-        row0 = (len(acts) + 4) // 5            # lignes sous les boutons (leur nombre peut changer)
+        row0 = len(lignes)                     # lignes sous les boutons (leur nombre peut changer)
         lp = ttk.Frame(qf)
         lp.grid(row=row0, column=0, columnspan=5, sticky="w", pady=(4, 0))
         ttk.Label(lp, text="Détection de boucle :").pack(side="left")
@@ -484,8 +487,8 @@ class RepeaterAdminWindow:
 
     def not_connected(self):
         """Module non connecté : message en rouge dans le terminal (pas de boîte bloquante)."""
-        self.write("Module non connecté : « Liaison module… » (fenêtre principale) pour le connecter.\n", "err")
-        self.app.warn("Module non connecté : « Liaison module… » pour le connecter.")
+        self.write("Compagnon non connecté : « Liaison compagnon… » (fenêtre principale) pour le connecter.\n", "err")
+        self.app.warn("Compagnon non connecté : « Liaison compagnon… » pour le connecter.")
 
     def login(self):
         if not self.app.connected:
@@ -947,6 +950,13 @@ class RepeaterAdminWindow:
     def region_model(self):
         """Modèles de région : communs (GitHub, remplacés par leur nouvelle version) et perso (jamais touchés)."""
         def apply(label, key, cmds):
+            if not cmds:                       # « Aucun »
+                self.write("Modèle de région « Aucun » : rien n'a été envoyé, les régions du répéteur restent.\n\n",
+                           "info")
+                return
+            if key.startswith("a:"):           # commandes tapées sous « Aucun », pas enregistrées
+                self.run_sequence(cmds)
+                return
             self.app.cfg["modele_region_choisi"] = key
             self.app.cfg["modele_region"] = cmds
             save_config(self.app.cfg)
@@ -954,6 +964,61 @@ class RepeaterAdminWindow:
         region_model_dialog(self.app, self.win, ("modele_region", self.key), self.region_attendue(),
                             self.app.cfg.get("modele_region_choisi"), self.default_model(), apply,
                             "Appliquer au répéteur")
+
+    def config_model(self):
+        """Modèle de configuration (la même boîte que « Préparer un module »), puis son modèle de région."""
+        reg = self.region_attendue()
+        regions = {n.replace("{region}", reg): modele_cmds(c, reg) for n, c in modeles_communs().items()}
+        regions.update({f"{n} (perso)": modele_cmds(c, reg) for n, c in modeles_perso(self.app).items()})
+
+        def apply(label, cmds, region):
+            rcmds = regions.get(region) or []
+            todo = cmds + rcmds
+            if not todo:
+                return
+            if not self.app.connected:
+                self.not_connected()
+                return
+            radio = next((c for c in cmds if re.match(r"set\s+radio\s", c)), None)
+            msg = (f"Appliquer « {label} » à {self.name} ?\n\n" + "\n".join(cmds)
+                   + (f"\n\n+ modèle de région « {region} » ({len(rcmds)} commandes)" if rcmds else "")
+                   + "\n\nLes commandes passent par la radio, une à la fois : compte quelques minutes au plus.")
+            warn = self.radio_differs(radio) if radio else ""
+            if not messagebox.askyesno("TiltoCore — modèle de configuration", msg + warn, parent=self.win,
+                                       icon="warning" if warn else "question",
+                                       default="no" if warn else "yes"):
+                return
+            self.app.cfg["modele_config_choisi"] = label
+            save_config(self.app.cfg)
+
+            def end(bad):
+                if bad:
+                    self.write(f"{len(bad)} commande(s) sur {len(todo)} sans confirmation du répéteur : "
+                               + " ; ".join(bad) + "\n", "err")
+                else:
+                    self.write(f"Les {len(todo)} commandes sont acceptées.\n", "info")
+                if radio and radio not in bad:
+                    self.write("Les réglages radio ne prennent effet qu'au redémarrage du répéteur (bouton "
+                               "« Redémarrer »).\n", "info")
+            self.run_sequence(todo, title=f"configuration « {label} »", on_end=end)
+        config_model_dialog(self.app, self.win, self.app.cfg.get("modele_config_choisi"), "repeteur", sorted(regions),
+                            apply, wkey=("modele_config", self.key), apply_label="Appliquer au répéteur")
+
+    def radio_differs(self, cmd):
+        """Avertissement si « set radio … » ne correspond pas à la radio de mon compagnon ("" sinon) : après son
+        redémarrage, le répéteur ne serait plus joignable."""
+        mc = self.app.worker.mc
+        si = (mc.self_info or {}) if mc else {}
+        try:
+            want = [float(x) for x in re.split(r"[,\s]+", cmd.split(None, 2)[2].strip())[:4]]
+            mine = [float(si[k]) for k in ("radio_freq", "radio_bw", "radio_sf", "radio_cr")]
+        except (KeyError, IndexError, TypeError, ValueError):
+            return ("\n\nATTENTION : impossible de comparer les réglages radio du modèle à ceux de ton compagnon. "
+                    "S'ils sont différents, le répéteur ne sera plus joignable après son redémarrage.")
+        if len(want) == 4 and all(abs(a - b) < 0.001 for a, b in zip(want[:3], mine[:3])):
+            return ""                          # le CR peut différer : chaque paquet annonce le sien
+        return (f"\n\nATTENTION : ton compagnon est réglé sur {', '.join(f'{x:g}' for x in mine)}, pas comme le "
+                "modèle. Après son redémarrage, le répéteur ne sera plus joignable depuis ce compagnon.")
 
     def read_regions(self):
         """Affiche l'arbre des régions du répéteur, avec flood.max.unscoped sur la ligne « * »."""
@@ -1013,8 +1078,9 @@ class RepeaterAdminWindow:
         w.submit(seq())
         log.info("Annonces 0 saut puis flood demandées au répéteur %s", self.name)
 
-    def run_sequence(self, cmds, title="modèle de région"):
-        """Envoie plusieurs commandes l'une après l'autre (attend chaque réponse)."""
+    def run_sequence(self, cmds, title="modèle de région", on_end=None):
+        """Envoie plusieurs commandes l'une après l'autre (attend chaque réponse) ; à la fin, on_end(liste des
+        commandes refusées ou sans réponse)."""
         if not self.app.connected:
             self.not_connected()
             return
@@ -1022,11 +1088,19 @@ class RepeaterAdminWindow:
         w = self.app.worker
 
         async def seq():
+            bad = []
             for c in cmds:
-                res = await w.admin_cmd(self.key, c, self.name, self.typ)
+                try:
+                    res = await w.admin_cmd(self.key, c, self.name, self.typ)
+                except Exception as e:
+                    res = f"Erreur : {e or 'pas de réponse'}"
+                if re.search(r"\berr|unknown|invalid", res, re.I):
+                    bad.append(c)
                 self.ui(lambda c=c, res=res: (self.write(f"  {c}  →  {res}\n",
                                                           "err" if res.startswith("Erreur") else None),
                                                self.learn(c, res)))
+            if on_end:
+                self.ui(lambda: on_end(bad))
             self.ui(lambda: self.write("\n"))
         w.submit(seq())
 
@@ -1063,7 +1137,7 @@ MODELE_UNIQUE = ["region put {region}", "region allowf *", "region allowf {regio
 MODELES_INTEGRES = {"Belgique Tchiniss.net": MODELE_BE, "Région unique ({region})": MODELE_UNIQUE}
 def region_model_dialog(app, parent, wkey, reg, select, default_cmds, on_apply, apply_label):
     """Boîte « Modèle de région » : choisir, modifier, enregistrer comme modèle perso, supprimer ; le bouton
-    `apply_label` appelle on_apply(libellé, "c:nom" ou "p:nom", commandes avec la région remplacée).
+    `apply_label` appelle on_apply(libellé, "c:nom", "p:nom" ou "a:Aucun", commandes avec la région remplacée).
     Utilisée par l'administration d'un répéteur et par « Préparer un module »."""
     if reuse_window(app, wkey):
         return
@@ -1091,7 +1165,7 @@ def region_model_dialog(app, parent, wkey, reg, select, default_cmds, on_apply, 
 
     def load_list(select=None):
         com, per = modeles_communs(), modeles_perso(app)
-        labels = {}
+        labels = {"Aucun": ("a", "Aucun", [], [])}       # aucune commande de région
         for n, c in com.items():
             labels[n.replace("{region}", reg)] = ("c", n, modele_cmds(c, reg), c)
         for n, c in per.items():
@@ -1103,7 +1177,8 @@ def region_model_dialog(app, parent, wkey, reg, select, default_cmds, on_apply, 
         if lab is None and want == "c:Belgique (be)":        # ancien nom du modèle belge
             lab = next((k for k, v in labels.items() if v[0] == "c" and v[3] == MODELE_BE), None)
         if lab is None:                    # par défaut : le modèle conseillé
-            lab = next((k for k, v in labels.items() if v[2] == default_cmds), None) or next(iter(labels))
+            lab = next((k for k, v in labels.items() if v[2] == default_cmds), None) or \
+                next((k for k, v in labels.items() if v[0] == "c"), "Aucun")
         var.set(lab)
         show(lab)
 
@@ -1112,7 +1187,8 @@ def region_model_dialog(app, parent, wkey, reg, select, default_cmds, on_apply, 
         st["cur"] = lab
         t.delete("1.0", "end")
         t.insert("1.0", "\n".join(cmds))
-        kind.configure(text="Modèle commun (GitHub) : une nouvelle version publiée le remplace."
+        kind.configure(text="Aucune commande de région : les régions déjà réglées sur le répéteur restent."
+                       if k == "a" else "Modèle commun (GitHub) : une nouvelle version publiée le remplace."
                        if k == "c" else "Modèle perso (modeles_region_perso.json) : jamais remplacé.")
         btn_del.configure(state="normal" if k == "p" else "disabled")
 
@@ -1120,10 +1196,12 @@ def region_model_dialog(app, parent, wkey, reg, select, default_cmds, on_apply, 
         return [x.strip() for x in t.get("1.0", "end").splitlines() if x.strip()]
 
     def save_perso(cmds, name=None):
+        if not cmds:
+            return None
         k, n, _, raw = st["labels"][st["cur"]]
         if name is None:
             name = simpledialog.askstring("TiltoCore — modèle perso", "Nom du modèle perso :",
-                                          initialvalue=n if k == "p" else f"{n.replace('{region}', reg)} — moi",
+                                          initialvalue="Mon modèle" if k == "a" else n if k == "p" else f"{n.replace('{region}', reg)} — moi",
                                           parent=d)
             name = (name or "").strip()
             if not name:
@@ -1148,19 +1226,21 @@ def region_model_dialog(app, parent, wkey, reg, select, default_cmds, on_apply, 
 
     def apply():
         cmds = text_cmds()
-        if not cmds:
-            return
         k, n, orig, _r = st["labels"][st["cur"]]
+        if not cmds and k != "a":
+            return
         if cmds != orig:                   # modifié : à garder comme modèle perso
             if k == "p":
                 save_perso(cmds, name=n)
-            elif messagebox.askyesno("TiltoCore", f"Tu as modifié le modèle commun « {st['cur']} ».\n\n"
+            elif messagebox.askyesno("TiltoCore", "Enregistrer ces commandes comme modèle perso (pour les "
+                                     "retrouver) ?" if k == "a" else
+                                     f"Tu as modifié le modèle commun « {st['cur']} ».\n\n"
                                      "L'enregistrer comme modèle perso (pour le retrouver tel quel) ?",
                                      parent=d):
                 if save_perso(cmds) is None:
                     return
         k, n, _, _r = st["labels"][st["cur"]]
-        lab = st["cur"]
+        lab = "Commandes libres" if k == "a" and cmds else st["cur"]
         d.destroy()
         on_apply(lab, f"{k}:{n}", cmds)
 
@@ -1374,7 +1454,7 @@ class RepeaterNeighboursWindow:
     def adverts(self):
         """Comme le bouton « Annonces » de la configuration : advert.zerohop, 3 s, advert (flood)."""
         if not self.app.connected:
-            self.info.configure(text="Module non connecté.", foreground="#c00000")
+            self.info.configure(text="Compagnon non connecté.", foreground="#c00000")
             return
         adm = (self.app.__dict__.get("detail_wins") or {}).get(("admin", self.key))
         try:
@@ -1425,7 +1505,7 @@ class RepeaterNeighboursWindow:
 
     def load(self):
         if not self.app.connected:
-            self.info.configure(text="Module non connecté.", foreground="#c00000")
+            self.info.configure(text="Compagnon non connecté.", foreground="#c00000")
             return
         self.btn.configure(state="disabled")
         self.t0 = time.time()

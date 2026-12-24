@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.1 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -53,7 +53,7 @@ class MqttObserver:
                          _b64url(json.dumps(payload, separators=(",", ":")).encode()))
         r = await asyncio.wait_for(self.w.mc.commands.sign(signing_input.encode("utf-8")), timeout=20)
         if r is None or r.type == EventType.ERROR:
-            raise RuntimeError(f"le module refuse de signer ({getattr(r, 'payload', '')})")
+            raise RuntimeError(f"le compagnon refuse de signer ({getattr(r, 'payload', '')})")
         sig = (r.payload or {}).get("signature", b"")
         if len(sig) != 64:
             raise RuntimeError(f"signature inattendue ({len(sig)} octets)")
@@ -88,7 +88,7 @@ class MqttObserver:
             self.set_state("à configurer (serveur et code région)")
             return
         if not self.w.is_connected():
-            self.set_state("en attente du module")
+            self.set_state("en attente du compagnon")
             return
         await self.start()
 
@@ -96,7 +96,7 @@ class MqttObserver:
         mc = self.w.mc
         self.pub = (mc.self_info or {}).get("public_key", "").upper()
         if not self.pub:
-            self.set_state("clé publique du module inconnue")
+            self.set_state("clé publique du compagnon inconnue")
             return
         try:
             d = await self.w._q(mc.commands.send_device_query())

@@ -3,7 +3,7 @@ déconnexion, ajout d'un module (recherche Bluetooth et USB).
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.1 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -25,7 +25,7 @@ class LiaisonWindow:
     Bluetooth et en USB ; à la première connexion réussie, son profil (dossier modules/xxxx) est créé et
     la façon de le joindre y est mémorisée. Aucune boîte bloquante : les messages s'affichent ici."""
 
-    COLS = (("nom", "Module", 230), ("id", "Profil", 70), ("liaison", "Liaison", 200),
+    COLS = (("nom", "Compagnon", 230), ("id", "Profil", 70), ("liaison", "Liaison", 200),
             ("etat", "État", 120), ("dernier", "Dernier message", 130))
 
     @classmethod
@@ -50,12 +50,12 @@ class LiaisonWindow:
         self.app = app
         self.found = []
         w = self.win = tk.Toplevel(app.root)
-        w.title("TiltoCore — liaison module")
+        w.title("TiltoCore — liaison compagnon")
         w.geometry("820x520")
         w.transient(app.root)
         ttk.Label(w, padding=(10, 10, 10, 4), wraplength=790, justify="left", text=(
-            "Modules déjà utilisés sur ce PC (un profil chacun : historique, voisins, réglages). Double-clic "
-            "ou « Utiliser ce module » : TiltoCore affiche ses données et s'y connecte (reconnexion "
+            "Compagnons déjà utilisés sur ce PC (un profil chacun : historique, voisins, réglages). Double-clic "
+            "ou « Utiliser ce compagnon » : TiltoCore affiche ses données et s'y connecte (reconnexion "
             "automatique). Tant qu'il n'est pas connecté, ses messages restent lisibles.")).pack(anchor="w")
         f = ttk.Frame(w, padding=(10, 0, 10, 0))
         f.pack(fill="both", expand=True)
@@ -76,23 +76,23 @@ class LiaisonWindow:
 
         bf = ttk.Frame(w, padding=(10, 6, 10, 0))
         bf.pack(fill="x")
-        self.btn_use = ttk.Button(bf, text="Utiliser ce module", command=self.use)
+        self.btn_use = ttk.Button(bf, text="Utiliser ce compagnon", command=self.use)
         self.btn_use.pack(side="left")
-        Tooltip(self.btn_use, "Affiche les données de ce module et s'y connecte.")
-        self.btn_cx = ttk.Button(bf, text="Se connecter au module", command=self.toggle)
+        Tooltip(self.btn_use, "Affiche les données de ce compagnon et s'y connecte.")
+        self.btn_cx = ttk.Button(bf, text="Se connecter au compagnon", command=self.toggle)
         self.btn_cx.pack(side="left", padx=6)
-        Tooltip(self.btn_cx, "Connexion / déconnexion physique du module affiché (son profil reste chargé).")
+        Tooltip(self.btn_cx, "Connexion / déconnexion physique du compagnon affiché (son profil reste chargé).")
         ttk.Separator(bf, orient="vertical").pack(side="left", fill="y", padx=6)
-        self.btn_add = ttk.Button(bf, text="Ajouter un module…", command=self.add_module)
+        self.btn_add = ttk.Button(bf, text="Ajouter un compagnon…", command=self.add_module)
         self.btn_add.pack(side="left")
-        Tooltip(self.btn_add, "Cherche les modules MeshCore en Bluetooth (8 s) et les ports USB.\n"
+        Tooltip(self.btn_add, "Cherche les compagnons MeshCore en Bluetooth (8 s) et les ports USB.\n"
                               "À la première connexion réussie, son profil est créé.")
         ttk.Button(bf, text="Fermer", command=w.destroy).pack(side="right")
         self.info = ttk.Label(w, padding=(10, 4, 10, 0), text="", wraplength=790, justify="left")
         self.info.pack(anchor="w")
 
         # résultats de la recherche (cachés tant qu'on n'a pas cherché)
-        self.ff = ttk.LabelFrame(w, text="Modules trouvés", padding=6)
+        self.ff = ttk.LabelFrame(w, text="Compagnons trouvés", padding=6)
         self.ftree = ttk.Treeview(self.ff, columns=("nom", "liaison", "signal"), show="headings", height=5,
                                   selectmode="browse")
         for c, t, wd in (("nom", "Nom", 330), ("liaison", "Liaison", 260), ("signal", "Signal", 90)):
@@ -106,7 +106,7 @@ class LiaisonWindow:
         self.show_all = tk.BooleanVar(value=False)
         ttk.Checkbutton(fb, text="Afficher tous les appareils Bluetooth", variable=self.show_all,
                         command=self.fill_found).pack(side="left")
-        ttk.Button(fb, text="Connecter ce module", command=self.connect_found).pack(side="right")
+        ttk.Button(fb, text="Connecter ce compagnon", command=self.connect_found).pack(side="right")
         self.refresh()
 
     # ------------------------------------------------------------ affichage
@@ -149,7 +149,7 @@ class LiaisonWindow:
         elif cur and self.tree.exists(cur):
             self.tree.selection_set(cur)
         if not self.tree.get_children():
-            self.say("Aucun module encore : clique sur « Ajouter un module… » (module allumé, proche du PC, "
+            self.say("Aucun compagnon encore : clique sur « Ajouter un compagnon… » (compagnon allumé, proche du PC, "
                      "déconnecté du téléphone — ou branché en USB).")
         self.update_buttons()
 
@@ -157,7 +157,7 @@ class LiaisonWindow:
         app = self.app
         busy = app.connected or app.worker.want
         try:
-            self.btn_cx.configure(text="Se déconnecter du module" if busy else "Se connecter au module")
+            self.btn_cx.configure(text="Se déconnecter du compagnon" if busy else "Se connecter au compagnon")
             sel = self.tree.selection()
             self.btn_use.configure(state="normal" if sel and (sel[0] != MODULE_INFO.get("id") or not busy)
                                    else "disabled")
@@ -183,7 +183,7 @@ class LiaisonWindow:
             app.cfg["appareil"] = cx.get("appareil") or target
             save_config(app.cfg)
         self.say(f"Bascule sur {mj.get('nom') or mid}" + (f" et connexion ({liaison_label(cx)})…" if target else
-                 " — liaison pas encore mémorisée : recherche du module (Bluetooth et USB)…"),
+                 " — liaison pas encore mémorisée : recherche du compagnon (Bluetooth et USB)…"),
                  "#555" if target else "#b26b00")
         self._prefer = None if target else (mj.get("nom") or "")
 
@@ -210,9 +210,9 @@ class LiaisonWindow:
         cur = row == MODULE_INFO.get("id")
         busy = app.connected or app.worker.want
         m = tk.Menu(self.win, tearoff=0)
-        m.add_command(label="Utiliser ce module", command=self.use,
+        m.add_command(label="Utiliser ce compagnon", command=self.use,
                       state="normal" if not (cur and busy) else "disabled")
-        m.add_command(label="Se déconnecter du module", command=self.toggle,
+        m.add_command(label="Se déconnecter du compagnon", command=self.toggle,
                       state="normal" if cur and busy else "disabled")
         m.add_separator()
         m.add_command(label="Supprimer ce profil…", command=lambda: self.delete_profile(row),
@@ -224,7 +224,7 @@ class LiaisonWindow:
         """Retire un profil de la liste : son dossier modules/<id> est déplacé dans modules_supprimes/
         (rien n'est effacé ; on peut le remettre dans modules/ à la main)."""
         if mid == MODULE_INFO.get("id"):
-            self.say("Ce profil est affiché : bascule d'abord sur un autre module pour le supprimer.", "#b26b00")
+            self.say("Ce profil est affiché : bascule d'abord sur un autre compagnon pour le supprimer.", "#b26b00")
             return
         src = os.path.join(MODULES_DIR, mid)
         nom = read_module_json(src).get("nom") or mid
@@ -248,7 +248,7 @@ class LiaisonWindow:
         cx = MODULE_INFO.get("connexion") or {}
         target = cx.get("adresse") or self.app.cfg.get("adresse")
         if not target:
-            self.say("Ce profil ne sait pas encore comment joindre son module : « Ajouter un module… ».",
+            self.say("Ce profil ne sait pas encore comment joindre son compagnon : « Ajouter un compagnon… ».",
                      "#b26b00")
             return
         self.app.cfg["adresse"] = target
@@ -260,13 +260,13 @@ class LiaisonWindow:
 
     def toggle(self):
         if self.app.connected or self.app.worker.want:
-            self.say("Déconnexion du module (son profil reste affiché)…")
+            self.say("Déconnexion du compagnon (son profil reste affiché)…")
             self.app.on_disconnect()
         else:
             self.connect_current()
 
     def add_module(self):
-        self.say("Recherche des modules : Bluetooth (8 s) et ports USB…")
+        self.say("Recherche des compagnons : Bluetooth (8 s) et ports USB…")
         self.btn_add.configure(state="disabled")
         self._prefer = None
         self.app.worker.submit(self.app.worker.scan_all())
@@ -278,7 +278,7 @@ class LiaisonWindow:
             return
         self.found = found or []
         if not self.found:
-            self.say("Aucun module trouvé. Vérifie qu'il est allumé et proche du PC, déconnecté du téléphone "
+            self.say("Aucun compagnon trouvé. Vérifie qu'il est allumé et proche du PC, déconnecté du téléphone "
                      "(coupe le Bluetooth du téléphone), que le Bluetooth du PC est activé — ou branche-le en "
                      "USB puis recommence.", "#c00000")
             self.ff.pack_forget()
@@ -287,7 +287,7 @@ class LiaisonWindow:
         self.show_all.set(not likely)
         self.ff.pack(fill="both", expand=True, padx=10, pady=(6, 10))
         self.fill_found()
-        self.say(f"{len(likely)} module(s) MeshCore possible(s). Double-clic ou « Connecter ce module » : "
+        self.say(f"{len(likely)} compagnon(s) MeshCore possible(s). Double-clic ou « Connecter ce compagnon » : "
                  "à la première connexion, son profil est créé.", "#1a7f37" if likely else "#b26b00")
 
     def fill_found(self):
@@ -323,7 +323,7 @@ class LiaisonWindow:
         app.cfg["appareil"] = x.get("nom") or target
         save_config(app.cfg)
         self.say(f"Connexion à {x.get('nom') or target} ({liaison_label({'adresse': target})})… "
-                 "Son profil apparaîtra dans la liste dès que le module répond.")
+                 "Son profil apparaîtra dans la liste dès que le compagnon répond.")
 
         async def seq():
             if wk.want or wk.is_connected():

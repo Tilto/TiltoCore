@@ -3,14 +3,14 @@ paquets radio, notes, positions (PC, distances), bulles d'aide (Tooltip), liens 
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.1 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
 
 
 class MacrosWindow:
-    """Liste des macros &xxx utilisables dans les messages (double-clic = insérer)."""
+    """Liste des macros &xxx utilisables dans les messages (clic = insérer sa valeur)."""
 
     def __init__(self, app):
         self.app = app
@@ -21,7 +21,7 @@ class MacrosWindow:
         ttk.Label(w, padding=(8, 8, 8, 2), justify="left", wraplength=860, text=(
             "Écris une macro dans un message (ex. « Salut &user, météo : &meteo ») : elle est remplacée par "
             "sa valeur au moment de l'envoi, y compris pour les messages envoyés par le serveur TCP. "
-            "Double-clic sur une macro pour l'insérer dans la zone de saisie.")).pack(anchor="w")
+            "Clic sur une macro ci-dessous : sa valeur actuelle est insérée directement dans la zone de saisie.")).pack(anchor="w")
         fr = ttk.Frame(w, padding=(8, 4))
         fr.pack(fill="both", expand=True)
         self.tree = ttk.Treeview(fr, columns=("m", "d", "v"), show="headings", height=11)
@@ -32,7 +32,9 @@ class MacrosWindow:
         sb.pack(side="right", fill="y")          # d'abord : jamais poussé hors de la fenêtre
         self.tree.pack(side="left", fill="both", expand=True)
         self.tree.configure(yscrollcommand=sb.set)
-        self.tree.bind("<Double-Button-1>", self.insert)
+        self.meteo_txt = ""          # météo reçue (vide tant qu'elle n'est pas arrivée)
+        self.tree.bind("<Button-1>", self.insert)
+        self.tree.bind("<Double-Button-1>", lambda e: "break")    # double-clic : une seule insertion
         self.ctx_var = tk.StringVar()
         ttk.Label(w, textvariable=self.ctx_var, foreground="#777", padding=(8, 0)).pack(anchor="w")
 
@@ -58,7 +60,8 @@ class MacrosWindow:
         key = app.cur if e and not e.get("det") else None
         canal = e["name"] if e else ""
         vals = app.worker.macros.values(key, canal)
-        vals["meteo"] = "(calculée à l'envoi)"
+        self.meteo_txt = ""
+        vals["meteo"] = "(recherche en cours…)"
         self.tree.delete(*self.tree.get_children())
         for name, desc in MACROS:
             self.tree.insert("", "end", iid=name, values=(f"&{name}", desc, vals.get(name) or "—"))
@@ -75,17 +78,32 @@ class MacrosWindow:
             fut.add_done_callback(done)
 
     def show_meteo(self, txt):
+        self.meteo_txt = "" if txt.startswith("météo ") else txt     # « météo indisponible / non configurée »
         if self.win.winfo_exists() and self.tree.exists("meteo"):
             self.tree.set("meteo", "v", txt)
 
-    def insert(self, _evt=None):
-        sel = self.tree.selection()
-        if not sel:
+    def insert(self, evt):
+        """Clic sur une macro : insère sa valeur du moment (canal affiché) dans la zone de saisie."""
+        name = self.tree.identify_row(evt.y)
+        if not name or self.tree.identify_region(evt.x, evt.y) != "cell":
             return
-        box = self.app.entry_box
+        app = self.app
+        e = app.entry(app.cur) if app.cur else None
+        canal = e["name"] if e else ""
+        if name == "meteo":
+            val = self.meteo_txt
+        else:
+            val = app.worker.macros.values(app.cur if e and not e.get("det") else None, canal).get(name) or ""
+            self.tree.set(name, "v", val or "—")
+        val = " ".join(val.split())              # la zone de saisie n'a qu'une ligne
+        if not val or (name == "gps" and val.startswith("position ")):
+            self.ctx_var.set(f"&{name} : pas de valeur pour l'instant, rien n'a été inséré.")
+            return
+        self.ctx_var.set(f"Valeurs pour le canal affiché : {canal}" if canal else "Aucun canal affiché.")
+        box = app.entry_box
         pos = box.index("insert")
         before = box.get()[:pos]
-        txt = ("" if not before or before.endswith(" ") else " ") + f"&{sel[0]} "
+        txt = ("" if not before or before.endswith(" ") else " ") + val + " "
         box.insert(pos, txt)
         box.icursor(pos + len(txt))
         self.app.root.lift()
@@ -188,7 +206,7 @@ class DetectedInfoWindow:
         msgs = d.get("messages") or []
         last = msgs[-1] if msgs else None
         rows = [
-            ("Sur le module", "non"),
+            ("Sur le compagnon", "non"),
             ("Hash du canal", f"{d.get('hash', '?')}  (identifiant visible dans les paquets radio)"),
             ("Messages captés", str(d.get("nb", 0))),
             ("Premier / dernier", f"{d.get('premier', '—')}  →  {d.get('dernier', '—')}"),
@@ -281,11 +299,11 @@ class InfoWindow:
         rows = [
             ("Nom", name),
             ("Type", channel_type(name, self.secret)),
-            ("Sur le module", f"oui, emplacement {e['idx']}" if e["idx"] is not None else
-             ("non (absent du module)" if app.channels_loaded else "inconnu (liste des canaux pas encore lue)")),
-            ("Clé (hex)", self.secret or "inconnue (canal privé absent du module)"),
+            ("Sur le compagnon", f"oui, emplacement {e['idx']}" if e["idx"] is not None else
+             ("non (absent du compagnon)" if app.channels_loaded else "inconnu (liste des canaux pas encore lue)")),
+            ("Clé (hex)", self.secret or "inconnue (canal privé absent du compagnon)"),
             ("Hash du canal", f"{chash}  (identifiant visible dans les paquets radio)"),
-            ("Région du module", scope or "aucune (non configurée ou non disponible)"),
+            ("Région du compagnon", scope or "aucune (non configurée ou non disponible)"),
             ("Messages", f"{len(msgs)}  ({len(recus)} reçus, {len(emis)} émis)"),
             ("Période", f"{dates[0]:%d/%m/%Y %H:%M}  →  {dates[-1]:%d/%m/%Y %H:%M}" if dates else "—"),
             ("Expéditeurs", str(len(senders))),
@@ -787,11 +805,11 @@ class AddChannelDialog:
 
         b = ttk.Frame(f)
         b.pack(fill="x", pady=(8, 0))
-        self.btn_install = ttk.Button(b, text="Installer sur le module", command=self.install, state="disabled")
+        self.btn_install = ttk.Button(b, text="Installer sur le compagnon", command=self.install, state="disabled")
         self.btn_install.pack(side="left")
         self.btn_list = ttk.Button(b, text="Ajouter à la liste", command=self.add_to_list, state="disabled")
         self.btn_list.pack(side="left", padx=(6, 0))
-        Tooltip(self.btn_list, "Ajoute ce nom # aux noms à essayer (noms_canaux.json) SANS l'installer sur le module : "
+        Tooltip(self.btn_list, "Ajoute ce nom # aux noms à essayer (noms_canaux.json) SANS l'installer sur le compagnon : "
                                "ses messages captés à la radio seront décodés. Les canaux inconnus déjà captés "
                                "sont revérifiés avec ce nom.")
         self.btn_unignore = ttk.Button(b, text="Ne plus refuser", command=self.unignore, state="disabled")
@@ -869,7 +887,7 @@ class AddChannelDialog:
             self.lst.itemconfig(0, foreground="#999999")
         mine = [c["name"] for c in self.app.visible_channels() if c.get("name") and q and q in c["name"].lower()]
         if mine:                         # déjà installé sur le module
-            self.lst.insert(0, "Déjà sur le module : " + ", ".join(mine))
+            self.lst.insert(0, "Déjà sur le compagnon : " + ", ".join(mine))
             self.lst.itemconfig(0, foreground="#1a7f37")
             self.items.insert(0, ("mod", "", {}))
 
@@ -943,7 +961,7 @@ class AddChannelDialog:
                     if unknown else "Aucun canal inconnu capté en attente pour l'instant. ")
                    + "S'il est utilisé près de toi, ses messages seront décodés dès qu'ils seront captés.")
         res = (f"{name} était déjà dans la liste des noms (noms_canaux.json).\n\n" if had else
-               f"{name} ajouté à la liste des noms (noms_canaux.json), sans l'installer sur le module.\n\n") + res
+               f"{name} ajouté à la liste des noms (noms_canaux.json), sans l'installer sur le compagnon.\n\n") + res
         log.info("Ajouter à la liste : %s (%s)", name, "identifie " + ", ".join(found) if found else "aucun inconnu")
         self.app.redraw_list()
         self.fill()
@@ -1027,7 +1045,7 @@ class AddChannelDialog:
                                            parent=self.win):
                     return
         if any(c["name"] == name for c in self.app.visible_channels()):
-            messagebox.showinfo("TiltoCore", f"{name} est déjà sur le module.", parent=self.win)
+            messagebox.showinfo("TiltoCore", f"{name} est déjà sur le compagnon.", parent=self.win)
             return
         if self.app.install_channel(name, secret, region):
             self.win.destroy()
@@ -1200,10 +1218,10 @@ class PathWindow:
                 typ = "plusieurs nœuds possibles"
             else:
                 fn = foreign_names(hid)              # inconnu ici : connu par un autre module ?
-                name, typ = (" / ".join(fn[:3]), "autre module") if fn else ("(inconnu)", "")
+                name, typ = (" / ".join(fn[:3]), "autre compagnon") if fn else ("(inconnu)", "")
             info = ""
             if i == len(hops):
-                info = "dernier saut → ton module"
+                info = "dernier saut → ton compagnon"
                 if m.get("snr") is not None:
                     info += f" (SNR {m['snr']:g}" + (f", RSSI {m['rssi']}" if m.get("rssi") is not None else "") + ")"
             self.hop_names[str(i)] = name if name != "(inconnu)" else f"relais {hid}"
@@ -1211,7 +1229,7 @@ class PathWindow:
         si = (app.worker.mc.self_info or {}) if app.worker.mc else {}
         points.append((float(si["adv_lat"]), float(si["adv_lon"]))
                       if si.get("adv_lat") and si.get("adv_lon") else None)
-        rows.append(("me", ("", "", f"{app.my_name}  (ton module)", "", "")))
+        rows.append(("me", ("", "", f"{app.my_name}  (ton compagnon)", "", "")))
         # distances à vol d'oiseau entre étapes successives dont la position est connue
         # (un nœud sans position est sauté : distance depuis la dernière position connue, marquée *)
         total, last, jumped = 0.0, None, False
@@ -1236,7 +1254,7 @@ class PathWindow:
             if jumped:
                 lines.append("* depuis la dernière position connue (nœud intermédiaire sans position)")
         if points[0] and points[-1]:
-            lines.append(f"Expéditeur → ton module en ligne droite : {fmt_km(distance_km(points[0], points[-1]))}")
+            lines.append(f"Expéditeur → ton compagnon en ligne droite : {fmt_km(distance_km(points[0], points[-1]))}")
         if not lines:
             lines.append("Distances : pas assez de positions connues (nœuds sans position publiée).")
         ttk.Label(f, text="\n".join(lines), font=(UI_FONT, 9, "bold")).pack(anchor="w", pady=(6, 0))
@@ -1393,7 +1411,7 @@ class RadioWindow:
             t.tag_configure(f"t{typ}", foreground=color)
         t.bind("<Double-1>", self.details)
         ttk.Label(w, foreground="#888", padding=(8, 0, 8, 6), text=(
-            "Tous les paquets captés par ton module (y compris les copies relayées). Seuls les canaux connus "
+            "Tous les paquets captés par ton compagnon (y compris les copies relayées). Seuls les canaux connus "
             "sont déchiffrés ; les messages privés restent chiffrés. Double-clic : détail complet et "
             "paquet brut. Durée de conservation : Réglages > Archives.")).pack(anchor="w")
         self.recs = {}

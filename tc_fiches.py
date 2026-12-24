@@ -1,8 +1,8 @@
-"""TiltoCore — Fiches et fenêtres de détail : fiche d'un nœud (NodeInfoWindow), voisins, mon nœud, relais d'un émetteur.
+"""TiltoCore — Fiches et fenêtres de détail : fiche d'un nœud (NodeInfoWindow), voisins, mon compagnon, relais d'un émetteur.
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.1 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -185,7 +185,7 @@ class SenderRelaysWindow:
                 names = nb.names_for(h)
             if not names:                            # plusieurs possibilités ailleurs
                 fn = foreign_names(h)
-                names = [x + " (autre module)" for x in fn]
+                names = [x + " (autre compagnon)" for x in fn]
             nm = " / ".join(names[:3]) + (f" (+{len(names) - 3})" if len(names) > 3 else "") if names else "(inconnu)"
             self.names[h] = nm if names else f"relais {h}"
             t.insert("", "end", iid=h, values=(h, nm, n, f"{100 * n / total:.0f}" if total else "",
@@ -307,7 +307,7 @@ class RepeaterSendersWindow:
             elif rows:
                 info.configure(text=f"Aucun émetteur ne l'a eu en 1er saut ({len(rows)} passent par lui plus loin "
                                     "dans le chemin). Normal pour un répéteur qui relaie surtout vers toi, "
-                                    "comme ton propre répéteur : il est le dernier relais avant ton module.")
+                                    "comme ton propre répéteur : il est le dernier relais avant ton compagnon.")
             else:
                 info.configure(text="Aucun message de canal reçu par ce répéteur pour l'instant.")
         ttk.Checkbutton(bot, text="Afficher aussi les messages où il n'est pas le 1er saut", variable=allv,
@@ -505,7 +505,7 @@ class NodeInfoWindow:
         if n.get("sauts_min") is not None:
             sauts.append(f"minimum : {n['sauts_min']}")
         if n.get("sauts_route") is not None:
-            sauts.append(f"route du module : {n['sauts_route']}")
+            sauts.append(f"route du compagnon : {n['sauts_route']}")
         rows = [("Nom", name)]
         if n.get("anciens_noms"):
             rows.append(("Anciens noms", ", ".join(n["anciens_noms"])))
@@ -666,18 +666,14 @@ class NodeInfoWindow:
             Tooltip(bb, "Liste les nœuds dont les messages passent EN PREMIER par ce répéteur (il les a reçus "
                         "en direct).\nCelui qui revient le plus est souvent son propriétaire ou son voisin.")
             if key and typ in (2, 3):
-                bb = ttk.Button(rbf, text="Configuration (admin)…",
+                for x in left.grid_slaves(row=0):        # en haut, sur la ligne du nom, à droite
+                    x.grid_configure(sticky="w")
+                bb = ttk.Button(left, text="Configuration (admin)…",
                                 command=lambda: open_repeater_admin(app, key, name, typ))
-                bb.pack(side="left", padx=(6, 0))
+                bb.grid(row=0, column=1, sticky="e", padx=6)
                 Tooltip(bb, "Configuration à distance par la radio : heure, régions, voisins, annonces, nom, "
                             "position, propriétaire, terminal CLI.\nCertaines lectures marchent sans mot de "
                             "passe ; les réglages demandent la connexion admin.")
-                bb = ttk.Button(rbf, text="Firmware…", command=lambda: FirmwareWindow.open(
-                    app, {}, role="room_server" if typ == 3 else "repeater",
-                    repeater={"key": key, "name": name, "typ": typ}))
-                bb.pack(side="left", padx=(6, 0))
-                Tooltip(bb, "Version installée, dernière version disponible et mise à jour du firmware de ce "
-                            "répéteur (sans fil par OTA, ou par USB).")
             if key and typ == 3:
                 bb = ttk.Button(rbf, text="Message privé…", command=lambda: app.open_private(key, name))
                 bb.pack(side="left", padx=(6, 0))
@@ -695,7 +691,7 @@ class NodeInfoWindow:
                 bb = ttk.Button(cbf, text="Firmware…", command=lambda: open_own_firmware(app))
                 bb.pack(side="left", padx=(6, 0))
                 Tooltip(bb, "Version installée, dernière version disponible et mise à jour du firmware "
-                            "de ton module.")
+                            "de ton compagnon.")
             elif key:
                 bb = ttk.Button(cbf, text="Message privé…", command=lambda: app.open_private(key, name))
                 bb.pack(side="left", padx=(6, 0))
@@ -714,12 +710,12 @@ class NodeInfoWindow:
         if not key:                            # nœud sans clé : chercher dans les autres modules / la radio
             pre = direct_id if direct_id and not direct_id.startswith("nom:") else None
             found = foreign_lookup(name if name not in ("?", direct_id) else None, pre)[:5]
-            xf = ttk.LabelFrame(left, text="Trouvé ailleurs (autres modules, journaux radio)", padding=6)
+            xf = ttk.LabelFrame(left, text="Trouvé ailleurs (autres compagnons, journaux radio)", padding=6)
             xf.grid(row=r + 2, column=0, columnspan=2, sticky="we", pady=(8, 0))
             if len([it for it in found if it["cle"]]) > 1:
                 ttk.Label(xf, foreground="#a15c00", text="Plusieurs nœuds correspondent : choisis le bon.").pack(anchor="w")
             if not found:
-                ttk.Label(xf, foreground="#777", text="Rien trouvé : aucun autre module ni journal radio ne "
+                ttk.Label(xf, foreground="#777", text="Rien trouvé : aucun autre compagnon ni journal radio ne "
                                                       "connaît ce nœud.").pack(anchor="w")
             for it in found:
                 line = ttk.Frame(xf)
@@ -727,12 +723,12 @@ class NodeInfoWindow:
                 pos = f", position {it['lat']:.5f},{it['lon']:.5f}" if it.get("lat") and it.get("lon") else ""
                 SelLabel(line, wraplength=520, text=(
                     f"{it['nom'] or '(sans nom)'} — {NODE_TYPES.get(it['type'], 'type inconnu')}{pos}\n"
-                    f"clé {it['cle'][:16]}… — module {it['module']} ({it['source']}), vu le {it['derniere'][:16]}")
+                    f"clé {it['cle'][:16]}… — compagnon {it['module']} ({it['source']}), vu le {it['derniere'][:16]}")
                          ).pack(side="left")
                 if it["cle"]:
-                    bb = ttk.Button(line, text="Reprendre dans ce module", command=lambda it=it: self.import_foreign(it))
+                    bb = ttk.Button(line, text="Reprendre dans ce compagnon", command=lambda it=it: self.import_foreign(it))
                     bb.pack(side="right", padx=4)
-                    Tooltip(bb, "Copie la clé, le nom, le type et la position trouvés dans la liste de ce module.")
+                    Tooltip(bb, "Copie la clé, le nom, le type et la position trouvés dans la liste de ce compagnon.")
         if not self.url:
             b1.configure(state="disabled")
             b2.configure(state="disabled")
@@ -818,10 +814,10 @@ class NeighboursWindow:
         self.info = tk.StringVar()
         ttk.Button(top, text="Fermer", command=self.close).pack(side="right")
         ttk.Button(top, text="Effacer la liste", command=self.clear).pack(side="right", padx=4)
-        ttk.Button(top, text="Lire les contacts du module", command=self.read_contacts).pack(side="right")
+        ttk.Button(top, text="Lire les contacts du compagnon", command=self.read_contacts).pack(side="right")
         b0 = ttk.Button(top, text="M'annoncer", command=self.advert_both)
         b0.pack(side="right", padx=(0, 12))
-        Tooltip(b0, "Envoie l'annonce de ton module aux voisins directs (0 saut, pas relayée), puis, quelques "
+        Tooltip(b0, "Envoie l'annonce de ton compagnon aux voisins directs (0 saut, pas relayée), puis, quelques "
                     "secondes plus tard, à tout le réseau (flood, relayée par les répéteurs).")
         ttk.Label(top, textvariable=self.info, foreground="#555").pack(side="left", fill="x", expand=True)
 
@@ -850,7 +846,7 @@ class NeighboursWindow:
         self.t1.bind("<Button-3>", lambda e: self.popup(e, self.t1, "d"))
         self.t2.bind("<Button-3>", lambda e: self.popup(e, self.t2, "n"))
         ttk.Label(w, padding=(6, 0, 6, 6), foreground="#888", wraplength=1050, text=(
-            "SNR et RSSI = qualité du DERNIER saut radio (du dernier répéteur vers ton module). "
+            "SNR et RSSI = qualité du DERNIER saut radio (du dernier répéteur vers ton compagnon). "
             "Sauts = nombre de répéteurs traversés par le dernier paquet reçu de ce nœud. "
             f"ID = {self.nb.hb} premier(s) octet(s) de la clé publique, comme dans les chemins des paquets relayés "
             "(réglage \"hash_octets\" dans config.json). 📝 = une note est enregistrée pour ce nœud "
@@ -1042,11 +1038,11 @@ class NeighboursWindow:
 
     def not_connected(self):
         """Module non connecté : message dans la fenêtre et en rouge en bas de la fenêtre principale."""
-        self.info.set("Module non connecté : « Liaison module… » (fenêtre principale) pour le connecter.")
-        self.app.warn("Module non connecté : « Liaison module… » pour le connecter.")
+        self.info.set("Compagnon non connecté : « Liaison compagnon… » (fenêtre principale) pour le connecter.")
+        self.app.warn("Compagnon non connecté : « Liaison compagnon… » pour le connecter.")
 
     def advert(self, flood):
-        """Envoie l'annonce de ton nœud : 0 saut (voisins directs) ou flood (relayée dans tout le réseau)."""
+        """Envoie l'annonce de ton compagnon : 0 saut (voisins directs) ou flood (relayée dans tout le réseau)."""
         if not self.app.connected:
             self.not_connected()
             return
@@ -1090,7 +1086,7 @@ class NeighboursWindow:
         if not self.app.connected:
             self.not_connected()
             return
-        self.info.set("Lecture des contacts du module…")
+        self.info.set("Lecture des contacts du compagnon…")
         self.app.worker.submit(self.app.worker.read_contacts())
 
     def clear(self):
@@ -1104,53 +1100,53 @@ NOMMAGE_URL = "https://tchiniss.net/nommage.html"     # générateur de nom (un 
 
 
 class MyNodeWindow:
-    """Fenêtre « Mon nœud » : infos du module connecté et console de commandes."""
+    """Fenêtre « Mon compagnon » : infos du module connecté et console de commandes."""
 
     PRESETS = [   # (libellé, commande, explication)
-        ("ver", "ver", "Version du firmware, date de compilation et modèle du module."),
+        ("ver", "ver", "Version du firmware, date de compilation et modèle du compagnon."),
         ("info", "info", "Résumé : nom, clé publique, réglages radio, position, région."),
         ("bat", "bat", "Tension de la batterie, pourcentage estimé et stockage utilisé."),
         ("stats", "stats", "Durée de fonctionnement, bruit de fond, dernier RSSI/SNR, "
                            "temps d'émission et nombre de paquets reçus/envoyés."),
-        ("capteurs", "telemetry", "Valeurs des capteurs du module (tension, température…)."),
-        ("heure", "time", "Heure du module et écart avec l'horloge du PC."),
-        ("régler l'heure", "clock sync", "Règle l'horloge du module sur celle du PC. "
+        ("capteurs", "telemetry", "Valeurs des capteurs du compagnon (tension, température…)."),
+        ("heure", "time", "Heure du compagnon et écart avec l'horloge du PC."),
+        ("régler l'heure", "clock sync", "Règle l'horloge du compagnon sur celle du PC. "
                                          "Utile si l'écart dépasse une minute."),
-        ("annonce", "advert", "Envoie une annonce de ton nœud aux voisins directs seulement (0 saut)."),
+        ("annonce", "advert", "Envoie une annonce de ton compagnon aux voisins directs seulement (0 saut)."),
         ("annonce flood", "floodadv", "Envoie une annonce relayée par les répéteurs dans tout le réseau. "
                                       "À utiliser avec modération."),
         ("contacts", "contacts 20", "Liste les 20 contacts mis à jour le plus récemment "
                                     "(pour un autre nombre : tape contacts <nombre>)."),
-        ("canaux", "channels", "Liste les canaux enregistrés dans le module."),
-        ("nom…", "name ", "Change le nom de ton nœud : complète avec le nouveau nom puis Entrée."),
+        ("canaux", "channels", "Liste les canaux enregistrés dans le compagnon."),
+        ("nom…", "name ", "Change le nom de ton compagnon : complète avec le nouveau nom puis Entrée."),
         ("puissance…", "tx ", "Puissance d'émission en dBm : complète avec la valeur "
                               "(ex. tx 22). Demande une confirmation."),
-        ("position du PC", "@pcpos", "Règle la position du module sur celle du PC (service de localisation), "
-                                     "l'enregistre dans le module, envoie une annonce flood et met la carte "
+        ("position du PC", "@pcpos", "Règle la position du compagnon sur celle du PC (service de localisation), "
+                                     "l'enregistre dans le compagnon, envoie une annonce flood et met la carte "
                                      "MeshCore à jour. Pour une autre position : tape coords <lat> <lon>."),
         ("radio…", "radio ", "Paramètres radio : fréquence MHz, BW kHz, SF, CR. Sans valeur, affiche "
                              "les réglages actuels. Attention : de mauvais réglages coupent le nœud du réseau."),
-        ("région {region}", "region {region}", "Règle la région par défaut du module sur « {region} » "
+        ("région {region}", "region {region}", "Règle la région par défaut du compagnon sur « {region} » "
                                                "(portée des messages relayés). Demande une confirmation."),
         ("hash {hash} octets", "hash {hash}", "Identifiants de nœud sur {hash} octets dans les chemins "
                                               "(valeur utilisée par le réseau). Demande une confirmation."),
-        ("redémarrer", "reboot", "Redémarre le module ; TiltoCore se reconnecte tout seul (≈ 1 min)."),
+        ("redémarrer", "reboot", "Redémarre le compagnon ; TiltoCore se reconnecte tout seul (≈ 1 min)."),
         ("cli…", "cli ", "Envoie une commande brute à la console du firmware (si elle existe)."),
         ("aide", "help", "Affiche toutes les commandes disponibles."),
     ]
-    CONFIRM = {"reboot": "Redémarrer le module ?",
-               "region": "Modifier la région par défaut du module ?",
-               "région": "Modifier la région par défaut du module ?",
+    CONFIRM = {"reboot": "Redémarrer le compagnon ?",
+               "region": "Modifier la région par défaut du compagnon ?",
+               "région": "Modifier la région par défaut du compagnon ?",
                "hash": "Modifier la taille des identifiants dans les chemins ?\n\n"
                        "Elle doit être la même que celle utilisée par le réseau.",
-               "radio": "Modifier les paramètres radio ?\n\nDe mauvais réglages coupent ton nœud du réseau.",
+               "radio": "Modifier les paramètres radio ?\n\nDe mauvais réglages coupent ton compagnon du réseau.",
                "tx": "Modifier la puissance d'émission ?"}
 
     def __init__(self, app):
         self.app = app
         self.history, self.hpos = [], 0
         w = self.win = tk.Toplevel(app.root)
-        w.title("TiltoCore — Mon nœud")
+        w.title("TiltoCore — Mon compagnon")
         w.geometry("1000x720")
         w.protocol("WM_DELETE_WINDOW", self.close)
 
@@ -1233,7 +1229,7 @@ class MyNodeWindow:
         for wdg in self.info_box.winfo_children():
             wdg.destroy()
         if not info:
-            ttk.Label(self.info_box, text="Module non connecté.").grid(row=0, column=0, sticky="w")
+            ttk.Label(self.info_box, text="Compagnon non connecté.").grid(row=0, column=0, sticky="w")
             self.when.configure(text="")
             return
         si, dev = info.get("self") or {}, info.get("device") or {}
@@ -1331,7 +1327,7 @@ class MyNodeWindow:
                 cb = ttk.Button(bf, text="Configurer…", command=self.open_meshcore_settings)
                 cb.pack(side="left", padx=(8, 0))
                 Tooltip(cb, "Valeur attendue : Réglages > MeshCore.\nLe bouton « "
-                            + ("région" if k == "Région" else "hash") + " … » ci-dessous corrige le module.")
+                            + ("région" if k == "Région" else "hash") + " … » ci-dessous corrige le compagnon.")
                 continue
             SelLabel(self.info_box, text=v, wraplength=300, foreground="#c00000" if bad else "black",
                      font=(UI_FONT, 9, "bold" if bad else "normal")
@@ -1361,27 +1357,27 @@ class MyNodeWindow:
         cfg = self.app.cfg
         warn = []
         if reg.lower() != want_reg:
-            warn.append(("region", f"Région : le programme est réglé sur « {want_reg} », mais le module est en "
+            warn.append(("region", f"Région : le programme est réglé sur « {want_reg} », mais le compagnon est en "
                                    f"« {reg or 'aucune'} ». Il faut changer l'un des deux :\n"
-                                   f"    – régler le module : bouton « région {want_reg} » ci-dessous ;\n"
+                                   f"    – régler le compagnon : bouton « région {want_reg} » ci-dessous ;\n"
                                    f"    – ou changer la région du programme : bouton « Configurer… » "
                                    f"(Réglages > MeshCore)."))
         if hb is not None and hb != want_hash:
-            warn.append(("hash", f"Hash des chemins : le module utilise {hb} octet(s), le programme en attend "
+            warn.append(("hash", f"Hash des chemins : le compagnon utilise {hb} octet(s), le programme en attend "
                                  f"{want_hash}. Il doit être le même que celui du réseau :\n"
-                                 f"    – régler le module : bouton « hash {want_hash} octets » ;\n"
+                                 f"    – régler le compagnon : bouton « hash {want_hash} octets » ;\n"
                                  f"    – ou changer la valeur du programme : « Configurer… » (Réglages > MeshCore)."))
         t = info.get("time") or {}
         if t.get("time"):
             ecart = int(t["time"] - time.time())
             if abs(ecart) > 60:
                 sens = "d'avance" if ecart > 0 else "de retard"     # (f-string simple : Python 3.8+)
-                warn.append(("heure", f"Heure : l'horloge du module a {abs(ecart)} s "
+                warn.append(("heure", f"Heure : l'horloge du compagnon a {abs(ecart)} s "
                                       f"{sens} sur le PC. "
                                       f"Bouton « régler l'heure » (clock sync). Une heure fausse "
                                       f"perturbe l'ordre des messages et les annonces."))
         if not (si.get("adv_lat") or si.get("adv_lon")):
-            warn.append(("position", "Position : non réglée. Ton nœud n'apparaît pas sur les cartes"
+            warn.append(("position", "Position : non réglée. Ton compagnon n'apparaît pas sur les cartes"
                                      + (" (ni sur la carte MeshCore publiée par TiltoCore)"
                                         if cfg.get("carte_publier", True) else "")
                                      + ". Bouton « position du PC », ou tape coords <lat> <lon>."))
@@ -1389,10 +1385,10 @@ class MyNodeWindow:
         if mv and mv >= 3000:                       # en dessous : pas d'accu (alimenté par l'USB)
             pc = MeshWorker.battery_pct(mv)
             if pc is not None and pc < 20:
-                warn.append(("batterie", f"Batterie : {mv / 1000:.2f} V (~{pc} %). Pense à recharger le module."))
+                warn.append(("batterie", f"Batterie : {mv / 1000:.2f} V (~{pc} %). Pense à recharger le compagnon."))
         tx, txmax = si.get("tx_power"), si.get("max_tx_power")
         if isinstance(tx, (int, float)) and isinstance(txmax, (int, float)) and tx > txmax:
-            warn.append(("tx", f"Puissance : {tx} dBm réglés pour {txmax} dBm maximum sur ce module. "
+            warn.append(("tx", f"Puissance : {tx} dBm réglés pour {txmax} dBm maximum sur ce compagnon. "
                                f"Bouton « puissance… » (ex. tx {txmax})."))
         keys = tuple(sorted(k for k, _ in warn))
         prev = getattr(self, "warned", None)
@@ -1423,7 +1419,7 @@ class MyNodeWindow:
             return
         d = tk.Toplevel(self.win)
         register_window(self.app, ("renommer",), d)
-        d.title("Renommer mon nœud")
+        d.title("Renommer mon compagnon")
         d.transient(self.win)
         d.resizable(False, False)
         f = ttk.Frame(d, padding=12)
@@ -1434,9 +1430,9 @@ class MyNodeWindow:
         cb = ttk.Combobox(f, textvariable=var, values=known, width=40)
         cb.grid(row=1, column=1, sticky="w", padx=6, pady=(8, 2))
         ttk.Label(f, foreground="#777", wraplength=400, justify="left", text=(
-            "La liste contient les noms déjà utilisés par ce module. Le nouveau nom est enregistré dans le "
-            "module et diffusé dans ses prochaines annonces ; le nom Bluetooth change au prochain "
-            "redémarrage du module.")).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 4))
+            "La liste contient les noms déjà utilisés par ce compagnon. Le nouveau nom est enregistré dans le "
+            "compagnon et diffusé dans ses prochaines annonces ; le nom Bluetooth change au prochain "
+            "redémarrage du compagnon.")).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 4))
         gf = ttk.Frame(f)
         gf.grid(row=3, column=0, columnspan=2, sticky="w", pady=(0, 8))
         ttk.Label(gf, text="Besoin d'idée ou de la règle de nommage :").pack(side="left")
@@ -1551,7 +1547,7 @@ class MyNodeWindow:
             self.write(f"Erreur : {err}\n\n", "err")
             return
         lat, lon = round(lat, 5), round(lon, 5)
-        if not messagebox.askyesno("TiltoCore", f"Position du PC : {lat}, {lon}\n\nL'enregistrer dans le module, "
+        if not messagebox.askyesno("TiltoCore", f"Position du PC : {lat}, {lon}\n\nL'enregistrer dans le compagnon, "
                                    "l'annoncer à tout le réseau (annonce flood)" +
                                    (" et mettre à jour la carte MeshCore" if self.app.cfg.get("carte_publier") else "")
                                    + " ?", parent=self.win):
