@@ -3,7 +3,7 @@
 Mêmes valeurs que dans tiltocore.pyw (le fichier à lancer). Chaque module tc_*.py fait
 « from tc_commun import * » ; les fonctions et classes de tiltocore.pyw (fenêtres, worker,
 config…) y sont reliées au démarrage par tiltocore.pyw (relier_modules).
-Fait partie de TiltoCore 1.11.1 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.2 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 import asyncio  # noqa: F401
@@ -135,6 +135,55 @@ def debrouiller(texte):
 MODULES_SEPARES = ("tc_carte", "tc_mqtt", "tc_firmware", "tc_localites", "tc_repeteur", "tc_reglages", "tc_fiches",
                    "tc_outils", "tc_radio", "tc_fenetres", "tc_liaison",
                    "tc_preparation")
+
+
+# ---------------------------------------------------------------- fichiers temporaires
+# Tout va dans %TEMP%/TiltoCore : effacé dès que le fichier ne sert plus, à la fermeture, et au démarrage
+# (reste d'un arrêt brutal).
+def temp_dossier():
+    import tempfile
+    return os.path.join(tempfile.gettempdir(), "TiltoCore")
+
+
+def temp_ecrit(nom, data):
+    """Écrit un fichier temporaire et renvoie son chemin."""
+    d = temp_dossier()
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, os.path.basename(nom))
+    with open(path, "wb") as fh:
+        fh.write(data)
+    return path
+
+
+def temp_efface(path):
+    """Efface un fichier temporaire, et le dossier s'il est vide."""
+    if not path:
+        return
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        logging.getLogger("app").info("Fichier temporaire pas encore effacé (%s) : %s", path, e)
+    try:
+        os.rmdir(temp_dossier())
+    except OSError:
+        pass
+
+
+def temp_nettoie(scripts=False):
+    """Vide le dossier temporaire de TiltoCore ; scripts=True : aussi un ancien script de mise à jour des librairies."""
+    d = temp_dossier()
+    if os.path.isdir(d) and not os.path.islink(d):
+        shutil.rmtree(d, ignore_errors=True)
+        if os.path.isdir(d):
+            logging.getLogger("app").info("Dossier temporaire pas entièrement effacé : %s", d)
+    if scripts:
+        for ext in (".bat", ".sh", ".command"):
+            try:
+                os.remove(os.path.join(os.path.dirname(d), "tiltocore_maj_librairies" + ext))
+            except OSError:
+                pass
 
 
 def reuse_window(app, key):

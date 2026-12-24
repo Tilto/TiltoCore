@@ -1,4 +1,12 @@
-TiltoCore 1.11.1 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.11.2 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+
+NOUVEAUTES 1.11.2 : Messages ou l'on te cite (@[ton nom]) sur fond vert clair. Repondre a un
+  ping : clic droit sur un nom > "Repondre au ping" (sauts, SNR et RSSI du message clique),
+  ou macro &pong (dernier message recu). Chemin d'un message : clic droit ou double-clic
+  aussi sur l'expediteur et sur ton compagnon. Reglages : hauteur modifiable, ascenseur, boutons
+  toujours visibles. Modeles de configuration communs mis a jour depuis GitHub avec les
+  autres donnees partagees. Fichiers temporaires effaces (firmware telecharge, script de
+  mise a jour des librairies).
 
 NOUVEAUTES 1.11.1 : Repeteurs (configuration) : bouton "Envoyer toute la configuration..." :
   modele de configuration (la meme boite que "Preparer un module") et modele de region
@@ -316,8 +324,11 @@ AFFICHAGE
 - Un clic sur un canal affiche tout son historique, positionne sur le message le plus recent.
 - Case "Trier par heure d'envoi" : decochee = tri par heure de reception sur le PC
   (utile si l'horloge d'un expediteur est fausse).
-- Couleurs : fond blanc = recu, fond bleu = emis, fond jaune = nouveau (pas encore vu).
+- Couleurs : fond blanc = recu, fond bleu = emis, fond jaune = nouveau (pas encore vu),
+  fond vert clair = on t'interpelle (@[ton nom]) ; s'il est nouveau, l'heure et le nom sont en jaune.
   Un point devant un canal signale des messages non lus.
+- Fenetre Reglages : hauteur modifiable, ascenseur (ou molette) dans les onglets trop longs ;
+  les boutons Enregistrer et Fermer restent toujours visibles en bas.
 - Au redemarrage, le dernier canal affiche est rouvert.
 - Notifications Windows : quand la fenetre est reduite (ou rangee pres de l'horloge),
   chaque message recu affiche une notification ; plusieurs messages arrives en
@@ -362,7 +373,9 @@ AFFICHAGE
   "Copier ce message" (le texte seul) ou "Recopier dans la zone de saisie".
 - Clic droit sur le nom de l'expediteur : "Infos... (fiche, note)" ouvre sa fiche, avec la
   zone Note (meme s'il n'a encore envoye aucune annonce ; la note le suivra quand il sera
-  connu). Aussi "Mentionner" ou "Relais d'ou il emet le plus
+  connu). "Repondre au ping" : prepare dans la zone de saisie @[nom] Ack with X hops, SNR xx dB,
+  RSSI xxx dBm, avec les valeurs du message clique (meme si ce n'est pas un ping) ; rien ne part
+  avant "Envoyer". Aussi "Mentionner" ou "Relais d'ou il emet le plus
   souvent..." = liste des premiers relais de ses messages (le repeteur qui l'a recu en
   direct), avec nombre et %, le plus frequent en tete. Double-clic sur un relais :
   emetteurs partis par ce relais. Base : historique, canaux detectes et journal radio.
@@ -389,7 +402,9 @@ AFFICHAGE
   cles et identifiants de relais connus (-> fiche du noeud), canaux (-> fiche du canal),
   positions GPS (-> carte).
 - Clic sur "N sauts" (souligne) : chemin suivi par le message, du premier repeteur au
-  dernier, avec le nom des repeteurs connus (double-clic = leur fiche). Disponible pour
+  dernier, avec le nom des repeteurs connus (double-clic = leur fiche). Clic droit ou
+  double-clic aussi sur l'expediteur (fiche, message prive, ses relais) et sur ton
+  compagnon. Disponible pour
   les messages recus depuis cette version (le chemin et le RSSI sont enregistres).
   Colonne "Distance" : distance a vol d'oiseau depuis l'etape precedente, quand les
   positions sont connues (noeuds ayant publie leur position, ton module). Un noeud sans
@@ -551,6 +566,8 @@ noms de canaux. Exemple : "Salut &user, meteo : &meteo".
   &mention  @[auteur du dernier message recu] (le notifie dans son appli)
   &message  texte du dernier message recu sur ce canal
   &snr &sauts  SNR et nombre de sauts du dernier message recu sur ce canal
+  &pong     reponse a un ping, d'apres le dernier message recu sur ce canal :
+            Ack with 3 hops, SNR 5.5 dB, RSSI -92 dBm (ex. "&mention &pong")
 Fenetre "Macros..." : liste des macros avec leur valeur actuelle pour le canal affiche ;
 un clic sur une macro insere directement sa valeur dans la zone de saisie (on peut encore la
 modifier avant l'envoi). Les &macros tapees a la main restent remplacees a l'envoi. Sans
@@ -737,6 +754,9 @@ VOISINS (bouton "Voisins...")
     Risque a distance : une coupure de courant pendant que le module recopie son
     bootloader peut le bloquer (reprise en USB) ; le faire de preference quand le
     repeteur est accessible.
+  Fichiers temporaires : le firmware telecharge est efface de TEMP des la fin de
+  l'installation. Si un envoi a distance echoue, il est garde pour un envoi a la main
+  (chemin affiche), puis efface a la fermeture de TiltoCore.
   (choisir "A distance" dans "Methode" : WiFi pour un ESP32, Bluetooth pour un nRF52)
 - Modele de region : liste de commandes envoyees dans l'ordre, a choisir dans la liste
   "Modele". Modeles communs (fichier modeles_region.json) : repris de GitHub avec les noms de
@@ -748,6 +768,9 @@ VOISINS (bouton "Voisins...")
   modele commun modifie ; jamais remplaces par une mise a jour ; "Supprimer" pour en retirer
   un. Le dernier modele utilise est repropose. "Aucun" (aussi dans Modele de configuration) :
   aucune commande de region envoyee, les regions deja reglees restent.
+  Modeles de configuration communs (modeles_config.json) : repris de GitHub de la meme facon
+  (demarrage, puis 1 fois par jour, ou Reglages > "Synchroniser maintenant") ; les tiens sont
+  dans modeles_config_perso.json, jamais remplaces.
 - "Envoyer toute la configuration..." (modele de configuration) : meme boite que dans "Preparer un module" (modeles de type
   repeteur, communs et perso). "Appliquer au repeteur" demande confirmation, puis envoie par
   la radio les commandes du modele et celles du modele de region associe ; le terminal donne

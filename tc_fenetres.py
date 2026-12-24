@@ -3,7 +3,7 @@ paquets radio, notes, positions (PC, distances), bulles d'aide (Tooltip), liens 
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.1 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.2 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -16,7 +16,7 @@ class MacrosWindow:
         self.app = app
         w = self.win = tk.Toplevel(app.root)
         w.title("TiltoCore — Macros")
-        w.geometry("900x470")
+        w.geometry("960x500")
         w.protocol("WM_DELETE_WINDOW", self.close)
         ttk.Label(w, padding=(8, 8, 8, 2), justify="left", wraplength=860, text=(
             "Écris une macro dans un message (ex. « Salut &user, météo : &meteo ») : elle est remplacée par "
@@ -24,7 +24,7 @@ class MacrosWindow:
             "Clic sur une macro ci-dessous : sa valeur actuelle est insérée directement dans la zone de saisie.")).pack(anchor="w")
         fr = ttk.Frame(w, padding=(8, 4))
         fr.pack(fill="both", expand=True)
-        self.tree = ttk.Treeview(fr, columns=("m", "d", "v"), show="headings", height=11)
+        self.tree = ttk.Treeview(fr, columns=("m", "d", "v"), show="headings", height=13)
         for c, t, wd in (("m", "Macro", 90), ("d", "Description", 470), ("v", "Valeur maintenant", 280)):
             self.tree.heading(c, text=t, anchor="w")
             self.tree.column(c, width=wd, anchor="w", stretch=(c != "m"))
@@ -1168,6 +1168,7 @@ class PathWindow:
         if self.win:                           # déjà ouverte pour le même objet
             return
         self.app = app
+        self.sender = m["de"]
         nb = app.worker.nb
         nodes, _, _, _ = nb.snapshot()
         w = self.win = tk.Toplevel(app.root)
@@ -1262,26 +1263,42 @@ class PathWindow:
         t.bind("<Button-3>", self.popup)
         ttk.Label(f, foreground="#888", wraplength=560, text=(
             "Ordre : du premier répéteur (près de l'expéditeur) au dernier (près de toi). "
-            "Double-clic sur un répéteur connu : sa fiche. Clic droit : émetteurs partis par ce relais "
-            "(même inconnu).")).pack(anchor="w", pady=(6, 0))
+            "Double-clic sur l'expéditeur, un répéteur connu ou ton compagnon : sa fiche. Clic droit : menu "
+            "(infos, message privé, émetteurs partis par ce relais, même inconnu…).")).pack(anchor="w", pady=(6, 0))
         ttk.Button(f, text="Fermer", command=w.destroy).pack(anchor="e", pady=(6, 0))
 
-    def open_node(self, _e):
-        sel = self.tree.selection()
-        if sel and sel[0] in self.keys:
-            NodeInfoWindow(self.app, self.keys[sel[0]])
+    def open_node(self, e):
+        self.show_info(self.tree.identify_row(e.y))
+
+    def show_info(self, iid):
+        """Fiche du nœud de la ligne : expéditeur, répéteur connu ou mon compagnon."""
+        if iid == "me" or (iid == "src" and self.sender == self.app.my_name):
+            self.app.open_node()
+        elif iid == "src":
+            node_info_by_name(self.app, self.sender)
+        elif iid in self.keys:
+            NodeInfoWindow(self.app, self.keys[iid])
 
     def popup(self, e):
         iid = self.tree.identify_row(e.y)
-        if iid not in self.hop_ids:
+        if not iid:
             return
         self.tree.selection_set(iid)
+        app = self.app
         mnu = tk.Menu(self.win, tearoff=0)
-        if iid in self.keys:
-            mnu.add_command(label="Infos…", command=lambda: NodeInfoWindow(self.app, self.keys[iid]))
-        rid = self.keys.get(iid) or self.hop_ids[iid]
-        mnu.add_command(label="Émetteurs partis par ce relais…",
-                        command=lambda: open_repeater_senders(self.app, rid, self.hop_names[iid]))
+        if iid == "me" or (iid == "src" and self.sender == app.my_name):
+            mnu.add_command(label="Mon compagnon… (infos, console)", command=lambda: self.show_info(iid))
+        elif iid == "src":
+            mnu.add_command(label="Infos… (fiche, note)", command=lambda: self.show_info(iid))
+            mnu.add_command(label="Message privé…", command=lambda: app.open_private_by_name(self.sender))
+            mnu.add_command(label="Relais d'où il émet le plus souvent…",
+                            command=lambda: open_sender_relays(app, self.sender))
+        else:
+            if iid in self.keys:
+                mnu.add_command(label="Infos…", command=lambda: self.show_info(iid))
+            rid = self.keys.get(iid) or self.hop_ids[iid]
+            mnu.add_command(label="Émetteurs partis par ce relais…",
+                            command=lambda: open_repeater_senders(app, rid, self.hop_names[iid]))
         mnu.tk_popup(e.x_root, e.y_root)
 
 

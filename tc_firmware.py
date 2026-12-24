@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.1 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.2 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -891,9 +891,9 @@ class FirmwareWindow:
     def run_flash(self, kind, a, port):
         import hashlib
         import subprocess
-        import tempfile
         target = None if self.rep else self.app.worker.target
         ok = False
+        path = None
         try:
             self.say(f"\nTéléchargement de {a['nom']}…\n")
             req = urllib.request.Request(a["url"], headers={"User-Agent": "TiltoCore"})
@@ -903,9 +903,8 @@ class FirmwareWindow:
                 if hashlib.sha256(data).hexdigest() != a["sha256"]:
                     raise RuntimeError("empreinte SHA-256 incorrecte : fichier abîmé, installation annulée")
                 self.say("Empreinte SHA-256 vérifiée.\n", "ok")
-            path = os.path.join(tempfile.gettempdir(), a["nom"])
-            with open(path, "wb") as fh:
-                fh.write(data)
+            if kind not in ("ota", "dfu"):               # envoi par radio : directement depuis la mémoire
+                path = temp_ecrit(a["nom"], data)
             log.info("Firmware %s téléchargé (%d octets)", a["nom"], len(data))
             if kind == "ota":
                 ok = self.run_ota(data, a)
@@ -990,6 +989,7 @@ class FirmwareWindow:
             log.exception("Flash du firmware")
             self.say(f"\nÉchec : {e}\n", "err")
         finally:
+            temp_efface(path)
             def done():
                 self.busy = False
                 self.update_choice()
@@ -1087,7 +1087,7 @@ class FirmwareWindow:
         time.sleep(2)
         self.dfu_out(w, dev)
         raise RuntimeError(f"{last}. Relance l'installation, ou utilise l'appli DFU du téléphone avec "
-                           f"{os.path.join(__import__('tempfile').gettempdir(), a['nom'])}")
+                           f"{temp_ecrit(a['nom'], zdata)} (fichier effacé à la fermeture de TiltoCore)")
 
     def dfu_out(self, w, dev=None):
         """Cherche le répéteur en mode DFU (si besoin) et le fait redémarrer sur son programme actuel."""
@@ -1419,9 +1419,7 @@ class FirmwareWindow:
         """ESP32 à distance : start ota, attente du WiFi MeshCore-OTA, envoi à /update (AsyncElegantOTA)."""
         import hashlib
         import http.client
-        import tempfile
         w, r = self.app.worker, self.rep
-        path = os.path.join(tempfile.gettempdir(), a["nom"])
         self.say("Envoi de « start ota » au répéteur…\n")
         res = w.submit(w.admin_cmd(r["key"], "start ota", r["name"], r["typ"])).result(90)
         self.say(f"Réponse : {res}\n")
@@ -1446,7 +1444,8 @@ class FirmwareWindow:
                 pass
             if time.time() > t_end:
                 raise RuntimeError(f"le répéteur n'est pas joignable ({host}) : PC pas connecté à MeshCore-OTA ? "
-                                   f"Le fichier est dans {path} (envoi possible à la main sur http://{host}/update)")
+                                   f"Le fichier est dans {temp_ecrit(a['nom'], data)} jusqu'à la fermeture de TiltoCore "
+                                   f"(envoi possible à la main sur http://{host}/update)")
             time.sleep(2)
         self.say("Répéteur joignable. Envoi du firmware…\n", "ok")
         md5 = hashlib.md5(data).hexdigest()
@@ -1475,7 +1474,8 @@ class FirmwareWindow:
         log.info("OTA %s : HTTP %s %s", r["name"], rr.status, body)
         if rr.status != 200:
             raise RuntimeError(f"le répéteur a refusé le firmware (HTTP {rr.status} : {body}). "
-                               f"Envoi possible à la main sur http://{host}/update avec {path}")
+                               f"Envoi possible à la main sur http://{host}/update avec "
+                               f"{temp_ecrit(a['nom'], data)} (effacé à la fermeture de TiltoCore)")
         self.say(f"Réponse du répéteur : {body or 'OK'}\n", "ok")
         return True
 

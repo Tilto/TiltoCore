@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-TiltoCore 1.11.1 — messages des canaux # et conversations privées d'un module MeshCore Companion
+TiltoCore 1.11.2 — messages des canaux # et conversations privées d'un module MeshCore Companion
 en Bluetooth (BLE), depuis Windows, Linux ou macOS.
 
 Fichier à lancer : Lancer.bat (Windows), lancer.sh (Linux) ou l'application TiltoCore (macOS).
@@ -201,7 +201,7 @@ DEFAULT_CONFIG = {
     "mes_repeteurs": {},           # répéteurs où je me suis connecté en admin : {clé: nom} (publiés sur la carte)
 }
 PUBLIC_KEY = "8b3387e9c5cdea6ac9e5edbaa115cd72"
-VERSION = "1.11.1"
+VERSION = "1.11.2"
 LICENCE = "Creative Commons BY-NC-SA 4.0"
 LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.fr"
 AUTEUR = "Tilto / Pascal Duc"
@@ -736,6 +736,7 @@ MACROS = [
     ("message", "texte du dernier message reçu sur ce canal"),
     ("snr", "SNR (dB) du dernier message reçu sur ce canal"),
     ("sauts", "nombre de sauts du dernier message reçu sur ce canal"),
+    ("pong", "réponse à un ping : « Ack with X hops, SNR xx dB, RSSI xxx dBm » (dernier message reçu sur ce canal)"),
 ]
 MACRO_NAMES = tuple(n for n, _ in MACROS)
 MACRO_RE = re.compile(r"&(" + "|".join(MACRO_NAMES) + r")\b", re.I)
@@ -993,7 +994,19 @@ class Macros:
             "message": last["texte"] if last else "",
             "snr": "" if not last or last.get("snr") is None else f"{last['snr']:g}",
             "sauts": "" if not last or last.get("sauts") is None else str(last["sauts"]),
+            "pong": self.pong(last),
         }
+
+    @staticmethod
+    def pong(m):
+        """Accusé de réception d'un ping : sauts, SNR et RSSI du message reçu `m` (valeurs inconnues omises)."""
+        if not m:
+            return ""
+        h, snr, rssi = m.get("sauts"), m.get("snr"), m.get("rssi")
+        parts = [None if h is None else f"{h} hop{'' if h == 1 else 's'}",
+                 None if snr is None else f"SNR {snr:g} dB", None if rssi is None else f"RSSI {rssi} dBm"]
+        parts = [x for x in parts if x]
+        return "Ack" + (" with " + ", ".join(parts) if parts else "")
 
     async def expand(self, text, key, canal):
         if not MACRO_RE.search(text or ""):
@@ -3766,7 +3779,8 @@ class App:
                         command=self.on_tri).pack(side="right")
         legend = ttk.Frame(right)
         legend.pack(fill="x", pady=(0, 2))
-        for txt, bg in (("reçu", "#ffffff"), ("émis", "#e3eefc"), ("nouveau", "#fff1a8")):
+        for txt, bg in (("reçu", "#ffffff"), ("émis", "#e3eefc"), ("nouveau", "#fff1a8"),
+                        ("on te cite", "#e2f6e2")):
             tk.Label(legend, text=f" {txt} ", bg=bg, relief="solid", bd=1,
                      font=(UI_FONT, 8)).pack(side="left", padx=(0, 4))
         self.reg_lbl = ttk.Label(legend, text="Région :", font=(UI_FONT, 8))
@@ -3811,6 +3825,8 @@ class App:
         self.txt.tag_configure("day", foreground="#666", justify="center",
                                font=(UI_FONT, 9, "italic"), spacing1=6, spacing3=4)
         self.txt.tag_raise("new_line")
+        self.txt.tag_configure("cite_line", background="#e2f6e2")       # on m'interpelle : @[mon nom]
+        self.txt.tag_raise("cite_line")
         self.txt.tag_configure("link", foreground="#0645ad", underline=True)
         self.txt.tag_configure("chanlink", foreground="#7a2a9a", underline=True)
         self.txt.tag_bind("chanlink", "<Enter>", lambda e: self.txt.configure(cursor="hand2"))
@@ -4036,13 +4052,20 @@ class App:
         if not m or m["sortant"]:
             return
         if mode.startswith("mention") and not m["key"].startswith("pv_"):
-            me = (self.my_name or "").lower()
-            if not me or f"@[{me}]" not in m["texte"].lower():
+            if not self.cite_moi(m["texte"], [self.my_name]):
                 return
         self._notif_queue = getattr(self, "_notif_queue", [])
         self._notif_queue.append(m)
         if len(self._notif_queue) == 1:
             self.root.after(3000, self._flush_notifs)     # attend 3 s pour regrouper
+
+    @staticmethod
+    def cite_moi(text, noms):
+        """Le texte contient-il @[un de mes noms] ? (majuscules, espaces et variantes d'emoji ignorés)"""
+        def norm(t):
+            return re.sub(r"[\s\ufe0e\ufe0f]+", "", t or "").casefold()
+        t = norm(text)
+        return any(n and f"@[{n}]" in t for n in map(norm, noms))
 
     def _flush_notifs(self):
         q, self._notif_queue = getattr(self, "_notif_queue", []), []
@@ -4149,13 +4172,14 @@ class App:
             else:
                 msgs.sort(key=lambda m: (m["recu"], m["envoi"]))
             msgs = msgs[-2000:]
+            my_names = {self.my_name} | {m["de"] for m in msgs if m["sortant"]}      # nom actuel et anciens
             last_day = None
             for m in msgs:
                 when = m["envoi"] if self.tri_var.get() else m["recu"]
                 if when.date() != last_day:
                     last_day = when.date()
                     self.txt.insert("end", f"— {JOURS[when.weekday()]} {when:%d/%m/%Y} —\n", "day")
-                start = self.txt.index("end-1c")
+                line = self.txt.index("end-1c")
                 self.txt.insert("end", f"{when:%H:%M} ", "time")
                 if m["sortant"]:
                     tag = f"nk{len(self.link_urls)}"            # moi : clic droit = mon compagnon, paquet relayé
@@ -4206,8 +4230,14 @@ class App:
                 self.txt.insert("end", "\n")
                 if m["sortant"]:
                     self.txt.tag_add("out_line", start, "end-1c")
-                elif m["n"] and m["n"] > self.new_floor:
-                    self.txt.tag_add("new_line", start, "end-1c")
+                else:
+                    new = m["n"] and m["n"] > self.new_floor
+                    if self.cite_moi(m["texte"], my_names):       # vert ; nouveau : heure et nom en jaune
+                        self.txt.tag_add("cite_line", start, "end-1c")
+                        if new:
+                            self.txt.tag_add("new_line", line, start)
+                    elif new:
+                        self.txt.tag_add("new_line", start, "end-1c")
         self.txt.configure(state="disabled")
         self.txt.see("end")
 
@@ -4302,6 +4332,9 @@ class App:
         mnu = tk.Menu(self.root, tearoff=0)
         mnu.add_command(label="Infos… (fiche, note)", command=lambda: node_info_by_name(self, name))
         mnu.add_command(label=f"Mentionner @[{name}]", command=lambda: self.mention(name))
+        if m:                                  # valeurs de CE message (pas du dernier reçu, comme &pong)
+            ack = self.worker.macros.pong(m)
+            mnu.add_command(label=f"Répondre au ping ({ack})", command=lambda: self.mention(name, ack + " "))
         mnu.add_command(label="Message privé…", command=lambda: self.open_private_by_name(name))
         mnu.add_command(label="Relais d'où il émet le plus souvent…",
                         command=lambda: open_sender_relays(self, name))
@@ -4513,14 +4546,14 @@ class App:
         n = max(cands, key=lambda n: n.get("derniere") or "")
         self.open_private(n["cle"], n.get("nom") or name)
 
-    def mention(self, name):
-        """Ajoute @[nom] dans la zone de saisie, à l'endroit du curseur."""
+    def mention(self, name, suite=""):
+        """Ajoute @[nom] (et `suite`) dans la zone de saisie, à l'endroit du curseur."""
         if not name or name == "?":
             return
         box = self.entry_box
         pos = box.index("insert")
         before = box.get()[:pos]
-        txt = ("" if not before or before.endswith(" ") else " ") + f"@[{name}] "
+        txt = ("" if not before or before.endswith(" ") else " ") + f"@[{name}] " + suite
         box.insert(pos, txt)
         end = pos + len(txt)
 
@@ -5110,9 +5143,9 @@ class App:
         threading.Thread(target=self._names_sync, daemon=True).start()
 
     def _names_sync(self):
-        """Noms de canaux et de régions, ensemble."""
+        """Noms de canaux et de régions, modèles de région et de configuration, ensemble."""
         n, nr = sync_common_names(), sync_common_regions()
-        nm = sync_modeles_communs()
+        nm, nc = sync_modeles_communs(), sync_config_communs()
         if n:
             sc = self.worker.scan
             if sc.reload_names_if_changed():
@@ -5125,6 +5158,8 @@ class App:
                              for t, x in (("canaux", n), ("régions", nr)))
             if nm is not None:
                 res += f" · modèles de région : {nm}"
+            if nc is not None:
+                res += f" · modèles de configuration : {nc}"
         res = f"{datetime.datetime.now():%d/%m/%Y %H:%M} — {res}"
         self.cfg["canaux_communs_dernier"] = res
         save_config(self.cfg)
@@ -5483,6 +5518,7 @@ class App:
             "echo.", "echo Redemarrage de TiltoCore...",
             f'start "" "{pyw}" "{script}" --redemarrage',
             "timeout /t 3 >nul",
+            '(goto) 2>nul & del "%~f0"',                 # le script s'efface lui-même
         ]
         with open(bat, "w", encoding="utf-8") as fh:
             fh.write("\r\n".join(lines) + "\r\n")
@@ -5493,6 +5529,7 @@ class App:
         try:
             subprocess.Popen(["cmd", "/c", bat], cwd=APP_DIR,
                              creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
+            self._maj_script = True
         except Exception as e:
             log.exception("Lancement de la mise à jour des librairies")
             messagebox.showerror("TiltoCore", f"Impossible de lancer la mise à jour : {e}")
@@ -5521,6 +5558,7 @@ class App:
             "echo 'Redémarrage de TiltoCore...'",
             f"nohup {q(py)} {q(script)} --redemarrage >/dev/null 2>&1 &",
             "sleep 2",
+            'rm -f -- "$0"',                             # le script s'efface lui-même
         ]
         with open(sh, "w", encoding="utf-8") as fh:
             fh.write("\n".join(lines) + "\n")
@@ -5543,6 +5581,7 @@ class App:
                 cmd = ["sh", "-c", f"sh {q(sh)} > {q(logf)} 2>&1"]
             subprocess.Popen(cmd, cwd=APP_DIR, start_new_session=True,
                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self._maj_script = True
         except Exception as e:
             log.exception("Lancement de la mise à jour des librairies")
             messagebox.showerror("TiltoCore", f"Impossible de lancer la mise à jour : {e}")
@@ -5684,6 +5723,8 @@ class App:
             fut.result(timeout=5)
         except Exception:
             pass
+        # rien à nous dans TEMP (sauf le script de mise à jour des librairies en cours : il s'efface seul)
+        tc_commun.temp_nettoie(scripts=not getattr(self, "_maj_script", False))
         self.tray.stop()
         self.root.destroy()
 
@@ -5977,6 +6018,7 @@ def main():
                  platform.python_version(), _ver("meshcore"), _ver("bleak"))
     except Exception:
         log.exception("Versions au démarrage")
+    tc_commun.temp_nettoie()        # reste éventuel d'un arrêt brutal
     windows_identity()
     root = tk.Tk()
     try:                            # icône T bleue à la place de la plume de Python

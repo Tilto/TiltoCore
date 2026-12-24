@@ -6,7 +6,7 @@ BOOT + RESET), flashe, puis configure le module : il est prêt à l'emploi.
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) et des autres modules (tc_firmware, tc_repeteur…) y sont
 reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.1 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.2 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -916,7 +916,8 @@ class PrepareWindow:
         def sync():
             if sync_config_communs():
                 self.ui(self.load_configs)
-        threading.Thread(target=sync, daemon=True).start()
+        if app.cfg.get("canaux_communs", True):      # réglage « mettre à jour depuis GitHub » décoché : on ne touche à rien
+            threading.Thread(target=sync, daemon=True).start()
         self.gdfu_last = None
         threading.Thread(target=self.load_otafix, daemon=True).start()
 
@@ -1957,12 +1958,14 @@ class PrepareWindow:
         return None
 
     def flash_esp32(self, p, fw, fwa):
-        import subprocess
-        import tempfile
         ensure_esptool(self.say)
-        path = os.path.join(tempfile.gettempdir(), fwa["nom"])
-        with open(path, "wb") as fh:
-            fh.write(fw)
+        path = temp_ecrit(fwa["nom"], fw)
+        try:
+            self._flash_esp32(p, fwa, path)
+        finally:
+            temp_efface(path)
+
+    def _flash_esp32(self, p, fwa, path):
         py = venv_python()
         cmds = []
         if p["erase"]:

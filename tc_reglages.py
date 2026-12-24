@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.1 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.2 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -17,14 +17,42 @@ class SettingsWindow:
         w = self.win = tk.Toplevel(app.root)
         w.title("TiltoCore — réglages")
         w.transient(app.root)
-        w.resizable(False, False)
+        b = ttk.Frame(w, padding=(8, 0, 8, 8))     # placés d'abord : les boutons du bas restent toujours visibles
+        b.pack(side="bottom", fill="x")
+        self.msg = ttk.Label(b, foreground="#1a7f37")
+        self.msg.pack(side="left")
+        ttk.Button(b, text="Fermer", command=w.destroy).pack(side="right")
+        ttk.Button(b, text="Enregistrer", command=self.save).pack(side="right", padx=6)
         nbk = self.nb = ttk.Notebook(w)
         nbk.pack(fill="both", expand=True, padx=8, pady=8)
         self.v = {}
+        pages = self.pages = []                    # (zone défilante, contenu) de chaque onglet
 
         def page(title):
-            f = ttk.Frame(nbk, padding=12)
-            nbk.add(f, text=title)
+            """Onglet dont le contenu défile (ascenseur affiché seulement s'il ne tient pas en hauteur)."""
+            outer = ttk.Frame(nbk)
+            nbk.add(outer, text=title)
+            cv = tk.Canvas(outer, highlightthickness=0, bd=0)
+            sb = ttk.Scrollbar(outer, orient="vertical", command=cv.yview)
+            cv.configure(yscrollcommand=sb.set)
+            outer.rowconfigure(0, weight=1)
+            outer.columnconfigure(0, weight=1)
+            cv.grid(row=0, column=0, sticky="nsew")
+            f = ttk.Frame(cv, padding=12)
+            item = cv.create_window((0, 0), window=f, anchor="nw")
+
+            def fit(_e=None):
+                need, have = f.winfo_reqheight(), cv.winfo_height()
+                cv.itemconfigure(item, width=cv.winfo_width(), height=max(need, have))
+                cv.configure(scrollregion=(0, 0, 1, max(need, have)))
+                if need > have > 1:
+                    sb.grid(row=0, column=1, sticky="ns")
+                else:
+                    sb.grid_remove()
+                    cv.yview_moveto(0)
+            cv.bind("<Configure>", fit)
+            f.bind("<Configure>", fit)
+            pages.append((cv, f))
             f.columnconfigure(1, weight=1)
             return f
 
@@ -270,8 +298,8 @@ class SettingsWindow:
         fd = ttk.LabelFrame(f, text="  Données partagées (GitHub, carte MeshCore)  ", padding=10)
         fd.grid(row=0, column=0, sticky="we")
         fd.columnconfigure(1, weight=1)
-        check(fd, "canaux_communs", "Noms de canaux et de régions, modèles de région communs : mettre à jour depuis "
-                                    "GitHub (au démarrage puis 1 fois par jour)").grid(row=0, column=0, columnspan=2,
+        check(fd, "canaux_communs", "Noms de canaux et de régions, modèles communs (région, configuration) : mettre à "
+                                    "jour depuis GitHub (au démarrage puis 1 fois par jour)").grid(row=0, column=0, columnspan=2,
                                                                                sticky="w")
         ttk.Label(fd, text="Dernière synchro :").grid(row=1, column=0, sticky="w", pady=3)
         sync_lbl = ttk.Label(fd, foreground="#555", text=app.cfg.get("canaux_communs_dernier") or "jamais")
@@ -280,9 +308,9 @@ class SettingsWindow:
                    command=lambda: app.names_sync_now(sync_lbl)).grid(row=2, column=0, sticky="w", pady=(6, 2))
         ttk.Label(fd, foreground="#777", wraplength=600, justify="left", text=(
             "Fichiers noms_canaux.json et noms_regions.json : les noms qui manquent sont ajoutés, tes noms ne sont "
-            "jamais retirés ; les canaux inconnus sont réessayés avec les nouveaux noms. modeles_region.json : "
-            "remplacé par la version de GitHub (tes modèles perso sont dans modeles_region_perso.json, jamais "
-            "touchés).")).grid(row=3, column=0, columnspan=2, sticky="w")
+            "jamais retirés ; les canaux inconnus sont réessayés avec les nouveaux noms. modeles_region.json et "
+            "modeles_config.json : remplacés par la version de GitHub (tes modèles perso sont dans "
+            "modeles_region_perso.json et modeles_config_perso.json, jamais touchés).")).grid(row=3, column=0, columnspan=2, sticky="w")
         lp = os.path.join(APP_DIR, "localites.json.gz")
         ttk.Label(fd, text="Table des localités :").grid(row=4, column=0, sticky="w", pady=(10, 3))
         loc_lbl = ttk.Label(fd, foreground="#555", text=(
@@ -409,12 +437,49 @@ class SettingsWindow:
         ttk.Label(f, foreground="#888", text=f"Données du compagnon : {DATA_DIR}"
                   + (f"  ({MODULE_INFO.get('nom', '')})" if MODULE_INFO else "")).grid(row=7, column=0, sticky="w")
 
-        b = ttk.Frame(w, padding=(8, 0, 8, 8))
-        b.pack(fill="x")
-        self.msg = ttk.Label(b, foreground="#1a7f37")
-        self.msg.pack(side="left")
-        ttk.Button(b, text="Fermer", command=w.destroy).pack(side="right")
-        ttk.Button(b, text="Enregistrer", command=self.save).pack(side="right", padx=6)
+        self.fit_window()
+
+    def fit_window(self):
+        """Taille de départ : la largeur du plus grand onglet, une hauteur raisonnable (jamais plus que l'écran),
+        placée entièrement à l'écran ; molette = défilement de l'onglet affiché."""
+        w = self.win
+        w.update_idletasks()
+        wide = max(f.winfo_reqwidth() for _, f in self.pages) + 20         # + ascenseur
+        high = max(f.winfo_reqheight() for _, f in self.pages)
+        sw, sh = w.winfo_screenwidth(), w.winfo_screenheight()
+        for cv, _ in self.pages:
+            cv.configure(width=min(wide, sw - 80), height=max(200, min(high, 460, sh - 260)))
+        w.update_idletasks()
+        ww, wh = w.winfo_reqwidth(), w.winfo_reqheight()
+        w.minsize(ww, min(300, wh))                 # plus étroite, la fenêtre couperait les textes
+        root = self.app.root
+        if sw >= root.winfo_rootx() >= 0:           # écran principal : pas de débordement (barre des tâches)
+            x = min(max(0, root.winfo_rootx() + 40), max(0, sw - ww - 20))
+            y = min(max(0, root.winfo_rooty() + 20), max(0, sh - wh - 100))
+            w.geometry(f"+{x}+{y}")
+
+        def wheel(ev):
+            if not getattr(ev.widget, "winfo_toplevel", None) or ev.widget.winfo_toplevel() is not w \
+                    or isinstance(ev.widget, tk.Listbox):
+                return None
+            cv = self.pages[self.nb.index("current")][0]
+            if cv.yview() != (0.0, 1.0):
+                step = -1 if (ev.num == 4 or ev.delta > 0) else 1
+                cv.yview_scroll(step * (1 if IS_MAC else 3), "units")
+            return "break"
+
+        def protect(x):
+            """Molette sur une liste déroulante ou un compteur : fait défiler, sans changer le réglage."""
+            for c in x.winfo_children():
+                if isinstance(c, (ttk.Combobox, ttk.Spinbox)):
+                    for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                        c.bind(seq, wheel)
+                protect(c)
+        protect(w)
+        for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            w.bind(seq, wheel)
+        for cv, _ in self.pages:
+            cv.configure(yscrollincrement=20)
 
     def open_doc(self):
         path = os.path.join(APP_DIR, "LISEZMOI.txt")
