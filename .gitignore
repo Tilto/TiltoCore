@@ -22,3 +22,9 @@ tiltocore-*.pyw
 # cles privees de mes noeuds (jamais publiees)
 cles_privees.json
 cles_privees.json.tmp
+
+# sauvegardes de modules (cles brouillees, reglages), profils supprimes, modeles perso : locaux seulement
+modules_sauvegardes/
+modules_supprimes/
+modeles_config_perso.json
+modeles_region_perso.json
