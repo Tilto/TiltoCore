@@ -1,0 +1,30 @@
+{
+ "_info": "Modèles de configuration proposés par TiltoCore (Outils > Préparer un module). Ce fichier est remplacé par la version du dépôt GitHub : tes modèles à toi vont dans modeles_config_perso.json (même format). « type » : « repeteur » (répéteur et room server : commandes de la console du répéteur, ex. set tx 22) ou « compagnon » (commandes de la console TiltoCore, ex. radio 869.618 62.5 8 8, tx 22, region be = région par défaut, hash 2 = identifiants de chemin sur 2 octets). « commandes » : envoyées dans l'ordre. « region » (type repeteur) : nom du modèle de modeles_region.json appliqué ensuite. Le nom, le mot de passe admin, la position et le propriétaire se règlent dans l'assistant, pas ici.",
+ "modeles": {
+  "Répéteur Tchiniss.net": {
+   "type": "repeteur",
+   "region": "Belgique Tchiniss.net",
+   "commandes": [
+    "set radio 869.618,62.5,8,8",
+    "set tx 22",
+    "set dutycycle 50",
+    "set advert.interval 240",
+    "set flood.advert.interval 3",
+    "set flood.max 64",
+    "set flood.max.advert 8",
+    "set guest.password hello",
+    "set loop.detect moderate",
+    "set path.hash.mode 1"
+   ]
+  },
+  "Compagnon Tchiniss.net": {
+   "type": "compagnon",
+   "commandes": [
+    "radio 869.618 62.5 8 8",
+    "tx 22",
+    "region be",
+    "hash 2"
+   ]
+  }
+ }
+}

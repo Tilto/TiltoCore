@@ -4,7 +4,8 @@
 derrière les messages : par où ils passent, quels relais les portent, ce que la radio capte. TiltoCore
 permet aussi d'administrer les répéteurs à distance et de mettre à jour le firmware des modules.
 
-Il se connecte en **Bluetooth** à un module MeshCore *Companion* ; l'USB ne sert qu'à flasher les modules.
+Il se connecte en **Bluetooth** (ou par USB) à un module MeshCore *Companion* ; l'USB sert aussi à
+préparer et flasher les modules.
 
 **[⬇ Télécharger la dernière version](https://github.com/Tilto/TiltoCore/releases/latest)** ·
 licence CC BY-NC-SA 4.0 · un projet [Tchiniss.net](https://tchiniss.net/) /
@@ -75,6 +76,23 @@ Bluetooth fiable.
 
 ![Firmware d'un répéteur : version installée, dernière version et bootloader OTAFIX](captures/tiltocore-firmware-repeteur.png)
 
+## Préparer un module neuf ou à recycler
+
+**Outils > Préparer un module…** : tu branches le module en USB, et un assistant fait tout, étape par
+étape :
+
+1. **Détection** : port, puce, firmware présent, bootloader (OTAFIX, GDFU ou d'origine, lu dans
+   `INFO_UF2.TXT` en mode DFU).
+2. **Analyse** : version, rôle, nom, clé, radio, position, propriétaire, et écarts avec la
+   configuration du réseau.
+3. **Installation** : firmware MeshCore et bootloader OTAFIX, seulement s'il y a une mise à jour ;
+   avancement en %, consignes au bon moment (double appui sur RESET, BOOT + RESET). La clé du
+   module peut être sauvegardée puis remise.
+4. **Configuration** : nom, mot de passe admin, **modèle de configuration** (`modeles_config.json`,
+   type répéteur ou compagnon), modèle de région, radio, position GPS (lue sur le module ou celle du
+   PC, avec liens vers la carte), propriétaire.
+5. **Suivi** : journal, puis « Module prêt : il peut être mis en place ».
+
 ## Le piloter depuis tes propres programmes
 
 Un serveur TCP local (désactivé par défaut, 127.0.0.1) avec un protocole texte ligne par ligne :
@@ -84,8 +102,9 @@ lire les messages reçus, en envoyer sur un canal. Un exemple PHP est fourni (`e
 
 Notifications, reconnexion automatique, messages privés avec accusé de réception et renvoi, partage
 de canaux (lien et QR code), macros `&xxx` (météo, heure…), plusieurs modules sur le même PC,
-publication de tes modules sur la carte publique MeshCore, listes communes de canaux, de régions et
-de modèles de région partagées via ce dépôt, mise à jour de TiltoCore intégrée.
+publication de tes modules sur la carte publique MeshCore, listes communes de canaux, de régions, de
+modèles de région et de modèles de configuration partagées via ce dépôt, mise à jour de TiltoCore
+intégrée.
 
 ## Installation
 
@@ -130,7 +149,8 @@ clés privées), `tc_firmware.py` (mise à jour firmware, DFU), `tc_localites.py
 (observateur MQTT), `tc_repeteur.py` (administration d'un répéteur), `tc_reglages.py` (réglages),
 `tc_fiches.py` (fiche d'un nœud, voisins, mon nœud), `tc_outils.py` (fenêtre Outils),
 `tc_radio.py` (détection des canaux, noms, journal radio), `tc_fenetres.py` (fenêtres secondaires)
-et `tc_liaison.py` (liaison module : profils, connexion Bluetooth / USB).
+`tc_liaison.py` (liaison module : profils, connexion Bluetooth / USB) et `tc_preparation.py`
+(assistant « Préparer un module »).
 Chaque fichier indique dans son en-tête la version de TiltoCore dont il fait partie.
 
 ## Licence

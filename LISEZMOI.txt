@@ -1,4 +1,21 @@
-TiltoCore 1.10.0 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.11.0 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+
+NOUVEAUTES 1.11.0 : Outils > "Preparer un module..." (fichier tc_preparation.py) : assistant
+  pour un module neuf ou a recycler branche en USB. 1. Detection (port, puce, firmware,
+  bootloader ; en mode DFU, lecture de INFO_UF2.TXT puis un appui sur RESET). 2. Analyse :
+  firmware, role, version, nom, cle, radio, modele, bootloader (OTAFIX, GDFU ou d'origine),
+  position, proprietaire, et ecarts avec le modele de configuration. 3. Installation : role,
+  modele (recherche en tapant), firmware et bootloader OTAFIX (coches seulement s'il y a une
+  mise a jour), "Tout effacer" et "Garder la cle et les reglages" (cle privee sauvegardee
+  brouillee dans cles_privees.json, reglages dans modules_sauvegardes/), avancement en %,
+  passage automatique en mode bootloader, consignes RESET / BOOT quand il le faut.
+  4. Configuration : nom, mot de passe admin (envoye seulement s'il est rempli), modele de
+  configuration (modeles_config.json, commun, et modeles_config_perso.json ; type repeteur
+  ou compagnon), modele de region, radio, position GPS (lue sur le module, sinon celle du
+  PC ; liens Google Maps / OpenStreetMap), proprietaire (tchiniss.net par defaut).
+  5. Suivi : journal, puis "Module pret : il peut etre mis en place". Boite "Modele de
+  region" partagee avec la configuration d'un repeteur. Liaison module : clic droit sur un
+  profil = Utiliser, Se deconnecter, Supprimer (deplace dans modules_supprimes/).
 
 NOUVEAUTES 1.10.0 : Connexion simplifiee : un seul bouton "Liaison module..." en haut a
   gauche. Il ouvre la liste des modules (profils) deja utilises sur ce PC : double-clic =

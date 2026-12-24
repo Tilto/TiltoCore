@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.10.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -946,120 +946,14 @@ class RepeaterAdminWindow:
 
     def region_model(self):
         """Modèles de région : communs (GitHub, remplacés par leur nouvelle version) et perso (jamais touchés)."""
-        if reuse_window(self.app, ("modele_region", self.key)):
-            return
-        reg = self.region_attendue()
-        d = tk.Toplevel(self.win)
-        register_window(self.app, ("modele_region", self.key), d)
-        d.title("Modèle de région")
-        d.transient(self.win)
-        f = ttk.Frame(d, padding=10)
-        f.pack(fill="both", expand=True)
-        ttk.Label(f, wraplength=480, justify="left", text=(
-            "Commandes envoyées au répéteur, une par ligne, dans l'ordre. Les modèles communs viennent de "
-            "GitHub (mis à jour avec les noms de canaux) ; tes modifications s'enregistrent comme modèle "
-            "perso.")).pack(anchor="w")
-        top = ttk.Frame(f)
-        top.pack(fill="x", pady=(6, 0))
-        ttk.Label(top, text="Modèle :").pack(side="left")
-        var = tk.StringVar()
-        cb = ttk.Combobox(top, textvariable=var, state="readonly", width=40)
-        cb.pack(side="left", padx=4)
-        kind = ttk.Label(f, foreground="#888")
-        kind.pack(anchor="w")
-        t = tk.Text(f, width=56, height=17, font=(MONO_FONT, 10))
-        t.pack(fill="both", expand=True, pady=6)
-        st = {"labels": {}, "cur": None}
-
-        def load_list(select=None):
-            com, per = modeles_communs(), modeles_perso(self.app)
-            labels = {}
-            for n, c in com.items():
-                labels[n.replace("{region}", reg)] = ("c", n, modele_cmds(c, reg), c)
-            for n, c in per.items():
-                labels[f"{n} (perso)"] = ("p", n, modele_cmds(c, reg), c)
-            st["labels"] = labels
-            cb.configure(values=list(labels))
-            want = select or self.app.cfg.get("modele_region_choisi")
-            lab = next((k for k, v in labels.items() if f"{v[0]}:{v[1]}" == want), None)
-            if lab is None and want == "c:Belgique (be)":        # ancien nom du modèle belge
-                lab = next((k for k, v in labels.items() if v[0] == "c" and v[3] == MODELE_BE), None)
-            if lab is None:                    # par défaut : le modèle conseillé
-                dm = self.default_model()
-                lab = next((k for k, v in labels.items() if v[2] == dm), None) or next(iter(labels))
-            var.set(lab)
-            show(lab)
-
-        def show(lab):
-            k, n, cmds, _raw = st["labels"][lab]
-            st["cur"] = lab
-            t.delete("1.0", "end")
-            t.insert("1.0", "\n".join(cmds))
-            kind.configure(text="Modèle commun (GitHub) : une nouvelle version publiée le remplace."
-                           if k == "c" else "Modèle perso (modeles_region_perso.json) : jamais remplacé.")
-            btn_del.configure(state="normal" if k == "p" else "disabled")
-
-        def text_cmds():
-            return [x.strip() for x in t.get("1.0", "end").splitlines() if x.strip()]
-
-        def save_perso(cmds, name=None):
-            k, n, _, raw = st["labels"][st["cur"]]
-            if name is None:
-                name = simpledialog.askstring("TiltoCore — modèle perso", "Nom du modèle perso :",
-                                              initialvalue=n if k == "p" else f"{n.replace('{region}', reg)} — moi",
-                                              parent=d)
-                name = (name or "").strip()
-                if not name:
-                    return None
-            per = modeles_perso(self.app)
-            if any("{region}" in c for c in raw):   # modèle générique : garder {region}
-                rx = re.compile(r"(?<![\w-])" + re.escape(reg) + r"(?![\w-])")
-                cmds = [rx.sub("{region}", c) for c in cmds]
-            per[name] = cmds
-            save_modeles_perso(per)
-            load_list(select=f"p:{name}")
-            return name
-
-        def delete():
-            k, n, _, _r = st["labels"][st["cur"]]
-            if k != "p" or not messagebox.askyesno("TiltoCore", f"Supprimer le modèle perso « {n} » ?", parent=d):
-                return
-            per = modeles_perso(self.app)
-            per.pop(n, None)
-            save_modeles_perso(per)
-            load_list()
-
-        def apply():
-            cmds = text_cmds()
-            if not cmds:
-                return
-            k, n, orig, _r = st["labels"][st["cur"]]
-            if cmds != orig:                   # modifié : à garder comme modèle perso
-                if k == "p":
-                    save_perso(cmds, name=n)
-                elif messagebox.askyesno("TiltoCore", f"Tu as modifié le modèle commun « {st['cur']} ».\n\n"
-                                         "L'enregistrer comme modèle perso (pour le retrouver tel quel) ?",
-                                         parent=d):
-                    if save_perso(cmds) is None:
-                        return
-            k, n, _, _r = st["labels"][st["cur"]]
-            self.app.cfg["modele_region_choisi"] = f"{k}:{n}"
+        def apply(label, key, cmds):
+            self.app.cfg["modele_region_choisi"] = key
             self.app.cfg["modele_region"] = cmds
             save_config(self.app.cfg)
-            d.destroy()
             self.run_sequence(cmds)
-
-        bf = ttk.Frame(f)
-        bf.pack(fill="x")
-        ttk.Button(bf, text="Enregistrer comme modèle perso…", command=lambda: save_perso(text_cmds())).pack(
-            side="left")
-        btn_del = ttk.Button(bf, text="Supprimer", command=delete)
-        btn_del.pack(side="left", padx=4)
-        ttk.Button(bf, text="Annuler", command=d.destroy).pack(side="right")
-        ttk.Button(bf, text="Appliquer au répéteur", command=apply).pack(side="right", padx=6)
-        cb.bind("<<ComboboxSelected>>", lambda e: show(var.get()))
-        load_list()
-        d.grab_set()
+        region_model_dialog(self.app, self.win, ("modele_region", self.key), self.region_attendue(),
+                            self.app.cfg.get("modele_region_choisi"), self.default_model(), apply,
+                            "Appliquer au répéteur")
 
     def read_regions(self):
         """Affiche l'arbre des régions du répéteur, avec flood.max.unscoped sur la ligne « * »."""
@@ -1167,6 +1061,122 @@ MODELE_BE = ["region put eu *", "region put be eu", "region put fr eu", "region 
 MODELE_UNIQUE = ["region put {region}", "region allowf *", "region allowf {region}", "region default {region}",
                  "region home {region}", "set flood.max.unscoped 3", "region save"]
 MODELES_INTEGRES = {"Belgique Tchiniss.net": MODELE_BE, "Région unique ({region})": MODELE_UNIQUE}
+def region_model_dialog(app, parent, wkey, reg, select, default_cmds, on_apply, apply_label):
+    """Boîte « Modèle de région » : choisir, modifier, enregistrer comme modèle perso, supprimer ; le bouton
+    `apply_label` appelle on_apply(libellé, "c:nom" ou "p:nom", commandes avec la région remplacée).
+    Utilisée par l'administration d'un répéteur et par « Préparer un module »."""
+    if reuse_window(app, wkey):
+        return
+    d = tk.Toplevel(parent)
+    register_window(app, wkey, d)
+    d.title("Modèle de région")
+    d.transient(parent)
+    f = ttk.Frame(d, padding=10)
+    f.pack(fill="both", expand=True)
+    ttk.Label(f, wraplength=480, justify="left", text=(
+        "Commandes envoyées au répéteur, une par ligne, dans l'ordre. Les modèles communs viennent de "
+        "GitHub (mis à jour avec les noms de canaux) ; tes modifications s'enregistrent comme modèle "
+        "perso.")).pack(anchor="w")
+    top = ttk.Frame(f)
+    top.pack(fill="x", pady=(6, 0))
+    ttk.Label(top, text="Modèle :").pack(side="left")
+    var = tk.StringVar()
+    cb = ttk.Combobox(top, textvariable=var, state="readonly", width=40)
+    cb.pack(side="left", padx=4)
+    kind = ttk.Label(f, foreground="#888")
+    kind.pack(anchor="w")
+    t = tk.Text(f, width=56, height=17, font=(MONO_FONT, 10))
+    t.pack(fill="both", expand=True, pady=6)
+    st = {"labels": {}, "cur": None}
+
+    def load_list(select=None):
+        com, per = modeles_communs(), modeles_perso(app)
+        labels = {}
+        for n, c in com.items():
+            labels[n.replace("{region}", reg)] = ("c", n, modele_cmds(c, reg), c)
+        for n, c in per.items():
+            labels[f"{n} (perso)"] = ("p", n, modele_cmds(c, reg), c)
+        st["labels"] = labels
+        cb.configure(values=list(labels))
+        want = select
+        lab = next((k for k, v in labels.items() if f"{v[0]}:{v[1]}" == want), None)
+        if lab is None and want == "c:Belgique (be)":        # ancien nom du modèle belge
+            lab = next((k for k, v in labels.items() if v[0] == "c" and v[3] == MODELE_BE), None)
+        if lab is None:                    # par défaut : le modèle conseillé
+            lab = next((k for k, v in labels.items() if v[2] == default_cmds), None) or next(iter(labels))
+        var.set(lab)
+        show(lab)
+
+    def show(lab):
+        k, n, cmds, _raw = st["labels"][lab]
+        st["cur"] = lab
+        t.delete("1.0", "end")
+        t.insert("1.0", "\n".join(cmds))
+        kind.configure(text="Modèle commun (GitHub) : une nouvelle version publiée le remplace."
+                       if k == "c" else "Modèle perso (modeles_region_perso.json) : jamais remplacé.")
+        btn_del.configure(state="normal" if k == "p" else "disabled")
+
+    def text_cmds():
+        return [x.strip() for x in t.get("1.0", "end").splitlines() if x.strip()]
+
+    def save_perso(cmds, name=None):
+        k, n, _, raw = st["labels"][st["cur"]]
+        if name is None:
+            name = simpledialog.askstring("TiltoCore — modèle perso", "Nom du modèle perso :",
+                                          initialvalue=n if k == "p" else f"{n.replace('{region}', reg)} — moi",
+                                          parent=d)
+            name = (name or "").strip()
+            if not name:
+                return None
+        per = modeles_perso(app)
+        if any("{region}" in c for c in raw):   # modèle générique : garder {region}
+            rx = re.compile(r"(?<![\w-])" + re.escape(reg) + r"(?![\w-])")
+            cmds = [rx.sub("{region}", c) for c in cmds]
+        per[name] = cmds
+        save_modeles_perso(per)
+        load_list(select=f"p:{name}")
+        return name
+
+    def delete():
+        k, n, _, _r = st["labels"][st["cur"]]
+        if k != "p" or not messagebox.askyesno("TiltoCore", f"Supprimer le modèle perso « {n} » ?", parent=d):
+            return
+        per = modeles_perso(app)
+        per.pop(n, None)
+        save_modeles_perso(per)
+        load_list()
+
+    def apply():
+        cmds = text_cmds()
+        if not cmds:
+            return
+        k, n, orig, _r = st["labels"][st["cur"]]
+        if cmds != orig:                   # modifié : à garder comme modèle perso
+            if k == "p":
+                save_perso(cmds, name=n)
+            elif messagebox.askyesno("TiltoCore", f"Tu as modifié le modèle commun « {st['cur']} ».\n\n"
+                                     "L'enregistrer comme modèle perso (pour le retrouver tel quel) ?",
+                                     parent=d):
+                if save_perso(cmds) is None:
+                    return
+        k, n, _, _r = st["labels"][st["cur"]]
+        lab = st["cur"]
+        d.destroy()
+        on_apply(lab, f"{k}:{n}", cmds)
+
+    bf = ttk.Frame(f)
+    bf.pack(fill="x")
+    ttk.Button(bf, text="Enregistrer comme modèle perso…", command=lambda: save_perso(text_cmds())).pack(
+        side="left")
+    btn_del = ttk.Button(bf, text="Supprimer", command=delete)
+    btn_del.pack(side="left", padx=4)
+    ttk.Button(bf, text="Annuler", command=d.destroy).pack(side="right")
+    ttk.Button(bf, text=apply_label, command=apply).pack(side="right", padx=6)
+    cb.bind("<<ComboboxSelected>>", lambda e: show(var.get()))
+    load_list()
+    d.grab_set()
+
+
 MODELES_INFO = ("Modèles de régions proposés par TiltoCore (configuration d'un répéteur > Modèle de région). "
                 "Ce fichier est remplacé par la version du dépôt GitHub : tes modèles à toi vont dans "
                 "modeles_region_perso.json. {region} = région attendue des réglages.")

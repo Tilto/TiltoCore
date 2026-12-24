@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-TiltoCore 1.10.0 — messages des canaux # et conversations privées d'un module MeshCore Companion
+TiltoCore 1.11.0 — messages des canaux # et conversations privées d'un module MeshCore Companion
 en Bluetooth (BLE), depuis Windows, Linux ou macOS.
 
 Fichier à lancer : Lancer.bat (Windows), lancer.sh (Linux) ou l'application TiltoCore (macOS).
@@ -201,7 +201,7 @@ DEFAULT_CONFIG = {
     "mes_repeteurs": {},           # répéteurs où je me suis connecté en admin : {clé: nom} (publiés sur la carte)
 }
 PUBLIC_KEY = "8b3387e9c5cdea6ac9e5edbaa115cd72"
-VERSION = "1.10.0"
+VERSION = "1.11.0"
 LICENCE = "Creative Commons BY-NC-SA 4.0"
 LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.fr"
 AUTEUR = "Tilto / Pascal Duc"
@@ -300,8 +300,10 @@ def load_config():
         MODULE_INFO.update({"id": mid, "nom": mj.get("nom", ""), "cle": mj.get("cle", "")})
         if mj.get("connexion"):
             MODULE_INFO["connexion"] = mj["connexion"]
-        elif cfg.get("adresse"):              # profil d'avant 1.10 : la dernière liaison est la sienne
+        elif cfg.get("adresse") and not cfg.get("liaison_reprise"):
+            # profil d'avant 1.10 (une seule fois) : la dernière liaison est la sienne
             MODULE_INFO["connexion"] = {"adresse": cfg["adresse"], "appareil": cfg.get("appareil", "")}
+        cfg["liaison_reprise"] = True
         reg = mj.get("reglages", {})
         en_clair = en_clair or bool((reg.get("observateur") or {}).get("motdepasse", "")) and not str(
             reg["observateur"]["motdepasse"]).startswith(tc_commun.BROUILLE_PREFIXE)
@@ -349,6 +351,41 @@ def save_config(cfg):
             os.replace(tmp, mf)
     except Exception:
         log.exception("Enregistrement de la configuration")
+
+
+class WrongModule(Exception):
+    """Connexion demandée pour un profil, mais c'est un autre module qui a répondu."""
+
+
+def forget_liaison(mid, address):
+    """Oublie la liaison `address` mémorisée dans le profil `mid` (module.json, et en mémoire si affiché)."""
+    if MODULE_INFO.get("id") == mid and (MODULE_INFO.get("connexion") or {}).get("adresse") == address:
+        MODULE_INFO.pop("connexion", None)
+    path = os.path.join(MODULES_DIR, mid, "module.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            mj = json.load(f)
+        if (mj.get("connexion") or {}).get("adresse") == address:
+            mj.pop("connexion", None)
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(mj, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, path)
+            log.info("Profil %s : liaison %s oubliée", mid, address)
+    except (OSError, ValueError):
+        pass
+
+
+def forget_liaison_ailleurs(mid, address):
+    """Une liaison (adresse Bluetooth / port USB) appartient au module qui y a répondu : on la retire des
+    autres profils (ex. ancienne adresse reprise par erreur pour un autre profil)."""
+    try:
+        ids = os.listdir(MODULES_DIR)
+    except OSError:
+        return
+    for other in ids:
+        if other != mid and os.path.isfile(os.path.join(MODULES_DIR, other, "module.json")):
+            forget_liaison(other, address)
 
 
 def list_module_profiles():
@@ -1847,6 +1884,20 @@ class MeshWorker:
         name = info.get("name", "")
         mid, path = module_dir_for(pub)
         liaison = {"adresse": address, "appareil": (self.cfg or {}).get("appareil", "") or address}
+        expect, self.expect_mid = getattr(self, "expect_mid", None), None
+        if expect and expect != mid:
+            # la liaison mémorisée pour le profil « expect » mène à un autre module : on l'oublie
+            forget_liaison(expect, address)
+            if (self.cfg or {}).get("adresse") == address:
+                self.cfg["adresse"] = ""
+                save_config(self.cfg)
+            other = read_module_json(path).get("nom") or name or mid
+            log.warning("Liaison %s du profil %s : c'est le module %s (%s) qui répond — liaison oubliée",
+                        address, expect, name, mid)
+            raise WrongModule(f"La liaison mémorisée pour ce profil ({address}) mène au module {other} "
+                              f"[{mid}], pas à celui-ci : elle est oubliée. Utilise « Ajouter un module… » "
+                              f"pour retrouver le bon.")
+        forget_liaison_ailleurs(mid, address)      # une même liaison ne peut appartenir qu'à un profil
         if os.path.normcase(path) == os.path.normcase(DATA_DIR):
             if MODULE_INFO.get("connexion") != liaison:
                 MODULE_INFO["connexion"] = liaison
@@ -2001,6 +2052,18 @@ class MeshWorker:
         self.mc = mc
         try:
             await self.switch_module(mc.self_info or {}, target)
+        except WrongModule as e:
+            # liaison choisie pour un profil, mais c'est un AUTRE module qui a répondu : on n'y bascule pas
+            self.mc = None
+            try:
+                await mc.disconnect()
+            except Exception:
+                pass
+            self.want = False
+            self.post("auto", on=False)
+            self.post("link", up=False)
+            self.post("liaison_wrong", text=str(e))
+            return False
         except Exception:
             log.exception("Changement du dossier de données du module")
 
@@ -5739,6 +5802,11 @@ class App:
             self.tcp_var.set(d["text"])
         elif kind == "scan":
             LiaisonWindow.open(self).show_found(d["found"])
+        elif kind == "liaison_wrong":
+            self.warn(d["text"])
+            w = LiaisonWindow.open(self)
+            w.say(d["text"], "#c00000")
+            w.refresh()
         elif kind == "status":
             self.status_var.set(d["text"])
         elif kind == "notify":

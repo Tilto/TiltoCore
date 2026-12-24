@@ -3,7 +3,7 @@ déconnexion, ajout d'un module (recherche Bluetooth et USB).
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.10.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -72,6 +72,7 @@ class LiaisonWindow:
         self.tree.pack(side="left", fill="both", expand=True)
         self.tree.bind("<Double-1>", lambda e: self.use())
         self.tree.bind("<<TreeviewSelect>>", lambda e: self.update_buttons())
+        self.tree.bind("<Button-3>", self.row_menu)
 
         bf = ttk.Frame(w, padding=(10, 6, 10, 0))
         bf.pack(fill="x")
@@ -191,10 +192,57 @@ class LiaisonWindow:
                 await wk.stop_auto()
             await wk.view_module(mid)
             if target:
+                wk.expect_mid = mid           # si un autre module répond, on ne bascule pas sur lui
                 await wk.start_auto(target)
             else:                       # ancien profil : on le cherche, son nom Bluetooth contient son nom
                 await wk.scan_all()
         wk.submit(seq())
+
+    def row_menu(self, ev):
+        """Clic droit sur un module : Utiliser (comme le double-clic), Se déconnecter, Supprimer."""
+        row = self.tree.identify_row(ev.y)
+        if not row:
+            return "break"
+        self.tree.selection_set(row)
+        self.tree.focus(row)
+        self.update_buttons()
+        app = self.app
+        cur = row == MODULE_INFO.get("id")
+        busy = app.connected or app.worker.want
+        m = tk.Menu(self.win, tearoff=0)
+        m.add_command(label="Utiliser ce module", command=self.use,
+                      state="normal" if not (cur and busy) else "disabled")
+        m.add_command(label="Se déconnecter du module", command=self.toggle,
+                      state="normal" if cur and busy else "disabled")
+        m.add_separator()
+        m.add_command(label="Supprimer ce profil…", command=lambda: self.delete_profile(row),
+                      state="disabled" if cur else "normal")
+        m.tk_popup(ev.x_root, ev.y_root)
+        return "break"
+
+    def delete_profile(self, mid):
+        """Retire un profil de la liste : son dossier modules/<id> est déplacé dans modules_supprimes/
+        (rien n'est effacé ; on peut le remettre dans modules/ à la main)."""
+        if mid == MODULE_INFO.get("id"):
+            self.say("Ce profil est affiché : bascule d'abord sur un autre module pour le supprimer.", "#b26b00")
+            return
+        src = os.path.join(MODULES_DIR, mid)
+        nom = read_module_json(src).get("nom") or mid
+        if not messagebox.askyesno("TiltoCore", f"Supprimer le profil « {nom} » ({mid}) ?\n\n"
+                                   "Son historique, ses voisins et ses réglages sont déplacés dans le dossier "
+                                   "modules_supprimes (rien n'est effacé définitivement).", parent=self.win):
+            return
+        dst_dir = os.path.join(APP_DIR, "modules_supprimes")
+        dst = os.path.join(dst_dir, f"{mid}_{datetime.datetime.now():%Y%m%d-%H%M%S}")
+        try:
+            os.makedirs(dst_dir, exist_ok=True)
+            shutil.move(src, dst)
+        except OSError as e:
+            self.say(f"Impossible de supprimer le profil {mid} : {e}", "#c62828")
+            return
+        log.info("Profil %s (%s) déplacé dans %s", mid, nom, dst)
+        self.say(f"Profil « {nom} » supprimé (déplacé dans modules_supprimes).")
+        self.refresh()
 
     def connect_current(self):
         cx = MODULE_INFO.get("connexion") or {}
@@ -207,6 +255,7 @@ class LiaisonWindow:
         self.app.cfg["appareil"] = cx.get("appareil") or self.app.cfg.get("appareil") or target
         save_config(self.app.cfg)
         self.say(f"Connexion à {MODULE_INFO.get('nom') or target} ({liaison_label({'adresse': target})})…")
+        self.app.worker.expect_mid = MODULE_INFO.get("id")
         self.app.worker.submit(self.app.worker.start_auto(target))
 
     def toggle(self):
@@ -279,5 +328,6 @@ class LiaisonWindow:
         async def seq():
             if wk.want or wk.is_connected():
                 await wk.stop_auto()
+            wk.expect_mid = None              # nouveau module : son profil sera créé / repris
             await wk.start_auto(target)
         wk.submit(seq())

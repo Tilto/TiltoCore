@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.10.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -1375,8 +1375,9 @@ class MyNodeWindow:
         if t.get("time"):
             ecart = int(t["time"] - time.time())
             if abs(ecart) > 60:
+                sens = "d'avance" if ecart > 0 else "de retard"     # (f-string simple : Python 3.8+)
                 warn.append(("heure", f"Heure : l'horloge du module a {abs(ecart)} s "
-                                      f"{"d'avance" if ecart > 0 else "de retard"} sur le PC. "
+                                      f"{sens} sur le PC. "
                                       f"Bouton « régler l'heure » (clock sync). Une heure fausse "
                                       f"perturbe l'ordre des messages et les annonces."))
         if not (si.get("adv_lat") or si.get("adv_lon")):
