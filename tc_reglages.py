@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.3 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.4 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -188,6 +188,10 @@ class SettingsWindow:
                 self.ov["iata"].set("LGG")
         ttk.Button(sf, text="Préréglage ON8AR", command=preset_on8ar).pack(side="left", padx=6)
         row(f, 1, "Serveur", sf, "")
+        login_lk = tk.Label(f, text="obtenir un login ON8AR", fg="#0645ad", cursor="hand2",
+                            font=(UI_FONT, 9, "underline"))
+        login_lk.bind("<Button-1>", lambda e: webbrowser.open("https://analyzer.on8ar.eu/#/account?tab=nodes"))
+        login_lk.grid(row=1, column=2, sticky="w", padx=8)
         pf = ttk.Frame(f)
         ttk.Spinbox(pf, textvariable=ovar("port"), from_=1, to=65535, width=7).pack(side="left")
         ttk.Combobox(pf, textvariable=ovar("transport"), values=["websockets", "tcp"], state="readonly",

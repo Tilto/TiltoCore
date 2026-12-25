@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.3 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.4 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -82,8 +82,33 @@ def fw_boards(assets, role=FW_ROLE):
     return out
 
 
-def fw_guess_board(model, boards):
-    """Carte correspondant au modèle annoncé par le module (ex. « Xiao S3 WIO » -> Xiao_S3_WIO)."""
+FW_MARQUES = {"lilygo", "heltec", "seeed", "elecrow", "studio", "board", "dev"}
+
+
+def fw_mots(n):
+    """Mots utiles d'un nom normalisé : sans la marque, et « t_beam » = « tbeam » (sinon un T-Beam ressemble à un
+    T-Echo : même marque, même « T »)."""
+    out = []
+    for t in n.split("_"):
+        if out and len(out[-1]) == 1 and out[-1].isalpha():
+            out[-1] += t
+        else:
+            out.append(t)
+    return {t for t in out if t not in FW_MARQUES}
+
+
+def fw_tbeam(model):
+    """Vrai pour « LilyGo T-Beam » tout court : deux cartes portent ce nom (radio SX1262 ou SX1276)."""
+    return bool(re.fullmatch(r"(lilygo)?tbeam", fw_norm(model).replace("_", "")))
+
+
+def fw_guess_board(model, boards, tx_max=None):
+    """Carte correspondant au modèle annoncé par le module (ex. « Xiao S3 WIO » -> Xiao_S3_WIO), ou None.
+    tx_max : puissance maximale annoncée (dBm) ; elle départage les deux T-Beam (SX1276 : 20, SX1262 : 22)."""
+    if fw_norm(model) and "(" in str(model):     # « Ikoka … (Xiao_nrf52) » : d'abord sans la parenthèse
+        hit = fw_guess_board(re.sub(r"\(.*?\)", " ", str(model)), boards, tx_max)
+        if hit:
+            return hit
     m = fw_norm(model)
     if not m:
         return None
@@ -91,13 +116,21 @@ def fw_guess_board(model, boards):
     if m in by:
         return by[m]
     sq = m.replace("_", "")                       # « Seeed T1000-E » contient « t1000e »
-    inside = [b for nb_, b in by.items() if len(nb_.replace("_", "")) >= 5 and nb_.replace("_", "") in sq]
+    if fw_tbeam(model):
+        puce = {20: "sx1276", 22: "sx1262"}.get(tx_max, r"sx12(62|76)")
+        hits = [b for nb_, b in by.items() if re.fullmatch("(lilygo)?tbeam" + puce, nb_.replace("_", ""))]
+        return hits[0] if len(hits) == 1 else None
+    inside = []
+    for nb_, b in by.items():
+        n = nb_.replace("_", "")
+        if len(n) >= 5 and re.search(re.escape(n) + (r"(?!\d)" if n[-1].isdigit() else ""), sq):   # t1 ≠ t190
+            inside.append(b)
     if inside:
         return max(inside, key=len)
-    mt = set(m.split("_"))
+    mt = fw_mots(m)
     best, score = None, 0.0
     for nb_, b in by.items():
-        bt = set(nb_.split("_"))
+        bt = fw_mots(nb_)
         sc = len(mt & bt) / max(len(mt | bt), 1)
         if sc > score:
             best, score = b, sc
@@ -429,7 +462,8 @@ class FirmwareWindow:
                                       if repeater else "Bluetooth (nRF52 seulement, plus lent)",
                                       variable=self.mode, value="ota", command=self.update_choice)
         self.rb_ota.pack(side="left", padx=6)
-        r1 = ttk.Frame(cf)
+        self.lbl_usb = ttk.Label(cf, text="", wraplength=780, justify="left", font=(UI_FONT, 9, "bold"))
+        r1 = self.r1 = ttk.Frame(cf)
         r1.pack(fill="x")
         ttk.Label(r1, text="Carte :").pack(side="left")
         self.board = tk.StringVar()
@@ -487,7 +521,7 @@ class FirmwareWindow:
         ttk.Button(bb, text="Page OTAFIX", command=lambda: webbrowser.open(
             (self.otafix or {}).get("page") or f"https://github.com/{OTAFIX_REPO}/releases")).pack(side="left")
 
-        lf = ttk.LabelFrame(f, text="Déroulement", padding=6)
+        lf = self.lf_out = ttk.LabelFrame(f, text="Déroulement", padding=6)
         lf.pack(fill="both", expand=True, pady=(8, 0))
         self.out = tk.Text(lf, height=12, bg="#0d1117", fg="#d0d7de", font=(MONO_FONT, 9), wrap="word",
                            state="disabled")
@@ -505,8 +539,7 @@ class FirmwareWindow:
                        "Une mise à jour normale garde les réglages du répéteur.\n")
             self.start_read()
         else:
-            self.write(f"Mise à jour par le câble USB (le plus rapide) ; un {self.mot} nRF52 peut aussi être mis à jour "
-                       "par Bluetooth. Une mise à jour normale garde les réglages, les contacts et les canaux du "
+            self.write("Une mise à jour normale garde les réglages, les contacts et les canaux du "
                        f"{self.mot}.\n")
             if dev.get("ver") and dev.get("model"):
                 self.rd_lbl.configure(text=f"✔ Infos du {self.mot} déjà lues (fenêtre « Mon compagnon »).", foreground="#1a7f37")
@@ -515,6 +548,7 @@ class FirmwareWindow:
             else:
                 self.start_read()
         self.refresh_ports()
+        self.win.after(2000, self._port_tick)
         threading.Thread(target=self.load, daemon=True).start()
 
     def start_read(self):
@@ -644,16 +678,51 @@ class FirmwareWindow:
     def refresh_ports(self):
         try:
             from serial.tools import list_ports
-            ports = [(p.device, p.description or "") for p in list_ports.comports()]
+            found = list(list_ports.comports())
+            ports = [(p.device, p.description or "") for p in found]
+            self.ports_usb = [p.device for p in found if p.vid is not None]   # vrais ports USB (pas ceux du Bluetooth)
         except Exception as e:
-            ports = []
+            ports, self.ports_usb = [], []
             log.info("Ports série : %s", e)
         self.ports = ports
         vals = [f"{d} — {desc}" for d, desc in ports]
         self.cb_port.configure(values=vals)
+        if self.port.get() and self.port.get() not in vals:
+            self.port.set("")                    # module débranché
         if vals and not self.port.get():
-            pref = next((v for v in vals if re.search(r"usb|serial|cp210|ch34|esp|jtag|uart", v, re.I)), vals[0])
+            usb = [v for v in vals if v.split(" — ")[0] in self.ports_usb]
+            pref = next((v for v in usb if re.search(r"usb|serial|cp210|ch34|ch91|esp|jtag|uart", v, re.I)),
+                        usb[0] if usb else "")
             self.port.set(pref)
+        self.usb_hint()
+
+    def usb_hint(self):
+        """Ligne visible « branche-le en USB » pour un ESP32 mis à jour par câble, avec l'état du port."""
+        b = self.boards.get(self.board.get()) or {}
+        esp = ("bin" in b or "merged" in b) and "uf2" not in b
+        if not esp or self.mode.get() != "usb":
+            self.lbl_usb.pack_forget()
+            return
+        port = self.port.get().split(" — ")[0]
+        why = "" if self.rep else " : pas de mise à jour par Bluetooth"
+        if port:
+            txt, col = f"✔ ESP32{why}. Port USB trouvé : {port} (vérifie que c'est bien ce module).", "#1a7f37"
+        else:
+            txt, col = (f"⚠ ESP32{why}. Branche ce module au PC avec un câble USB (de données, pas seulement de "
+                        "charge) : le port sera détecté tout seul.", "#c05000")
+        self.lbl_usb.configure(text=txt, foreground=col)
+        self.lbl_usb.pack(anchor="w", fill="x", pady=(0, 6), before=self.r1)
+
+    def _port_tick(self):
+        """Tant que la fenêtre est ouverte : suit le branchement USB d'un ESP32 (toutes les 2 s)."""
+        try:
+            if not self.win.winfo_exists():
+                return
+            if not self.busy and self.lbl_usb.winfo_manager():
+                self.refresh_ports()
+            self.win.after(2000, self._port_tick)
+        except tk.TclError:
+            pass
 
     def reload_fw(self):
         self.btn_fw_retry.pack_forget()
@@ -709,16 +778,24 @@ class FirmwareWindow:
         self.btn_page.configure(state="normal")
         names = sorted(self.boards, key=str.lower)
         self.cb_board.configure(values=names)
-        g = fw_guess_board(self.dev.get("model"), self.boards) or (
+        g = fw_guess_board(self.dev.get("model"), self.boards, self.tx_max()) or (
             fw_guess_board(self.rep["name"], self.boards) if self.rep and not self.board.get() else None)
         if self.board.get() and not g:
             g = self.board.get()
         if g:
             self.board.set(g)
-            self.lbl_guess.configure(text=f"(choisie d'après le modèle du {self.mot} — vérifie)")
+            self.lbl_guess.configure(text=f"(choisie d'après le modèle du {self.mot} — vérifie)", foreground="#888")
+        elif fw_tbeam(self.dev.get("model")):
+            self.lbl_guess.configure(text="(T-Beam : choisis selon sa puce radio, SX1262 ou SX1276)",
+                                     foreground="#c00000")
         else:
             self.lbl_guess.configure(text="(modèle non reconnu : choisis ta carte)", foreground="#c00000")
         self.update_choice()
+
+    def tx_max(self):
+        """Puissance maximale annoncée par le compagnon connecté (dBm), None pour un répéteur."""
+        mc = self.app.worker.mc
+        return ((mc.self_info or {}) if mc and not self.rep else {}).get("max_tx_power")
 
     def choice(self):
         """(type, fichier) à installer : ("esp32", asset) ou ("uf2", asset) ou (None, None)."""
@@ -796,6 +873,15 @@ class FirmwareWindow:
         self.rb_ota.configure(state="normal" if ota_ok or not b else "disabled")
         if not ota_ok and b and self.mode.get() == "ota":
             self.mode.set("usb")
+        self.usb_hint()
+        if esp:                                  # OTAFIX et le mode DFU ne concernent que les nRF52
+            self.blf.pack_forget()
+            self.btn_dfu_out.pack_forget()
+        else:
+            if not self.blf.winfo_manager():
+                self.blf.pack(fill="x", pady=(8, 0), before=self.lf_out)
+            if not self.btn_dfu_out.winfo_manager():
+                self.btn_dfu_out.pack(side="left", padx=(6, 0), after=self.btn_cancel)
         chip = "nrf" if nrf else "esp" if esp else None
         if not self.rep and b and chip != getattr(self, "_chip_said", None):
             self._chip_said = chip
@@ -831,7 +917,7 @@ class FirmwareWindow:
             return
         board = self.board.get()
         model = self.dev.get("model", "?")
-        warn = "" if fw_guess_board(model, {board: 1}) else \
+        warn = "" if fw_guess_board(model, {board: 1}, self.tx_max()) else \
             f"\n\nATTENTION : la carte choisie ({board}) ne correspond pas au modèle annoncé ({model})."
         if self.rep and model == "?":
             warn = f"\n\nVérifie bien que le répéteur est une carte « {board} » : il n'a pas donné son modèle."
@@ -868,6 +954,7 @@ class FirmwareWindow:
             msg = (f"Installer {a['nom']} sur le {'répéteur' if self.rep else 'compagnon'} branché en USB ({port}) ?\n\n"
                    + ("Installation COMPLÈTE : les réglages, contacts et canaux seront effacés."
                       if self.full.get() else "Mise à jour : réglages, contacts et canaux sont gardés.")
+                   + "\n\nAucun bouton à presser : le PC met lui-même l'ESP32 en mode installation par l'USB."
                    + ("" if self.rep else "\n\nLa connexion Bluetooth de TiltoCore sera coupée pendant le flash.")
                    + warn)
         elif kind == "uf2":
@@ -955,8 +1042,9 @@ class FirmwareWindow:
                         self.app.worker.submit(self.app.worker.stop_auto()).result(20)
                     except Exception:
                         pass
-                self.say(f"{self.mot.capitalize()} ESP32 branché en USB sur " + port + ". Si la connexion échoue : maintiens le "
-                         "bouton BOOT, appuie sur RESET, relâche BOOT, puis relance l'installation.\n")
+                self.say(f"{self.mot.capitalize()} ESP32 branché en USB sur " + port + " : aucun bouton à presser. Seulement si "
+                         "la connexion échoue : maintiens le bouton BOOT, appuie UNE fois sur RESET, relâche BOOT, "
+                         "puis relance l'installation.\n")
                 offset = "0x0" if self.full.get() else "0x10000"
                 cmd = [py, "-m", "esptool", "--port", port, "--baud", "460800", "write_flash", offset, path]
                 self.say(f"esptool --port {port} write_flash {offset} {a['nom']}\n")

@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.3 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.4 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -1126,7 +1126,11 @@ class RepeaterAdminWindow:
                     self.write("Les réglages radio ne prennent effet qu'au redémarrage du répéteur (bouton "
                                "« Redémarrer »).\n", "info")
             self.run_sequence(todo, title=f"configuration « {label} »", on_end=end)
-        config_model_dialog(self.app, self.win, self.app.cfg.get("modele_config_choisi"), "repeteur", sorted(regions),
+        # ce répéteur est joint par la radio du compagnon : il est donc dans la même bande que lui
+        mc = self.app.worker.mc
+        bande = bande_freq(((mc.self_info or {}) if mc else {}).get("radio_freq"))
+        sel = conf_pour_bande(modeles_config(), "repeteur", bande, self.app.cfg.get("modele_config_choisi"))
+        config_model_dialog(self.app, self.win, sel, "repeteur", sorted(regions),
                             apply, wkey=("modele_config", self.key), apply_label="Appliquer au répéteur")
 
     def radio_differs(self, cmd):

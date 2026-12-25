@@ -1,4 +1,12 @@
-TiltoCore 1.11.3 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.11.4 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+
+NOUVEAUTES 1.11.4 : Firmware : la carte T-Beam n'est plus confondue avec la T-Echo (mauvais
+  firmware propose) ; SX1276 ou SX1262 choisi d'apres la puissance maximale du module.
+  Compagnon ESP32 : message "branche-le en USB", port detecte des le branchement, aucun bouton
+  a presser. Modeles de configuration "Wallonie 868" (ex "Tchiniss.net") et "Wallonie 433"
+  (EU 433 Narrow), pour repeteur et compagnon : choisis tout seuls d'apres la frequence du
+  module ou le nom de la carte, avec un avertissement si la bande ne correspond pas.
+  Observateur MQTT : lien "obtenir un login ON8AR".
 
 NOUVEAUTES 1.11.3 : Ping d'un repeteur par une trace MeshCore (clic droit > "Ping (trace)...",
   ou bouton "Ping..." de sa fiche) : temps de reponse et SNR a chaque saut, aller et retour ;
@@ -737,7 +745,10 @@ VOISINS (bouton "Voisins...")
   firmware officiel "repeteur" ou "room server". La fiche du compagnon actif (ton propre
   module) a aussi un bouton "Firmware..." (meme fenetre que "Mon compagnon" > "Firmware..."). La version (ver) et la carte (board) sont lues par
   la radio (se connecter en admin d'abord). Deux methodes :
-  * USB : repeteur branche au PC (ESP32 : esptool ; nRF52 : copie UF2) ;
+  * USB : repeteur branche au PC (ESP32 : esptool ; nRF52 : copie UF2). Un compagnon ESP32
+    (T-Beam, Heltec V3...) ne se met a jour QUE par USB : une ligne le dit et detecte le port
+    des que le module est branche. T-Beam : deux cartes portent ce nom ; TiltoCore choisit
+    SX1276 (max 20 dBm) ou SX1262 (max 22 dBm) d'apres la puissance maximale annoncee ;
   * WiFi a distance (ESP32 seulement, PC a portee WiFi du repeteur, quelques dizaines de
     metres) : TiltoCore telecharge le firmware, envoie "start ota" ; le repeteur ouvre le
     WiFi "MeshCore-OTA" (sans mot de passe) ; connecte le PC a ce WiFi : TiltoCore envoie
@@ -807,7 +818,13 @@ VOISINS (bouton "Voisins...")
   aucune commande de region envoyee, les regions deja reglees restent.
   Modeles de configuration communs (modeles_config.json) : repris de GitHub de la meme facon
   (demarrage, puis 1 fois par jour, ou Reglages > "Synchroniser maintenant") ; les tiens sont
-  dans modeles_config_perso.json, jamais remplaces.
+  dans modeles_config_perso.json, jamais remplaces. Modeles fournis, chacun en repeteur et en
+  compagnon : "Wallonie 868" (869.618 / 62.5 / SF8 / CR8, 22 dBm) et "Wallonie 433" (EU 433
+  Narrow : 433.650 / 62.5 / SF8 / CR8, 10 dBm). "Preparer un module" choisit la bande d'apres le
+  nom de la carte (433, SX1268, SX1278...), sinon d'apres la frequence reglee sur le module ;
+  administration d'un repeteur : bande du compagnon. Le firmware ne dit PAS pour quelle bande la
+  carte est faite : une carte 433 neuve est reglee d'origine sur 869.618, il faut alors choisir
+  "Wallonie 433" a la main (un avertissement demande de verifier la carte et l'antenne).
 - "Envoyer toute la configuration..." (modele de configuration) : meme boite que dans "Preparer un module" (modeles de type
   repeteur, communs et perso). "Appliquer au repeteur" demande confirmation, puis envoie par
   la radio les commandes du modele et celles du modele de region associe ; le terminal donne
@@ -879,6 +896,7 @@ OBSERVATEUR MQTT (Reglages > onglet "Observateur MQTT")
 TiltoCore peut envoyer les paquets radio recus par le module a un serveur d'analyse
 (ex. analyzer.on8ar.eu, CoreScope, LetsMesh) : ton module devient un "observateur".
 - Necessite la librairie paho-mqtt : relancer Installer.bat une fois apres la mise a jour.
+- Lien "obtenir un login ON8AR" : page du compte sur https://analyzer.on8ar.eu/#/account?tab=nodes
 - Bouton "Prereglage ON8AR" : serveur emqx.on8ar.eu, port 1883, tcp, sans TLS,
   utilisateur + mot de passe, statut retenu, code region LGG (Liege) si vide.
   Il reste a taper l'utilisateur (obs_...) et le mot de passe recus par mail a

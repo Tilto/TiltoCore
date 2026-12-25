@@ -6,7 +6,7 @@ BOOT + RESET), flashe, puis configure le module : il est prêt à l'emploi.
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) et des autres modules (tc_firmware, tc_repeteur…) y sont
 reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.3 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.4 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -261,7 +261,8 @@ def probe_companion(port):
     if si.get("radio_freq"):
         radio = f"{float(si['radio_freq']):g},{float(si.get('radio_bw', 0)):g},{si.get('radio_sf', '')},{si.get('radio_cr', '')}"
     return {"nom": si.get("name", ""), "ver": dq.get("ver", ""), "carte": dq.get("model", ""),
-            "publique": si.get("public_key", ""), "radio": radio, "tx": si.get("tx_power", "")}
+            "publique": si.get("public_key", ""), "radio": radio, "tx": si.get("tx_power", ""),
+            "tx_max": si.get("max_tx_power")}
 
 
 # réglages relus avant un effacement puis remis (la clé privée va à part, dans cles_privees.json)
@@ -275,17 +276,23 @@ CONFIG_KEYS = tuple(dict.fromkeys(BACKUP_KEYS + ("dutycycle", "flood.max.advert"
 # ---------------------------------------------------------------- modèles de configuration (répéteurs)
 CONFIG_FILE = os.path.join(APP_DIR, "modeles_config.json")             # commun : remplacé par celui de GitHub
 CONFIG_PERSO_FILE = os.path.join(APP_DIR, "modeles_config_perso.json")  # à soi : jamais remplacé
-CONFIG_INTEGRE = {
-    "Répéteur Tchiniss.net": {
+_CONF_REP = ["set advert.interval 240", "set flood.advert.interval 10", "set flood.max 64", "set flood.max.advert 8",
+             "set guest.password hello", "set loop.detect moderate", "set path.hash.mode 1"]
+CONFIG_INTEGRE = {          # par type, le premier est celui proposé si la bande du module n'est pas connue
+    "Wallonie 868 répéteur": {
         "type": "repeteur",
         "region": "Belgique Tchiniss.net",
-        "commandes": ["set radio 869.618,62.5,8,8", "set tx 22", "set dutycycle 10",
-                      "set advert.interval 240", "set flood.advert.interval 10", "set flood.max 64",
-                      "set flood.max.advert 8", "set guest.password hello",
-                      "set loop.detect moderate", "set path.hash.mode 1"]},
-    "Compagnon Tchiniss.net": {
+        "commandes": ["set radio 869.618,62.5,8,8", "set tx 22", "set dutycycle 10"] + _CONF_REP},
+    "Wallonie 868 compagnon": {
         "type": "compagnon",
-        "commandes": ["radio 869.618 62.5 8 8", "tx 22", "region be", "hash 2"]}}
+        "commandes": ["radio 869.618 62.5 8 8", "tx 22", "region be", "hash 2"]},
+    "Wallonie 433 répéteur": {
+        "type": "repeteur",
+        "region": "Belgique Tchiniss.net",
+        "commandes": ["set radio 433.65,62.5,8,8", "set tx 10", "set dutycycle 10"] + _CONF_REP},
+    "Wallonie 433 compagnon": {
+        "type": "compagnon",
+        "commandes": ["radio 433.65 62.5 8 8", "tx 10", "region be", "hash 2"]}}
 CONF_TYPES = {"repeteur": "répéteur / room server", "compagnon": "compagnon"}
 
 
@@ -297,6 +304,43 @@ def conf_type(m):
         return t
     roles = (m or {}).get("roles") or []
     return "compagnon" if any(str(r).startswith("companion") for r in roles) else "repeteur"
+
+
+def bande_freq(mhz):
+    """Bande d'une fréquence en MHz : 433, 868 ou None (inconnue, ou autre bande)."""
+    try:
+        f = float(str(mhz).replace(",", "."))
+    except (TypeError, ValueError):
+        return None
+    return 433 if 430 <= f <= 440 else 868 if 862 <= f <= 870 else None
+
+
+def cmds_radio(cmds):
+    """[MHz, kHz, SF, CR] (textes) de la commande « set radio … » ou « radio … » d'une liste, sinon None."""
+    for c in cmds or []:
+        m = re.match(r"(?:set\s+)?radio\s+([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*(\d+)\s*[,\s]\s*(\d+)\s*$", str(c))
+        if m:
+            return list(m.groups())
+    return None
+
+
+def conf_bande(m):
+    """Bande (433 / 868 / None) d'un modèle de configuration."""
+    rd = cmds_radio((m or {}).get("commandes"))
+    return bande_freq(rd[0]) if rd else None
+
+
+def conf_pour_bande(mods, ctype, bande, cur=None):
+    """Nom du modèle de configuration à proposer : `cur` s'il convient (bon type, bonne bande), sinon le premier
+    modèle de cette bande ; bande inconnue : `cur`, sinon le premier du type. None s'il n'y en a aucun."""
+    names = [n for n, m in mods.items() if conf_type(m) == ctype]
+    if cur in names and (bande is None or conf_bande(mods[cur]) in (bande, None)):
+        return cur
+    if bande is not None:
+        hit = next((n for n in names if conf_bande(mods[n]) == bande), None)
+        if hit:
+            return hit
+    return cur if cur in names else (names[0] if names else None)
 
 
 def role_conf_type(role_def):
@@ -824,6 +868,7 @@ class PrepareWindow:
         self.ent_pwd.grid(row=r, column=1, sticky="w", padx=8)
         r += 1
         self.conf = tk.StringVar()
+        self.conf_manuel = False
         self.apply_conf = tk.BooleanVar(value=True)
         self.lbl_conf = ttk.Label(f4, text="Configuration")
         self.lbl_conf.grid(row=r, column=0, sticky="w", pady=3)
@@ -1046,6 +1091,7 @@ class PrepareWindow:
 
         def use(label, cmds, reg):
             self.confs = modeles_config()
+            self.conf_manuel = True             # choix à la main : plus de choix automatique pour ce module
             self.conf.set(label)
             self.conf_override = cmds if cmds != [str(c) for c in (self.confs.get(label) or {}).get("commandes") or []] \
                 else None
@@ -1064,13 +1110,47 @@ class PrepareWindow:
         self.fill_confs()
 
     def fill_confs(self):
-        role = self.role_def()[2]
-        ct = role_conf_type(self.role_def())
-        names = [n for n, m in self.confs.items() if conf_type(m) == ct]
-        if self.conf.get() not in names:
-            self.conf.set(names[0] if names else "(aucune)")
-            self.conf_override = None
+        self.auto_conf()
         self.conf_changed(quiet=True)
+
+    def bande_module(self):
+        """(bande, d'où vient l'information) du module branché. Le firmware ne dit pas pour quelle bande la carte
+        est faite : on se fie au nom de la carte s'il est parlant, sinon à la fréquence réglée sur le module."""
+        d = self.det or {}
+        for t in (self.board.get(), d.get("carte"), d.get("uf2_modele")):
+            if t and re.search(r"(?<!\d)433(?!\d)|sx1268|sx1278|e22[-_ ]?400", t, re.I):
+                return 433, f"carte « {t} »"
+        f = re.split(r"[,\s]+", (d.get("radio") or "").strip())[0]
+        b = bande_freq(f)
+        return (b, f"module réglé sur {float(f.replace(',', '.')):g} MHz") if b else (None, "")
+
+    def auto_conf(self):
+        """Choisit le modèle de configuration de la bande du module, sauf si on en a choisi un à la main.
+        Renvoie True si le modèle a changé."""
+        ct = role_conf_type(self.role_def())
+        cur = self.conf.get()
+        bande = self.bande_module()[0]
+        if bande is None and self.role_def()[4] == "ble" and self.app.connected and self.app.worker.mc:
+            # Bluetooth : le module à régler est le compagnon connecté, sa fréquence est connue
+            bande = bande_freq((self.app.worker.mc.self_info or {}).get("radio_freq"))
+        if self.conf_manuel:                    # changement de rôle : on reste dans la bande choisie
+            bande = conf_bande(self.confs.get(cur)) or bande
+        new = conf_pour_bande(self.confs, ct, bande, cur) or "(aucune)"
+        if new == cur:
+            return False
+        self.conf.set(new)
+        self.conf_override = None
+        return True
+
+    def bande_alerte(self, mhz=None):
+        """Avertissement si le modèle n'est pas dans la bande du module ("" sinon) ; `mhz` : fréquence du
+        compagnon connecté (réglage en Bluetooth), sinon ce qu'on sait du module branché."""
+        b, src = (bande_freq(mhz), f"module réglé sur {float(mhz):g} MHz") if mhz else self.bande_module()
+        c = bande_freq(self.radio["freq"].get())
+        if not b or not c or b == c:
+            return ""
+        return (f"\n\nATTENTION : {src}, mais la configuration est en {c} MHz. Vérifie que la carte ET l'antenne "
+                f"sont faites pour le {c} MHz (c'est écrit sur la carte ou sur sa boîte).")
 
     def conf_cmds(self):
         if getattr(self, "conf_override", None) is not None:
@@ -1079,11 +1159,7 @@ class PrepareWindow:
         return [str(c) for c in m.get("commandes") or []]
 
     def conf_radio(self):
-        for c in self.conf_cmds():
-            m = re.match(r"(?:set\s+)?radio\s+([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*(\d+)\s*[,\s]\s*(\d+)\s*$", c)
-            if m:
-                return list(m.groups())
-        return None
+        return cmds_radio(self.conf_cmds())
 
     def conf_changed(self, quiet=False):
         m = self.confs.get(self.conf.get()) or {}
@@ -1098,7 +1174,10 @@ class PrepareWindow:
         if rd:
             for k, v in zip(("freq", "bw", "sf", "cr"), rd):
                 self.radio[k].set(v)
-            self.lbl_radio_src.configure(text="(du modèle de configuration)")
+            b, src = self.bande_module()
+            self.lbl_radio_src.configure(text=(
+                f"(modèle {b} : {src})" if b and b == bande_freq(rd[0]) and not self.conf_manuel
+                else "(du modèle de configuration)"))
         if not quiet:
             self.update_ui()
 
@@ -1153,6 +1232,8 @@ class PrepareWindow:
         if cur not in self.boards:
             self.board.set(self.guess_board() or "")
             self._board_ok = self.board.get()
+            if self.auto_conf():
+                self.conf_changed(quiet=True)
         self.update_ui()
 
     @staticmethod
@@ -1272,12 +1353,14 @@ class PrepareWindow:
         self.board.set(choice)
         self._board_ok = choice
         self.cb_board.configure(values=sorted(self.boards, key=str.lower))
+        if self.auto_conf():
+            self.conf_changed(quiet=True)
         self.update_ui()
 
     def guess_board(self):
         d = self.det
         for txt in (d.get("carte"), d.get("uf2_modele"), d.get("usb_texte")):
-            b = (fw_guess_board(txt, self.boards) or board_by_alias(txt, self.boards)) if txt else None
+            b = (fw_guess_board(txt, self.boards, d.get("tx_max")) or board_by_alias(txt, self.boards)) if txt else None
             if b:
                 return b
         return None
@@ -1614,7 +1697,7 @@ class PrepareWindow:
                 if cp:
                     d.update(port=p["port"], firmware="MeshCore compagnon USB", role="compagnon USB", ver=cp["ver"],
                              carte=cp["carte"], nom=cp["nom"], publique=cp["publique"], radio=cp["radio"],
-                             tx=cp["tx"])
+                             tx=cp["tx"], tx_max=cp["tx_max"])
                 elif cli and cli.get("meshtastic"):
                     d.update(port=p["port"], firmware="Meshtastic")
                 elif cli:
@@ -1660,6 +1743,8 @@ class PrepareWindow:
                 for k in ("bl_type", "bl_ver", "uf2_modele"):
                     if old.get(k):
                         d[k] = old[k]
+            if not same:
+                self.conf_manuel = False        # autre module : on rechoisit selon sa bande
             self.det = d
             self.lbl_det.configure(text="\n".join(lines))
             self.btn_det.configure(state="normal")
@@ -1704,6 +1789,7 @@ class PrepareWindow:
             self.board.set("")
             self.preset_bootloader()
             try:
+                self.fill_confs()
                 mc_ = self.conf_cmds() + self.region_cmds()
                 self.apply_conf.set(bool(d.get("reglages")) and bool(config_ecarts(mc_, d)))
             except Exception:
@@ -1758,8 +1844,11 @@ class PrepareWindow:
                                    parent=self.win)
             return
         warn = ""
-        if self.det.get("carte") and not fw_guess_board(self.det["carte"], {board: 1}):
+        if self.det.get("carte") and not fw_guess_board(self.det["carte"], {board: 1},
+                                                                self.det.get("tx_max")):
             warn = f"\n\nATTENTION : le module annonce « {self.det['carte']} », pas « {board} »."
+        if self.mode.get() != "maj":
+            warn += self.bande_alerte()
         lab = self.role_def()[1]
         steps = [f"Rôle : {lab}, carte {board}, " + (
             f"firmware MeshCore {self.rel[self.role_def()[2]].get('version')}" if self.fw_effective()
@@ -2394,13 +2483,15 @@ class PrepareWindow:
             if not p["pwd"] and not self.det_is_cli():
                 warn = ("\n\nATTENTION : aucun mot de passe admin indiqué ; un module neuf garde alors son mot de "
                         "passe par défaut.")
+            warn += self.bande_alerte()
             shown = [("password ••••" if c.startswith("password ") else c) for c in cmds]
             if not messagebox.askyesno("TiltoCore — configuration", f"Envoyer au module ({port}) ?\n\n"
                                        + "\n".join(shown) + "\n\nPuis redémarrage du module." + warn,
                                        parent=self.win, icon="warning" if warn else "question"):
                 return
         elif not messagebox.askyesno("TiltoCore — configuration", f"Régler le compagnon USB ({port}) : nom "
-                                     f"« {name} », heure et radio ?", parent=self.win):
+                                     f"« {name} », heure et radio ?" + self.bande_alerte(), parent=self.win,
+                                     icon="warning" if self.bande_alerte() else "question"):
             return
         self.busy = True
         self.update_ui()
@@ -2488,7 +2579,9 @@ class PrepareWindow:
         if not messagebox.askyesno("TiltoCore", f"Régler le module connecté (« {cur} ») :\nnom « "
                                    f"{self.name.get().strip()} »" + (", radio " + " ".join(
                                        self.radio[k].get() for k in ("freq", "bw", "sf", "cr"))
-                                       if self.radio["freq"].get() else "") + " ?", parent=self.win):
+                                       if self.radio["freq"].get() else "") + " ?" + self.bande_alerte(
+                                           (self.app.worker.mc.self_info or {}).get("radio_freq")
+                                           if self.app.worker.mc else None), parent=self.win):
             return
         wk = self.app.worker
         lines = [f"name {self.name.get().strip()}", "clock sync"]
