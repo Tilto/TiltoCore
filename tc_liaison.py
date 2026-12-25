@@ -3,7 +3,7 @@ déconnexion, ajout d'un module (recherche Bluetooth et USB).
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.2 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.3 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -140,7 +140,7 @@ class LiaisonWindow:
                     etat = "connexion…"
                 else:
                     etat = "affiché"
-            last = datetime.datetime.fromtimestamp(p["dernier"]).strftime("%Y-%m-%d %H:%M") if p["dernier"] else "—"
+            last = datetime.datetime.fromtimestamp(p["dernier"]).strftime("%d/%m/%Y %H:%M") if p["dernier"] else "—"
             self.tree.insert("", "end", iid=p["id"], tags=tags,
                              values=(p["nom"], p["id"], liaison_label(cx), etat, last))
         keep = [i for i in sel if self.tree.exists(i)]

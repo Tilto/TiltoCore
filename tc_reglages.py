@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.2 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.3 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -21,8 +21,8 @@ class SettingsWindow:
         b.pack(side="bottom", fill="x")
         self.msg = ttk.Label(b, foreground="#1a7f37")
         self.msg.pack(side="left")
-        ttk.Button(b, text="Fermer", command=w.destroy).pack(side="right")
-        ttk.Button(b, text="Enregistrer", command=self.save).pack(side="right", padx=6)
+        ttk.Button(b, text="Annuler", command=w.destroy).pack(side="right")
+        ttk.Button(b, text="Enregistrer et fermer", command=self.save_close).pack(side="right", padx=6)
         nbk = self.nb = ttk.Notebook(w)
         nbk.pack(fill="both", expand=True, padx=8, pady=8)
         self.v = {}
@@ -114,11 +114,13 @@ class SettingsWindow:
         f = page("MeshCore")
         rv = tk.StringVar(value=str(cfg.get("region_attendue", "be") or "be").lstrip("#"))
         self.v["region_attendue"] = rv
-        reg_cb = ttk.Combobox(f, textvariable=rv, values=app.region_values_prog(), state="readonly", width=16)
+        rshow = tk.StringVar(value=app.region_label(rv.get()))       # affiché avec la description ; rv = le nom seul
+        rv.trace_add("write", lambda *a: rshow.set(app.region_label(rv.get())))
+        reg_cb = ttk.Combobox(f, textvariable=rshow, values=app.region_values_prog(), state="readonly", width=32)
         self.reg_prev = rv.get()
 
         def reg_pick(_e=None):
-            v = app.region_from_label(rv.get(), parent=w)
+            v = app.region_from_label(rshow.get(), parent=w)
             if v in (None, "", "*"):                 # séparateur, « Autre… » annulé
                 rv.set(self.reg_prev)
                 return
@@ -134,6 +136,8 @@ class SettingsWindow:
             "liste principale seulement")
         row(f, 4, "", check(f, "afficher_detectes_inconnus", "afficher ceux sans nom (orange)"),
             "toujours proposés dans « + Canal # »")
+        row(f, 6, "Mise à l'heure", check(f, "heure_auto", "automatique, sur l'heure du PC"),
+            "compagnon et répéteurs, quand on s'y connecte et que leur horloge retarde")
         if IS_LINUX:
             row(f, 5, "Code PIN Bluetooth", entry(f, "pin_ble", 10),
                 "appairage avec le compagnon (souvent 123456) ; vide = pas d'appairage")
@@ -392,7 +396,7 @@ class SettingsWindow:
         ttk.Label(fl, foreground="#777", text=(
             "Dernier résultat : " + (", ".join(f"{x['nom']} {x['installe']} → {x['dispo']}" for x in libs)
                                      if libs else "rien de nouveau") +
-            (f"  ({str(app.cfg.get('derniere_verif_maj', ''))[:16]})" if app.cfg.get("derniere_verif_maj")
+            (f"  ({date_fr(app.cfg.get('derniere_verif_maj'))})" if app.cfg.get("derniere_verif_maj")
              else ""))).grid(row=2, column=0, columnspan=3, sticky="w", pady=2)
         ttk.Button(fl, text="Vérifier les librairies maintenant",
                    command=lambda: app.maybe_check_updates(force=True)).grid(row=3, column=0, columnspan=3,
@@ -437,7 +441,36 @@ class SettingsWindow:
         ttk.Label(f, foreground="#888", text=f"Données du compagnon : {DATA_DIR}"
                   + (f"  ({MODULE_INFO.get('nom', '')})" if MODULE_INFO else "")).grid(row=7, column=0, sticky="w")
 
+        self.saved = self.values()
+        w.protocol("WM_DELETE_WINDOW", self.close)
+        w.esc_attend = lambda: self.values() != self.saved
         self.fit_window()
+
+    def values(self):
+        """Valeurs affichées dans la fenêtre (pour savoir si quelque chose a changé depuis l'enregistrement)."""
+        return {(n, k): str(var.get()).strip() for n, d in (("v", self.v), ("ov", self.ov)) for k, var in d.items()}
+
+    def save_close(self):
+        """Enregistre et ferme ; valeur refusée : la fenêtre reste ouverte. S'il faut relancer TiltoCore, le dire
+        dans la fenêtre principale."""
+        if not self.save():
+            return
+        msg = self.msg.cget("text")
+        self.win.destroy()
+        if "relancer" in msg:
+            self.app.warn("Réglages enregistrés. Certains changements demandent de relancer TiltoCore.")
+
+    def close(self):
+        """Croix de la fenêtre : s'il reste des changements non enregistrés, demande quoi en faire."""
+        if self.values() != self.saved:
+            rep = messagebox.askyesnocancel("TiltoCore — réglages", "Des réglages ont été modifiés.\n\n"
+                                            "Enregistrer les changements ?", parent=self.win)
+            if rep is None:                    # Annuler : on reste ici
+                return
+            if rep:
+                self.save_close()
+                return
+        self.win.destroy()
 
     def fit_window(self):
         """Taille de départ : la largeur du plus grand onglet, une hauteur raisonnable (jamais plus que l'écran),
@@ -503,7 +536,7 @@ class SettingsWindow:
 
     def arch_text(self):
         last = self.app.cfg.get("arch_dernier_nettoyage") or ""
-        return f"Dernier nettoyage : {last[:16]}" if last else "Aucun nettoyage effectué pour l'instant."
+        return f"Dernier nettoyage : {date_fr(last)}" if last else "Aucun nettoyage effectué pour l'instant."
 
     def save(self, close=False):
         cfg, app = self.app.cfg, self.app
@@ -579,6 +612,7 @@ class SettingsWindow:
                 except OSError as e:
                     messagebox.showerror("TiltoCore", f"Démarrage automatique impossible à régler : {e}",
                                          parent=self.win)
+        self.saved = self.values()
         restart = any(cfg.get(k) != v for k, v in before.items())
         self.msg.configure(text="Enregistré." + (" Certains changements demandent de relancer TiltoCore."
                                                  if restart else ""),

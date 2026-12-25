@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.2 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.3 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -384,6 +384,7 @@ class FirmwareWindow:
         w.title("TiltoCore — firmware " + (f"de {repeater['name']} ({FW_ROLES[role][2]})" if repeater else "du compagnon"))
         w.geometry("860x640")
         w.protocol("WM_DELETE_WINDOW", self.close)
+        w.esc_busy = lambda: self.busy
         f = ttk.Frame(w, padding=10)
         f.pack(fill="both", expand=True)
         inf = ttk.LabelFrame(f, text=FW_ROLES[role][2].capitalize() if repeater else "Compagnon", padding=8)

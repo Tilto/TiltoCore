@@ -3,7 +3,7 @@
 Mêmes valeurs que dans tiltocore.pyw (le fichier à lancer). Chaque module tc_*.py fait
 « from tc_commun import * » ; les fonctions et classes de tiltocore.pyw (fenêtres, worker,
 config…) y sont reliées au démarrage par tiltocore.pyw (relier_modules).
-Fait partie de TiltoCore 1.11.2 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.3 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 import asyncio  # noqa: F401
@@ -36,6 +36,42 @@ UI_FONT = "Segoe UI" if IS_WIN else "Helvetica Neue" if IS_MAC else "DejaVu Sans
 MONO_FONT = "Consolas" if IS_WIN else "Menlo" if IS_MAC else "DejaVu Sans Mono"
 DT_FMT = "%Y-%m-%d %H:%M:%S"
 log = logging.getLogger("app")
+
+
+def date_fr(t):
+    """Date enregistrée « 2026-12-22 12:50:31 » -> affichage « 22/12/2026 12:50 » (texte rendu tel quel sinon).
+    Pour l'affichage seulement : les fichiers et les tris gardent le format enregistré."""
+    t = str(t or "")
+    m = re.match(r"(\d{4})-(\d\d)-(\d\d) (\d\d:\d\d)", t)
+    return f"{m.group(3)}/{m.group(2)}/{m.group(1)} {m.group(4)}" if m else t
+
+
+def duree_texte(s):
+    """Durée lisible : 45 s, 12 min, 5 h, 3 jours."""
+    s = abs(int(s))
+    return f"{s} s" if s < 120 else f"{s // 60} min" if s < 7200 else f"{s // 3600} h" if s < 172800 \
+        else f"{s // 86400} jours"
+
+
+def lire_horloge(res):
+    """Réponse de la commande « clock » d'un répéteur (« 18:10 - 25/12/2026 UTC ») -> écart avec le PC en secondes
+    (à une demi-minute près), ou None."""
+    m = re.search(r"(\d\d):(\d\d) - (\d+)/(\d+)/(\d{4}) UTC", res or "")
+    if not m:
+        return None
+    h, mi, j, mo, a = map(int, m.groups())
+    try:
+        t = datetime.datetime(a, mo, j, h, mi, 30, tzinfo=datetime.timezone.utc).timestamp()
+    except ValueError:
+        return None
+    return int(t - time.time())
+
+
+def date_courte(t):
+    """Date enregistrée « 2026-12-22 12:50:31 » -> affichage « 22/12 12:50 » (texte rendu tel quel sinon)."""
+    m = re.match(r"\d{4}-(\d\d)-(\d\d) (\d\d:\d\d)", t or "")
+    return f"{m.group(2)}/{m.group(1)} {m.group(3)}" if m else (t or "")
+
 
 if IS_MAC:
     # macOS : le clic droit est le bouton 2 (ou Ctrl+clic) et les raccourcis utilisent Cmd.

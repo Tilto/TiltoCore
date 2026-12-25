@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.2 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.3 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -65,6 +65,7 @@ class AclWindow:
         sb.pack(side="right", fill="y")          # d'abord : jamais poussé hors de la fenêtre
         self.t.pack(side="left", fill="both", expand=True)
         self.t.bind("<Double-1>", lambda e: self.change())
+        self.t.bind("<Button-3>", self.popup)
         bf = ttk.Frame(f)
         bf.pack(fill="x")
         ttk.Button(bf, text="Actualiser", command=self.refresh).pack(side="left")      # actions générales
@@ -141,13 +142,24 @@ class AclWindow:
         self.rows = res
         for i, e in enumerate(res):
             self.t.insert("", "end", iid=str(i), values=(e["key"], self.name_of(e["key"]), self.role(e["perm"])))
-        self.info.configure(text=f"{len(res)} clé(s) — double-clic pour changer le droit.", foreground="#1a7f37")
+        self.info.configure(text=f"{len(res)} clé(s) — double-clic pour changer le droit, clic droit : menu.", foreground="#1a7f37")
         self.sel_changed()
 
     def sel_changed(self):
         st = "normal" if self.t.selection() else "disabled"
         for b in self.row_btns:
             b.configure(state=st)
+
+    def popup(self, e):
+        """Clic droit sur une ligne : fiche du compagnon, changer son droit."""
+        iid = self.t.identify_row(e.y)
+        if not iid:
+            return
+        self.t.selection_set(iid)
+        mnu = tk.Menu(self.win, tearoff=0)
+        mnu.add_command(label="Infos…", command=self.node_info)
+        mnu.add_command(label="Changer le droit…", command=self.change)
+        mnu.tk_popup(e.x_root, e.y_root)
 
     def node_info(self):
         """Fiche du compagnon de la ligne choisie (si TiltoCore le connaît)."""
@@ -543,6 +555,9 @@ class RepeaterAdminWindow:
             w = self.app.worker
 
             async def quiet():
+                ecart = w.ecart_heure.pop(self.key, None)
+                if not self.__dict__.pop("heure_vue", False):
+                    await self.heure_auto(ecart)
                 for c in REGION_READ + ("get owner.info",):
                     try:
                         res = await w.admin_cmd(self.key, c, self.name, self.typ)
@@ -550,6 +565,111 @@ class RepeaterAdminWindow:
                         return
                     self.ui(lambda c=c, res=res: self.learn(c, res, quiet=True))
             w.submit(quiet())
+
+    async def heure_auto(self, ecart=None):
+        """Connexion admin ou « Lire l'heure » : si l'horloge du répéteur retarde, la régler sur celle du PC (si c'est
+        autorisé dans les réglages). `ecart` en secondes (négatif = retard) ; None : à demander au répéteur."""
+        w = self.app.worker
+
+        def dire(txt, tag="info"):
+            log.info("Administration %s : %s", self.name, txt)
+            self.ui(lambda: self.write(txt + "\n\n", tag))
+
+        async def cmd(c):
+            try:
+                return await w.admin_cmd(self.key, c, self.name, self.typ)
+            except Exception as e:
+                return f"Erreur : {str(e) or 'pas de réponse'}"
+        if ecart is None:                            # ancien firmware : l'heure n'est pas donnée à la connexion
+            ecart = lire_horloge(await cmd("clock"))
+            if ecart is None:
+                return
+        if abs(ecart) <= 60:
+            dire("Horloge du répéteur à l'heure.")
+            return
+        d = duree_texte(ecart)
+        if ecart > 0:
+            dire(f"Horloge du répéteur en AVANCE de {d} : MeshCore refuse de la reculer sans redémarrage.", "err")
+            if self.app.cfg.get("heure_auto", True):
+                self.ui(lambda: self.proposer_remise(ecart))
+            return
+        if not self.app.cfg.get("heure_auto", True):
+            dire(f"Horloge du répéteur en retard de {d}. Mise à l'heure automatique décochée (Réglages > MeshCore) : "
+                 "bouton « Synchroniser l'heure (PC) » pour la corriger.")
+            return
+        res = await cmd(f"time {int(time.time())}")
+        if "clock set" in res.lower():
+            dire(f"Horloge du répéteur en retard de {d} : mise à l'heure du PC, faite.")
+        else:
+            dire(f"Horloge du répéteur en retard de {d} : mise à l'heure pas faite ({res}).", "err")
+
+    def proposer_remise(self, ecart):
+        """Horloge en avance : proposer de redémarrer le répéteur (horloge à zéro) puis de le remettre à l'heure."""
+        if getattr(self, "remise", False) or not self.win.winfo_exists():
+            return
+        self.remise = True
+        now = datetime.datetime.now()
+        if not messagebox.askyesno(
+                "TiltoCore — horloge en avance",
+                f"L'horloge de {self.name} est en avance de {duree_texte(ecart)} ({ecart} s).\n\n"
+                f"Heure du répéteur : {now + datetime.timedelta(seconds=ecart):%d/%m/%Y %H:%M:%S}\n"
+                f"Heure du PC : {now:%d/%m/%Y %H:%M:%S}\n\n"
+                "MeshCore ne recule jamais une horloge : il faut redémarrer le répéteur en la remettant à zéro, puis "
+                "la régler à son retour. Il ne relaie rien pendant ce temps (environ une minute).\n\n"
+                "Redémarrer et synchroniser maintenant ?", parent=self.win):
+            self.remise = False
+            self.write("Redémarrage refusé : l'horloge reste en avance.\n\n", "info")
+            return
+        self.logged = self.admin = False
+        self.admin_ui()
+        self.state.configure(text="redémarrage du répéteur…", foreground="#a15c00")
+        self.btn_login.configure(state="disabled")
+        self.app.worker.submit(self.remettre_heure(self.PASSWORDS.get(self.key, "")))
+
+    async def remettre_heure(self, pwd):
+        """« clkreboot », attente du retour, reconnexion, puis heure du PC (va au bout même si la fenêtre est fermée)."""
+        w = self.app.worker
+
+        def dire(txt, tag="info"):
+            log.info("Administration %s : %s", self.name, txt)
+            self.ui(lambda: self.write(txt + "\n", tag))
+        ok, txt = False, "Pas de réponse du répéteur après le redémarrage."
+        try:
+            dire("> clkreboot (horloge à zéro et redémarrage)", "cmd")
+            if not await w.admin_envoi(self.key, "clkreboot", self.name, self.typ):
+                raise RuntimeError("le compagnon n'a pas pu envoyer la commande")
+            dire("Attente du retour du répéteur (20 s), puis reconnexion…")
+            n = w.nb.nodes.get(self.key, {})
+            for essai in range(4):
+                await asyncio.sleep(20 if essai == 0 else 10)
+                w.ecart_heure.pop(self.key, None)
+                ok, txt = await w.admin_login(self.key, self.name, pwd, self.typ, n.get("lat"), n.get("lon"))
+                if ok or "refusée" in txt:
+                    break
+                dire(f"Essai {essai + 1}/4 : {txt}")
+            if not ok:
+                dire("Répéteur pas encore revenu : son horloge est peut-être à zéro. Reconnecte-toi plus tard, elle sera "
+                     "mise à l'heure.", "err")
+            else:
+                ecart = w.ecart_heure.pop(self.key, None)
+                if ecart is not None and ecart > 60:
+                    dire(f"L'horloge est toujours en avance de {duree_texte(ecart)} : le répéteur n'a sans doute pas "
+                         "reçu la commande. Réessaie avec « Lire l'heure ».", "err")
+                else:
+                    res = await w.admin_cmd(self.key, f"time {int(time.time())}", self.name, self.typ)
+                    fait = "clock set" in res.lower()
+                    dire("Horloge du répéteur remise à l'heure du PC." if fait else
+                         f"Mise à l'heure pas faite ({res}) : bouton « Synchroniser l'heure (PC) ».",
+                         "info" if fait else "err")
+        except Exception as e:
+            log.exception("Remise à l'heure de %s", self.name)
+            dire(f"Échec de la remise à l'heure : {str(e) or 'pas de réponse'}", "err")
+        self.heure_vue = ok                       # déjà traitée : pas de nouvelle vérification à cette connexion
+
+        def fini():
+            self.remise = False
+            self.logged_in(ok, txt, pwd)
+        self.ui(fini)
 
     def run(self, cmd, confirm=None):
         if cmd == "@annonces":                 # annonce 0 saut, 3 s, puis annonce flood
@@ -662,6 +782,11 @@ class RepeaterAdminWindow:
         if not res or res.startswith("Erreur"):
             return
         low = " ".join(cmd.strip().lower().split())
+        if low == "clock":                            # « Lire l'heure » : corrigée tout de suite si elle retarde
+            ecart = lire_horloge(res)
+            if ecart is not None and self.admin:
+                self.app.worker.submit(self.heure_auto(ecart))
+            return
         if low in ("get flood.max.unscoped", ) or low.startswith("set flood.max.unscoped "):
             v = res.strip().lstrip(">").strip() if low.startswith("get") else (
                 low.split()[-1] if res.strip().upper().startswith("OK") else "")
@@ -1086,6 +1211,11 @@ class RepeaterAdminWindow:
             return
         self.write(f"> {title} ({len(cmds)} commandes)\n", "cmd")
         w = self.app.worker
+        self.win.esc_busy = lambda: self.seq_nb > 0
+        self.seq_nb = getattr(self, "seq_nb", 0) + 1
+
+        def fini():
+            self.seq_nb -= 1
 
         async def seq():
             bad = []
@@ -1099,6 +1229,7 @@ class RepeaterAdminWindow:
                 self.ui(lambda c=c, res=res: (self.write(f"  {c}  →  {res}\n",
                                                           "err" if res.startswith("Erreur") else None),
                                                self.learn(c, res)))
+            self.ui(fini)
             if on_end:
                 self.ui(lambda: on_end(bad))
             self.ui(lambda: self.write("\n"))
@@ -1127,10 +1258,10 @@ def parse_regions(res):
 
 MODELES_FILE = os.path.join(APP_DIR, "modeles_region.json")              # communs : repris de GitHub
 MODELES_PERSO_FILE = os.path.join(APP_DIR, "modeles_region_perso.json")  # les miens : jamais écrasés
-MODELE_BE = ["region put eu *", "region put be eu", "region put fr eu", "region put lu eu",
+MODELE_BE = ["region put eu *", "region put bx eu", "region put be bx", "region put lu bx", "region put fr eu",
              "region put be-wal be", "region put be-vlg be",
-             "region allowf *", "region allowf eu", "region allowf be", "region allowf fr",
-             "region allowf lu", "region allowf be-wal", "region allowf be-vlg",
+             "region allowf *", "region allowf eu", "region allowf bx", "region allowf be", "region allowf lu",
+             "region allowf fr", "region allowf be-wal", "region allowf be-vlg",
              "region default be", "region home be", "set flood.max.unscoped 3", "region save"]
 MODELE_UNIQUE = ["region put {region}", "region allowf *", "region allowf {region}", "region default {region}",
                  "region home {region}", "set flood.max.unscoped 3", "region save"]
@@ -1187,6 +1318,7 @@ def region_model_dialog(app, parent, wkey, reg, select, default_cmds, on_apply, 
         st["cur"] = lab
         t.delete("1.0", "end")
         t.insert("1.0", "\n".join(cmds))
+        st["shown"] = text_cmds()
         kind.configure(text="Aucune commande de région : les régions déjà réglées sur le répéteur restent."
                        if k == "a" else "Modèle commun (GitHub) : une nouvelle version publiée le remplace."
                        if k == "c" else "Modèle perso (modeles_region_perso.json) : jamais remplacé.")
@@ -1254,6 +1386,7 @@ def region_model_dialog(app, parent, wkey, reg, select, default_cmds, on_apply, 
     ttk.Button(bf, text=apply_label, command=apply).pack(side="right", padx=6)
     cb.bind("<<ComboboxSelected>>", lambda e: show(var.get()))
     load_list()
+    d.esc_dirty = lambda: text_cmds() != st.get("shown")
     d.grab_set()
 
 
@@ -1289,7 +1422,7 @@ def modeles_perso(app=None):
     """Mes modèles (modeles_region_perso.json). Première fois : reprend le modèle modifié de config.json."""
     if not os.path.exists(MODELES_PERSO_FILE):
         old = (app.cfg.get("modele_region") if app else None) or []
-        if old and old not in (ANCIEN_MODELE_BE, MODELE_BE):
+        if old and old not in (ANCIEN_MODELE_BE, ANCIEN_MODELE_BE2, MODELE_BE):
             save_modeles_perso({"Mon modèle": old})
             log.info("Modèle de région de config.json repris comme modèle perso « Mon modèle »")
         else:
@@ -1352,6 +1485,12 @@ def modele_cmds(cmds, region):
     return [c.replace("{region}", region) for c in cmds]
 
 
+# avant l'ajout de bx (Benelux) : à ne pas prendre pour un modèle modifié par l'utilisateur
+ANCIEN_MODELE_BE2 = ["region put eu *", "region put be eu", "region put fr eu", "region put lu eu",
+                     "region put be-wal be", "region put be-vlg be",
+                     "region allowf *", "region allowf eu", "region allowf be", "region allowf fr",
+                     "region allowf lu", "region allowf be-wal", "region allowf be-vlg",
+                     "region default be", "region home be", "set flood.max.unscoped 3", "region save"]
 ANCIEN_MODELE_BE = ["region put eu *", "region put be eu", "region put be-wal be", "region put be-vlg be",
                     "region allowf *", "region allowf eu", "region allowf be", "region allowf be-wal",
                     "region allowf be-vlg", "region default be", "region home be",

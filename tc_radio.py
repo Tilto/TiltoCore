@@ -3,7 +3,7 @@ et de régions (listes communes GitHub), journal des paquets radio (radio.json).
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.2 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.3 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -80,9 +80,9 @@ def load_candidate_names():
         return list(DEFAULT_NAMES)
 
 
-def liste_commune(fname, timeout=15):
-    """Lit la liste « noms » d'un fichier partagé (noms_canaux.json, noms_regions.json) sur GitHub, sans rien
-    écrire. Lève une exception si elle n'est pas accessible."""
+def fichier_commun(fname, timeout=15):
+    """Lit un fichier partagé (noms_canaux.json, noms_regions.json) sur GitHub, sans rien écrire. Renvoie
+    (noms, contenu complet). Lève une exception s'il n'est pas accessible."""
     repo = "Tilto/TiltoCore"
     try:
         with open(os.path.join(APP_DIR, "config.json"), encoding="utf-8") as fh:
@@ -94,7 +94,12 @@ def liste_commune(fname, timeout=15):
     with urllib.request.urlopen(req, timeout=timeout) as r:
         data = json.loads(r.read().decode("utf-8"))
     names = data.get("noms", []) if isinstance(data, dict) else data
-    return [n for n in (str(x).strip() for x in names) if n]
+    return [n for n in (str(x).strip() for x in names) if n], data if isinstance(data, dict) else {}
+
+
+def liste_commune(fname, timeout=15):
+    """Liste « noms » d'un fichier partagé sur GitHub."""
+    return fichier_commun(fname, timeout)[0]
 
 
 def sync_common_names(timeout=15):
@@ -711,7 +716,7 @@ class RadioLog:
 # du paquet. On essaie donc les noms connus : réglages et noms_regions.json.
 REGIONS_SECOURS = ["be", "be-wal", "be-vlg", "eu", "nl", "de", "fr", "lu"]     # si noms_regions.json manque
 REGIONS_FILE = os.path.join(APP_DIR, "noms_regions.json")
-_regions_cache = {"vu": 0, "mtime": None, "noms": list(REGIONS_SECOURS)}
+_regions_cache = {"vu": 0, "mtime": None, "noms": list(REGIONS_SECOURS), "desc": {}, "parents": {}}
 _regions_lock = threading.RLock()
 
 
@@ -735,10 +740,59 @@ def load_region_names():
                     data = json.load(f)
                 names = data.get("noms", []) if isinstance(data, dict) else data
                 c["noms"] = [n for n in (str(x).strip().lstrip("#") for x in names) if n]
+                c["desc"] = _bloc_regions(data, "descriptions")
+                c["parents"] = _bloc_regions(data, "parents")
                 log.info("noms_regions.json : %d nom(s)", len(c["noms"]))
         except Exception:
             log.exception("Lecture de noms_regions.json (liste précédente gardée)")
         return c["noms"]
+
+
+def _bloc_regions(data, bloc):
+    """Bloc « descriptions » ({nom: texte}) ou « parents » ({nom: région dont elle dépend, « * » = pas de région},
+    un seul parent par région) d'un noms_regions.json ; noms en minuscules."""
+    d = data.get(bloc) if isinstance(data, dict) else None
+    return {str(k).strip().lstrip("#").lower(): " ".join(str(v).split()) for k, v in d.items()
+            if str(v).strip()} if isinstance(d, dict) else {}
+
+
+def region_texte(nom):
+    """Nom de région pour une liste : « be-wlg — Wallonie-Liège », ou le nom seul sans description."""
+    load_region_names()
+    d = _regions_cache["desc"].get(str(nom).lower())
+    return f"{nom} — {d}" if d else nom
+
+
+def region_chemin(nom):
+    """Liaisons d'une région, de la plus large à elle-même : ch-fr -> ["*", "eu", "ch", "ch-fr"]."""
+    load_region_names()
+    par, out = _regions_cache["parents"], [str(nom).strip().lstrip("#").lower()]
+    while out[0] != "*" and par.get(out[0]) and par[out[0]] not in out:      # une boucle dans le fichier s'arrête
+        out.insert(0, par[out[0]])
+    return out
+
+
+def add_region_bloc(bloc, vals):
+    """Ajoute les descriptions ou parents qui manquent (ceux du fichier local sont gardés). Renvoie leur nombre."""
+    with _regions_lock:
+        load_region_names()
+        try:
+            with open(REGIONS_FILE, encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                data = {"noms": data}
+            have = _bloc_regions(data, bloc)
+            ret = _regions_retirees(data)
+            new = {k: v for k, v in vals.items() if k not in have and k not in ret}
+            if new:
+                data[bloc] = dict(data.get(bloc) or {}, **new)
+                _write_region_names(data)
+                _regions_cache.update(vu=0, mtime=None)
+                log.info("noms_regions.json : %d ajout(s) dans « %s »", len(new), bloc)
+            return len(new)
+        except Exception:
+            log.exception("Bloc « %s » de noms_regions.json (fichier laissé tel quel)", bloc)
+            return 0
 
 
 def _write_region_names(data):
@@ -748,8 +802,13 @@ def _write_region_names(data):
     os.replace(tmp, REGIONS_FILE)
 
 
-def add_region_names(names):
-    """Ajoute à noms_regions.json les noms qui n'y sont pas encore. Renvoie le nombre de noms ajoutés."""
+def _regions_retirees(data):
+    return {str(x).strip().lstrip("#").lower() for x in data.get("retires") or []}
+
+
+def add_region_names(names, force=False):
+    """Ajoute à noms_regions.json les noms qui n'y sont pas encore. Renvoie le nombre de noms ajoutés.
+    Un nom de « retires » (effacé exprès) ne revient que si l'utilisateur le tape lui-même (force=True)."""
     with _regions_lock:
         load_region_names()                      # crée le fichier s'il manque
         try:
@@ -760,6 +819,11 @@ def add_region_names(names):
             lst = data.setdefault("noms", [])
             have = {str(x).strip().lstrip("#") for x in lst}
             new = [n for n in dict.fromkeys(str(x).strip().lstrip("#") for x in names) if n and n not in have]
+            ret = _regions_retirees(data)
+            if force and ret & {n.lower() for n in new}:
+                data["retires"] = sorted(ret - {n.lower() for n in new})
+            elif not force:
+                new = [n for n in new if n.lower() not in ret]
             if new:
                 data["noms"] = sorted(lst + new, key=lambda x: str(x).lower())
                 _write_region_names(data)
@@ -774,11 +838,13 @@ def add_region_names(names):
 def sync_common_regions(timeout=15):
     """Comme sync_common_names, pour les régions (noms_regions.json sur GitHub)."""
     try:
-        names = liste_commune("noms_regions.json", timeout)
+        names, data = fichier_commun("noms_regions.json", timeout)
     except Exception as e:
         log.info("Liste commune des régions (GitHub) : %s", e)
         return None
     n = add_region_names(names)
+    for bloc in ("descriptions", "parents"):
+        add_region_bloc(bloc, _bloc_regions(data, bloc))
     log.info("Liste commune des régions : %d nom(s), %d ajouté(s) au fichier local", len(names), n)
     return n
 

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-TiltoCore 1.11.2 — messages des canaux # et conversations privées d'un module MeshCore Companion
+TiltoCore 1.11.3 — messages des canaux # et conversations privées d'un module MeshCore Companion
 en Bluetooth (BLE), depuis Windows, Linux ou macOS.
 
 Fichier à lancer : Lancer.bat (Windows), lancer.sh (Linux) ou l'application TiltoCore (macOS).
@@ -187,6 +187,7 @@ DEFAULT_CONFIG = {
     "derniere_verif_maj": "",
     "maj_disponibles": [],
     "pin_ble": "",                 # Linux : code PIN d'appairage Bluetooth du module (souvent 123456)
+    "heure_auto": True,            # met à l'heure du PC le compagnon et les répéteurs où on se connecte
     "maj_app_auto": True,          # vérifie les nouvelles versions de TiltoCore sur GitHub (au démarrage + 1×/jour)
     "depot_github": "Tilto/TiltoCore",
     "maj_app_ignoree": "",         # version que l'utilisateur a choisi d'ignorer
@@ -201,7 +202,7 @@ DEFAULT_CONFIG = {
     "mes_repeteurs": {},           # répéteurs où je me suis connecté en admin : {clé: nom} (publiés sur la carte)
 }
 PUBLIC_KEY = "8b3387e9c5cdea6ac9e5edbaa115cd72"
-VERSION = "1.11.2"
+VERSION = "1.11.3"
 LICENCE = "Creative Commons BY-NC-SA 4.0"
 LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.fr"
 AUTEUR = "Tilto / Pascal Duc"
@@ -889,8 +890,16 @@ def install_app_update(info, progress=lambda t: None):
                     with open(new, encoding="utf-8") as fh:
                         theirs = json.load(fh)
                     names = list(mine.get("noms", []))
-                    added = [x for x in theirs.get("noms", []) if x not in names]
-                    if added:
+                    ret = {str(x).lower() for x in mine.get("retires") or []}     # noms effacés exprès
+                    added = [x for x in theirs.get("noms", []) if x not in names and str(x).lower() not in ret]
+                    plus = False
+                    for bloc in ("descriptions", "parents"):     # régions : on ajoute ce qui manque
+                        dn = theirs.get(bloc) if isinstance(theirs.get(bloc), dict) else {}
+                        dn = {k: v for k, v in dn.items() if k.lower() not in ret}
+                        dm = mine.get(bloc) if isinstance(mine.get(bloc), dict) else {}
+                        if set(dn) - set(dm):
+                            mine[bloc], plus = {**dn, **dm}, True
+                    if added or plus:
                         mine["noms"] = sorted(names + added, key=str.lower)
                         with open(cur + ".tmp", "w", encoding="utf-8") as fh:
                             json.dump(mine, fh, ensure_ascii=False, indent=1)
@@ -1577,6 +1586,7 @@ class MeshWorker:
         self.wake = None
         self.supervisor_task = None
         self.cfg = None                 # configuration de l'application (régions par canal…)
+        self.ecart_heure = {}           # clé d'un répéteur -> écart de son horloge avec le PC à la connexion (s)
         self.poll_task = None
         self.poll_minutes = 10
         self.retry_soon = False
@@ -2130,6 +2140,7 @@ class MeshWorker:
             return False
         log.info("Connecté à %s", name)
         self.post("link", up=True, name=name)
+        asyncio.ensure_future(self.heure_compagnon())
         asyncio.ensure_future(self.resend_interrupted())
         asyncio.ensure_future(self.regions_voisins_loop())
         self.post("status", text=f"Connecté à {name} — {datetime.datetime.now():%H:%M:%S}")
@@ -2525,6 +2536,37 @@ class MeshWorker:
             n["proprio_date"] = datetime.datetime.now().strftime(DT_FMT)
         self.nb.save(force=True)
 
+    async def trace(self, aller):
+        """Ping : trace par les répéteurs `aller` (identifiants hex, de moi vers la cible) et retour par le même
+        chemin. Renvoie {"ms", "path": [{"hash", "snr"}…, {"snr"}]} ou None si pas de réponse."""
+        if not self.is_connected():
+            raise RuntimeError("compagnon non connecté")
+        chemin = list(aller) + list(aller[-2::-1] if len(aller) > 1 else [])
+        tag = int.from_bytes(os.urandom(4), "little") or 1
+        attente = asyncio.ensure_future(self.mc.wait_for_event(
+            EventType.TRACE_DATA, attribute_filters={"tag": tag}, timeout=90))
+        try:
+            await asyncio.sleep(0)                     # à l'écoute avant l'envoi
+            t0 = time.monotonic()
+            try:
+                r = await asyncio.wait_for(self.mc.commands.send_trace(auth_code=0, tag=tag, path=",".join(chemin)),
+                                           timeout=15)
+            except asyncio.TimeoutError:
+                raise RuntimeError("le compagnon ne répond pas") from None
+            if r is None or r.type == EventType.ERROR:
+                raise RuntimeError(f"le compagnon refuse la trace ({getattr(r, 'payload', None)})")
+            est = float((r.payload or {}).get("suggested_timeout") or 0) / 1000
+            ev = await asyncio.wait_for(attente, timeout=min(60, max(est * 1.5, 4 + 2 * len(chemin))))
+        except asyncio.TimeoutError:
+            return None
+        finally:
+            attente.cancel()
+        if ev is None:
+            return None
+        if not ev.payload.get("path"):
+            raise RuntimeError("réponse reçue, mais illisible")
+        return {"ms": int((time.monotonic() - t0) * 1000), "path": ev.payload["path"]}
+
     async def rep_neighbours(self, key, name="", typ=2):
         """Voisins directs d'un répéteur : [{pubkey (préfixe hex), secs_ago, snr}]. Demande binaire
         « neighbours » (liste complète) ; sinon commande texte « neighbors » (limitée à ~7 voisins)."""
@@ -2721,6 +2763,8 @@ class MeshWorker:
             if ev.type == EventType.LOGIN_FAILED:
                 return False, "Connexion refusée : mot de passe incorrect."
             adm = (ev.payload or {}).get("is_admin")
+            ts = (ev.payload or {}).get("server_timestamp")      # horloge du répéteur, donnée avec la connexion
+            self.ecart_heure[key] = int(ts - time.time()) if ts else None
             return True, "Connecté " + ("en administrateur." if adm else "en invité (lecture seule).")
         finally:
             ok_t.cancel()
@@ -2832,6 +2876,16 @@ class MeshWorker:
         finally:
             waiter.cancel()
 
+    async def admin_envoi(self, key, cmd, name="", typ=2):
+        """Commande CLI sans réponse attendue (« clkreboot » : le répéteur redémarre aussitôt). Vrai si envoyée."""
+        if not self.is_connected():
+            return False
+        lock = self.__dict__.setdefault("_admin_locks", {}).setdefault(key, asyncio.Lock())
+        async with lock:
+            ct = await self.admin_contact(key, name, typ)
+            r = await asyncio.wait_for(self.mc.commands.send_cmd(ct, cmd), timeout=10)
+            return r is not None and r.type != EventType.ERROR
+
     async def _q(self, coro, timeout=6):
         """Exécute une commande du module ; renvoie le payload ou None."""
         try:
@@ -2843,6 +2897,28 @@ class MeshWorker:
             return None
         return r.payload if r.payload is not None else {}
 
+    async def heure_compagnon(self):
+        """À chaque connexion et lecture de « Mon compagnon » : horloge du compagnon réglée sur celle du PC si elle
+        retarde (jamais reculée : MeshCore le refuse). Ne passe pas par la radio. Renvoie le texte du résultat, ou ""."""
+        mc = self.mc
+        if mc is None or not (self.cfg or {}).get("heure_auto", True):
+            return ""
+        t = (await self._q(mc.commands.get_time()) or {}).get("time")
+        if not t:
+            return ""
+        ecart = int(t - time.time())
+        txt = ""
+        if ecart > 5:
+            txt = f"Horloge du compagnon en avance de {tc_commun.duree_texte(ecart)} : MeshCore refuse de la reculer"
+        elif ecart < -1:
+            ok = await self._q(mc.commands.set_time(int(time.time()))) is not None
+            txt = (f"Horloge du compagnon mise à l'heure du PC (elle retardait de {tc_commun.duree_texte(ecart)})" if ok
+                   else "Horloge du compagnon : mise à l'heure refusée")
+        log.info("%s", txt or f"Horloge du compagnon à l'heure (écart {ecart:+d} s)")
+        if txt and abs(ecart) > 60:
+            self.post("status", text=txt)
+        return txt
+
     async def node_info(self):
         """Rassemble toutes les informations disponibles sur le module connecté."""
         if not self.is_connected():
@@ -2852,6 +2928,10 @@ class MeshWorker:
         info["device"] = await self._q(mc.commands.send_device_query())
         info["bat"] = await self._q(mc.commands.get_bat())
         info["time"] = await self._q(mc.commands.get_time())
+        t = (info["time"] or {}).get("time")
+        if t and t - time.time() < -5 and (self.cfg or {}).get("heure_auto", True):     # elle retarde : corrigée
+            info["heure_msg"] = await self.heure_compagnon()
+            info["time"] = await self._q(mc.commands.get_time())
         for k, fn in (("core", "get_stats_core"), ("radio", "get_stats_radio"),
                       ("packets", "get_stats_packets")):
             f = getattr(mc.commands, fn, None)
@@ -3786,7 +3866,7 @@ class App:
         self.reg_lbl = ttk.Label(legend, text="Région :", font=(UI_FONT, 8))
         self.reg_lbl.pack(side="left", padx=(10, 2))
         self.reg_var = tk.StringVar()
-        self.reg_cb = ttk.Combobox(legend, textvariable=self.reg_var, width=20, state="disabled",
+        self.reg_cb = ttk.Combobox(legend, textvariable=self.reg_var, width=30, state="disabled",
                                    font=(UI_FONT, 8), postcommand=self.region_choices)
         self.reg_cb.pack(side="left")
         self.reg_cb.bind("<<ComboboxSelected>>", self.on_region_pick)
@@ -3876,12 +3956,17 @@ class App:
         body.add(right, weight=4)
 
         root.protocol("WM_DELETE_WINDOW", self.ask_close)
+        self._esc = [False, 0.0]               # [touche tenue, instant du dernier appui]
+        self._esc_ferme = 0.0                  # instant où Échap a fermé une fenêtre secondaire
+        root.bind_all("<Escape>", self.on_escape, add="+")
+        root.bind_all("<KeyRelease-Escape>", lambda e: self._esc.__setitem__(0, False), add="+")
         listen_for_instances(self.ui_queue)
         self.tray = Tray(self.ui_queue)
         root.bind("<Unmap>", self.on_unmap)
         root.after(50, self.initial_view)
         root.after(100, self.update_upd_label)
         root.after(20000, self.maybe_check_updates)
+        self._maj_app_after = None             # prochaine vérification programmée
         root.after(15000, self.app_update_tick)
         root.after(20000, self.names_sync_tick)
         root.after(60000, self.map_keys_tick)
@@ -4002,6 +4087,71 @@ class App:
             title += f" — {unread} message(s) non lu(s)"
         self.tray.update(title, unread > 0)
 
+    # ------------------------------------------------ touche Échap
+    # Une fenêtre peut porter deux fonctions : esc_busy() = opération en cours (Échap ignoré) et
+    # esc_dirty() = saisie non enregistrée (confirmation demandée) ; esc_attend() = pareil, mais sa croix pose
+    # déjà la question (réglages).
+    @staticmethod
+    def _esc_state(top, name):
+        fn = getattr(top, name, None)
+        try:
+            return bool(fn and fn())
+        except Exception:
+            return False
+
+    def on_escape(self, ev):
+        """Échap : ferme la fenêtre active comme sa croix. Dans la fenêtre principale : ferme d'abord la fenêtre
+        secondaire du dessus s'il y en a une ; sinon la réduit."""
+        now = time.time()
+        held, last = self._esc
+        self._esc = [True, now]
+        if held and now - last < 1.2:          # touche restée enfoncée : ne pas fermer les fenêtres en cascade
+            return
+        w = ev.widget
+        if isinstance(w, (str, tk.Menu)):      # liste déroulante ouverte, boîte système, fenêtre déjà fermée
+            return
+        try:
+            if not w.winfo_exists():
+                return
+            top = w.winfo_toplevel()
+            if top is self.root:
+                if now - self._esc_ferme < 0.7:    # une fenêtre vient de se fermer : même geste, on s'arrête là
+                    return
+                top = self._secondaire_du_dessus() or self.root
+            if top is self.root:
+                self.root.iconify()            # on_unmap : ferme ou réduit les autres, range près de l'horloge
+            elif top.overrideredirect():       # bulle d'aide, liste de suggestions
+                return
+            elif self._esc_state(top, "esc_busy"):
+                return
+            elif not self._esc_state(top, "esc_dirty") or messagebox.askyesno(
+                    "TiltoCore", "Fermer sans garder ce que tu as modifié ?", parent=top, icon="warning",
+                    default="no"):
+                cmd = top.protocol("WM_DELETE_WINDOW")
+                if cmd:
+                    top.tk.call(cmd)
+                else:
+                    top.destroy()
+                self._esc[1] = self._esc_ferme = time.time()     # après la fermeture (elle peut être lente)
+        except tk.TclError:
+            pass
+
+    def _secondaire_du_dessus(self):
+        """Fenêtre secondaire visible la plus en avant, ou None (bulles d'aide ignorées)."""
+        try:
+            pile = self.root.tk.splitlist(self.root.tk.call("wm", "stackorder", "."))
+        except tk.TclError:
+            return None
+        for nom in reversed(pile):
+            try:
+                x = self.root.nametowidget(nom)
+                if x is not self.root and isinstance(x, tk.Toplevel) and x.winfo_viewable() \
+                        and not x.overrideredirect():
+                    return x
+            except (KeyError, tk.TclError):
+                continue
+        return None
+
     def on_unmap(self, event):
         if event.widget is self.root and self.root.state() == "iconic":
             self.root.after_idle(self.close_secondary)
@@ -4010,26 +4160,48 @@ class App:
                 and self.root.state() == "iconic"):
             self.root.withdraw()
 
-    def close_secondary(self, keep_liaison=False):
-        """Fenêtre principale réduite : fermer toutes les fenêtres secondaires (avec leur propre
-        bouton de fermeture, pour qu'elles enregistrent ce qu'il faut, ex. une note)."""
+    @staticmethod
+    def _sous_fenetres(w):
+        """Toutes les fenêtres (Toplevel) ouvertes depuis `w`, à tous les niveaux."""
+        for x in w.winfo_children():
+            if isinstance(x, tk.Toplevel):
+                yield x
+            yield from App._sous_fenetres(x)
+
+    def close_secondary(self, keep_liaison=False, demander=False):
+        """Fenêtre principale réduite : fermer les fenêtres secondaires (avec leur propre bouton de fermeture, pour
+        qu'elles enregistrent ce qu'il faut, ex. une note), SAUF celles où une opération est en cours (flash…) ou
+        une saisie n'est pas enregistrée : elles sont seulement réduites.
+        demander=True (« Fermer les boîtes ») : la croix des réglages pose sa question, et son refus est respecté."""
         lw = getattr(self.liaison_win, "win", None) if keep_liaison and self.liaison_win else None
+        # changement de profil (keep_liaison) : rien ne doit rester avec les données du compagnon précédent
+        garder = ("esc_busy",) if keep_liaison else ("esc_busy", "esc_dirty") if demander else \
+            ("esc_busy", "esc_dirty", "esc_attend")
         for top in [w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel) and w is not lw]:
             try:
-                for sub in [x for x in top.winfo_children() if isinstance(x, tk.Toplevel)]:
+                if not top.winfo_exists():
+                    continue
+                subs = list(self._sous_fenetres(top))
+                if any(self._esc_state(t, k) for t in [top] + subs for k in garder):
+                    try:
+                        top.iconify()
+                    except tk.TclError:        # liée à la fenêtre principale : disparaît et revient avec elle
+                        pass
+                    continue
+                for sub in reversed(subs):
                     self._close_top(sub)
-                self._close_top(top)
+                self._close_top(top, force=keep_liaison or not self._esc_state(top, "esc_attend"))
             except Exception:
                 log.exception("Fermeture d'une fenêtre secondaire")
 
     @staticmethod
-    def _close_top(top):
+    def _close_top(top, force=True):
         if not top.winfo_exists():
             return
         cmd = top.protocol("WM_DELETE_WINDOW")
         if cmd:
             top.tk.call(cmd)
-        if top.winfo_exists():
+        if force and top.winfo_exists():
             top.destroy()
 
     # ------------------------------------------------ notifications
@@ -4599,6 +4771,7 @@ class App:
         séparateur, toutes les régions connues (ordre alphabétique), autre…, aucune."""
         rel = regions_repeteurs(self)
         names = sorted(dict.fromkeys(n for n in regions_a_essayer(self.worker) if n not in rel), key=str.lower)
+        rel, names = [region_texte(n) for n in rel], [region_texte(n) for n in names]
         return ([self.region_default_label()] + rel + ([self.REG_SEP] if rel else [])
                 + names + [self.REG_AUTRE, self.REG_AUCUNE])    # « aucune » en dernier : à éviter
 
@@ -4607,12 +4780,14 @@ class App:
         séparateur, toutes les régions connues (ordre alphabétique), autre…"""
         rel = regions_repeteurs(self)
         names = sorted(dict.fromkeys(n for n in regions_a_essayer(self.worker) if n not in rel), key=str.lower)
+        rel, names = [region_texte(n) for n in rel], [region_texte(n) for n in names]
         return rel + ([self.REG_SEP] if rel else []) + names + [self.REG_AUTRE]
 
     def region_label(self, reg):
         """Valeur mémorisée ("" = défaut, "*" = aucune, nom) -> texte affiché dans la liste."""
         reg = str(reg or "").strip()
-        return self.region_default_label() if not reg else self.REG_AUCUNE if reg == "*" else reg.lstrip("#")
+        return self.region_default_label() if not reg else self.REG_AUCUNE if reg == "*" \
+            else region_texte(reg.lstrip("#"))
 
     def region_from_label(self, v, parent=None):
         """Texte choisi -> valeur à mémoriser ; None si « Autre région… » est annulé (ou séparateur)."""
@@ -4624,8 +4799,8 @@ class App:
             v = (v or "").strip().lstrip("#")
             if not v:
                 return None
-            add_region_names([v])
-        return "" if v.startswith("Par défaut") else "*" if v == self.REG_AUCUNE else v
+            add_region_names([v], force=True)
+        return "" if v.startswith("Par défaut") else "*" if v == self.REG_AUCUNE else v.split(" — ")[0].strip()
 
     def region_set(self, key, reg):
         """Mémorise la région d'un canal et met à jour la liste de la fenêtre principale et la fiche du canal."""
@@ -4799,7 +4974,7 @@ class App:
             t.column(c, width=wd, anchor="w" if c == "nom" else "center")
         cur = MODULE_INFO.get("id")
         for p in profs:
-            last = datetime.datetime.fromtimestamp(p["dernier"]).strftime("%Y-%m-%d %H:%M") if p["dernier"] else "—"
+            last = datetime.datetime.fromtimestamp(p["dernier"]).strftime("%d/%m/%Y %H:%M") if p["dernier"] else "—"
             t.insert("", "end", iid=p["id"], values=(p["nom"] + ("   (affiché)" if p["id"] == cur else ""),
                                                       p["id"], last))
         if cur in t.get_children():
@@ -5326,9 +5501,14 @@ class App:
 
     # ---------------------------------------------------------- mise à jour de TiltoCore (GitHub Releases)
     def app_update_tick(self, force=False):
-        """Au démarrage puis toutes les 24 h : nouvelle version de TiltoCore publiée sur GitHub ?"""
+        """Peu après le démarrage puis toutes les 24 h : nouvelle version de TiltoCore publiée sur GitHub ?
+        Si la vérification échoue (pas encore de réseau…), nouvel essai toutes les 30 minutes."""
+        def prochain(minutes):                 # une seule vérification programmée à la fois
+            if self._maj_app_after:
+                self.root.after_cancel(self._maj_app_after)
+            self._maj_app_after = self.root.after(minutes * 60 * 1000, self.app_update_tick)
         if not force:
-            self.root.after(24 * 3600 * 1000, self.app_update_tick)
+            prochain(24 * 60)
             if not self.cfg.get("maj_app_auto", True):
                 return
         repo = self.cfg.get("depot_github") or "Tilto/TiltoCore"
@@ -5342,7 +5522,10 @@ class App:
                 if force:
                     self.ui_queue.put(("call", {"fn": lambda: messagebox.showwarning(
                         "TiltoCore", f"Vérification impossible : {err}")}))
-                    return
+                else:
+                    log.info("Vérif. version de TiltoCore : nouvel essai dans 30 minutes")
+                    self.ui_queue.put(("call", {"fn": lambda: prochain(30)}))
+                return
             self.ui_queue.put(("call", {"fn": lambda: self.app_update_found(info, force)}))
         threading.Thread(target=run, daemon=True).start()
 
@@ -5410,6 +5593,7 @@ class App:
 
     def run_app_update(self, info, dlg, btn):
         btn.configure(state="disabled")
+        dlg.esc_busy = lambda: True            # téléchargement et installation : Échap ignoré
 
         def prog(t):
             self.ui_queue.put(("call", {"fn": lambda: self.app_upd_status.configure(text=t)}))
@@ -5455,7 +5639,7 @@ class App:
                 ttk.Label(f, text=f"•  {x['nom']} : {x['installe']}  →  {x['dispo']}").pack(anchor="w", padx=8)
         else:
             ttk.Label(f, text="Rien de nouveau.", foreground="#555").pack(anchor="w", padx=8)
-        ttk.Label(f, foreground="#777", text=f"Dernière vérification : {str(self.cfg.get('derniere_verif_maj', ''))[:16]}"
+        ttk.Label(f, foreground="#777", text=f"Dernière vérification : {date_fr(self.cfg.get('derniere_verif_maj'))}"
                   ).pack(anchor="w", pady=(4, 8))
         if libs:
             ttk.Label(f, wraplength=520, justify="left", foreground="#a15c00", text=(
@@ -5607,6 +5791,7 @@ class App:
         if self.radio_win:
             self.radio_win.win.deiconify()
             self.radio_win.win.lift()
+            self.radio_win.win.focus_force()
             return
         self.radio_win = RadioWindow(self)
 
@@ -5614,6 +5799,7 @@ class App:
         if self.nb_win:
             self.nb_win.win.deiconify()
             self.nb_win.win.lift()
+            self.nb_win.win.focus_force()
             return
         self.nb_win = NeighboursWindow(self)
 
@@ -5621,6 +5807,7 @@ class App:
         if self.macros_win:
             self.macros_win.win.deiconify()
             self.macros_win.win.lift()
+            self.macros_win.win.focus_force()
             self.macros_win.refresh()
             return
         self.macros_win = MacrosWindow(self)
@@ -5690,7 +5877,7 @@ class App:
 
         def boxes_(*_):                  # comme le clic sur l'icône : fermer les fenêtres secondaires
             d.destroy()
-            self.close_secondary()
+            self.close_secondary(demander=True)
             self.show_window()
         n_box = len([w for w in self.root.winfo_children() if isinstance(w, tk.Toplevel) and w is not d])
         ttk.Button(bf, text="Quitter", command=quit_).pack(side="left")

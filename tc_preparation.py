@@ -6,7 +6,7 @@ BOOT + RESET), flashe, puis configure le module : il est prêt à l'emploi.
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) et des autres modules (tc_firmware, tc_repeteur…) y sont
 reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.2 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.3 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -279,8 +279,8 @@ CONFIG_INTEGRE = {
     "Répéteur Tchiniss.net": {
         "type": "repeteur",
         "region": "Belgique Tchiniss.net",
-        "commandes": ["set radio 869.618,62.5,8,8", "set tx 22", "set dutycycle 50",
-                      "set advert.interval 240", "set flood.advert.interval 3", "set flood.max 64",
+        "commandes": ["set radio 869.618,62.5,8,8", "set tx 22", "set dutycycle 10",
+                      "set advert.interval 240", "set flood.advert.interval 10", "set flood.max 64",
                       "set flood.max.advert 8", "set guest.password hello",
                       "set loop.detect moderate", "set path.hash.mode 1"]},
     "Compagnon Tchiniss.net": {
@@ -438,6 +438,7 @@ def config_model_dialog(app, parent, select, ctype, region_labels, on_use, wkey=
         t.insert("1.0", "\n".join(str(c) for c in m.get("commandes") or []))
         reg = m.get("region") or ""
         regvar.set(next((x for x in region_labels if x in (reg, reg + " (perso)")), "Aucun"))
+        st["shown"] = (text_cmds(), regvar.get())
         perso = lab.endswith(" (perso)")
         kind.configure(text="Modèle perso (modeles_config_perso.json) : jamais remplacé." if perso else
                        "Modèle commun (GitHub) : une nouvelle version publiée le remplace.")
@@ -507,6 +508,7 @@ def config_model_dialog(app, parent, select, ctype, region_labels, on_use, wkey=
     ttk.Button(bf, text=apply_label, command=use).pack(side="right", padx=6)
     cb.bind("<<ComboboxSelected>>", lambda e: show(var.get()))
     load_list()
+    d.esc_dirty = lambda: (text_cmds(), regvar.get()) != st.get("shown")
     d.grab_set()
 
 
@@ -764,7 +766,7 @@ class PrepareWindow:
         self.cb_board.bind("<KeyRelease>", self.board_filter)
         self.cb_board.bind("<Return>", self.board_return)
         self.cb_board.bind("<Down>", self.board_down)
-        self.cb_board.bind("<Escape>", lambda e: self.ac_hide())
+        self.cb_board.bind("<Escape>", lambda e: (self.ac_hide(), "break")[1] if self.ac_visible() else None)
         self.cb_board.bind("<FocusOut>", lambda e: self.win.after(200, self.board_focus_out))
         self._ac = None
         self.cb_board.grid(row=r, column=1, columnspan=2, sticky="w", padx=8)
@@ -907,6 +909,7 @@ class PrepareWindow:
         for tag, col in (("ok", "#1a7f37"), ("err", "#c62828"), ("warn", "#b26b00")):
             self.out.tag_configure(tag, foreground=col)
         w.protocol("WM_DELETE_WINDOW", self.close)
+        w.esc_busy = lambda: self.busy
 
         self.confs = {}
         self.fill_defaults()
@@ -1185,7 +1188,7 @@ class PrepareWindow:
             lb.pack(fill="both", expand=True)
             lb.bind("<ButtonRelease-1>", lambda e: self.ac_pick())
             lb.bind("<Return>", lambda e: self.ac_pick())
-            lb.bind("<Escape>", lambda e: (self.ac_hide(), cb.focus_set()))
+            lb.bind("<Escape>", lambda e: (self.ac_hide(), cb.focus_set(), "break")[2])
             lb.bind("<FocusOut>", lambda e: self.win.after(200, self.board_focus_out))
             self._ac = (t, lb)
         t, lb = self._ac

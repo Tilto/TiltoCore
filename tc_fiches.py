@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.2 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.3 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -25,9 +25,23 @@ PREFIX_RE = re.compile(r"‹([0-9a-f]{2,16})›|(?:clé|cle)\s+([0-9a-f]{6,16})�
                        re.M)
 
 
+def ouvrir_canal(app, name):
+    """Clic sur un nom de canal : sa conversation s'il est actif (sur le compagnon) ; sinon la fenêtre d'ajout,
+    canal présélectionné, prêt à être installé sur le compagnon ou seulement ajouté à la liste des noms."""
+    e = next((e for e in app.build_entries() if e["name"].lower() == name.lower() and not e.get("pv")), None)
+    if e and not e.get("det") and not (e["orphan"] and name.startswith("#")):
+        app.show_channel(e["key"])
+        if app.root.state() in ("iconic", "withdrawn"):
+            app.show_window()
+        app.root.lift()
+        app.entry_box.focus_force()       # la fenêtre du paquet avait le focus
+        return
+    AddChannelDialog(app, name, select=e["det"] if e and e.get("det") else name.lower())
+
+
 def liens_fiches(app, txt):
     """Rend cliquable dans un tk.Text tout ce qui a une page : noms de nœuds connus et clés publiques
-    (→ fiche du nœud), canaux (→ fiche du canal), positions GPS (→ carte). À appeler après avoir rempli le texte."""
+    (→ fiche du nœud), canaux (→ conversation, ou ajout du canal), positions GPS (→ carte). À appeler après avoir rempli le texte."""
     content = txt.get("1.0", "end-1c")
     nb = app.worker.nb
     nodes, _, _, _ = nb.snapshot()
@@ -75,17 +89,18 @@ def liens_fiches(app, txt):
                         lambda: app.open_url(find_links(f"{lat:.6f},{lon:.6f}", app.cfg.get("carte", "google"))[0][2]))
         except (ValueError, IndexError):
             pass
-    try:                                                           # canaux (module, détectés) -> fiche du canal
-        ents = [e for e in app.build_entries() if e.get("name") and not e.get("pv")
-                and (not e.get("det") or e.get("identified"))]
+    try:                                                           # canaux (module, détectés) -> conversation / ajout
+        chans = {e["name"] for e in app.build_entries() if e.get("name") and not e.get("pv")
+                 and (not e.get("det") or e.get("identified"))}
     except Exception:
-        ents = []
+        chans = set()
+    # canal du paquet, même refusé, masqué ou supprimé des canaux détectés
+    chans.update(re.findall(r"^Décodage\s*: (?:↩ TON message, relayé — )?(#\S+)(?: \(détecté\))? : ", content, re.M))
 
-    def chan_fn(e):
-        return lambda: DetectedInfoWindow(app, e) if e.get("det") else InfoWindow(app, e)
+    def chan_fn(nm):
+        return lambda: ouvrir_canal(app, nm)
 
-    for e in sorted(ents, key=lambda e: len(e["name"]), reverse=True):
-        nm = e["name"]
+    for nm in sorted(chans, key=len, reverse=True):
         i = content.find(nm)
         while i >= 0:
             j = i + len(nm)
@@ -96,7 +111,7 @@ def liens_fiches(app, txt):
                 ls = content.rfind("\n", 0, i) + 1
                 ok = content.startswith(" : ", j) or content[ls:i].strip() == "chan_name"
             if ok:
-                add(i, j, chan_fn(e))
+                add(i, j, chan_fn(nm))
             i = content.find(nm, j)
     names = {}                                                     # noms de nœuds connus, les plus longs d'abord
     for k, n in nodes.items():
@@ -189,7 +204,7 @@ class SenderRelaysWindow:
             nm = " / ".join(names[:3]) + (f" (+{len(names) - 3})" if len(names) > 3 else "") if names else "(inconnu)"
             self.names[h] = nm if names else f"relais {h}"
             t.insert("", "end", iid=h, values=(h, nm, n, f"{100 * n / total:.0f}" if total else "",
-                                               dates.get(h, "")[:16]))
+                                               date_fr(dates.get(h))))
         t.bind("<Double-1>", self.open_relay)
         t.bind("<Button-3>", self.popup)
         bot = ttk.Frame(w, padding=8)
@@ -300,7 +315,7 @@ class RepeaterSendersWindow:
             for i, (de, s) in enumerate(shown):
                 iid = f"s{i}"
                 self.sender_names[iid] = s["nom"]
-                t.insert("", "end", iid=iid, values=(de, s["premier"], s["via"], s["dernier"][:16],
+                t.insert("", "end", iid=iid, values=(de, s["premier"], s["via"], date_fr(s["dernier"]),
                                                      ", ".join(sorted(s["canaux"]))))
             if shown:
                 info.configure(text=f"{len(shown)} émetteur(s)")
@@ -421,6 +436,8 @@ class NodeInfoWindow:
         if key in d:
             ttk.Button(b, text="Supprimer", command=delete).pack(side="left", padx=4)
         ttk.Button(b, text="Annuler", command=dlg.destroy).pack(side="left", padx=4)
+        saved = ent.get()
+        dlg.esc_dirty = lambda: ent.get() != saved
         ent.focus_set()
 
     def fix_lieu(self, app, key, cur):
@@ -529,14 +546,14 @@ class NodeInfoWindow:
             rows.append(("Voisin direct", "non observé"))
         if n.get("proprio") is not None and "proprio_date" in n:
             rows.append(("Propriétaire", (" / ".join(x for x in str(n["proprio"]).splitlines() if x.strip())
-                                          or "(vide)") + f"  (lu le {str(n['proprio_date'])[:16]})"))
+                                          or "(vide)") + f"  (lu le {date_fr(n['proprio_date'])})"))
         rr = (app.cfg.get("regions_repeteurs") or {}).get(key) if key else None
         if rr and rr.get("regions") is not None:
             rows.append(("Régions relayées", (", ".join(rr.get("regions") or []) or "aucune (seulement les messages "
                                               "sans région)")
                          + (f" — défaut : {rr['defaut'] or 'aucune'}" if "defaut" in rr else "")
                          + (f" — maison : {rr['maison']}" if rr.get("maison") else "")
-                         + f"  (lu le {str(rr.get('date', ''))[:16]}"
+                         + f"  (lu le {date_fr(rr.get('date'))}"
                          + (", en administrateur" if rr.get("source") == "admin" else ", demande directe") + ")"))
         elif typ in (2, 3):
             rows.append(("Régions relayées", "pas encore lues (demandées automatiquement aux répéteurs entendus "
@@ -546,9 +563,9 @@ class NodeInfoWindow:
         elif typ in (2, 3) and rr:
             rows.append(("Sans région (max)", "inconnu (lisible seulement en administrateur : flood.max.unscoped)"))
         rows += [
-            ("Première réception", n.get("premiere") or (d or {}).get("premiere") or "—"),
-            ("Dernière réception", n.get("derniere") or (d or {}).get("derniere") or "—"),
-            ("Dernière annonce", n.get("derniere_annonce") or "—"),
+            ("Première réception", date_fr(n.get("premiere") or (d or {}).get("premiere")) or "—"),
+            ("Dernière réception", date_fr(n.get("derniere") or (d or {}).get("derniere")) or "—"),
+            ("Dernière annonce", date_fr(n.get("derniere_annonce")) or "—"),
             ("Paquets reçus", fmt(n.get("paquets"))),
             ("Sources", ", ".join(n.get("sources", [])) or "—"),
         ]
@@ -592,7 +609,7 @@ class NodeInfoWindow:
         Tooltip(bn, "Garde ta note sur ce nœud (adresse, contact, remarque…) dans notes.json, sur ce PC.\n"
                     "Elle n'est jamais envoyée sur le réseau ; 📝 la signale dans la liste des voisins.")
         self.note_msg = ttk.Label(nb_bar, foreground="#888",
-                                  text=f"modifiée le {nt['modifiee'][:16]}" if nt.get("modifiee") else
+                                  text=f"modifiée le {date_fr(nt['modifiee'])}" if nt.get("modifiee") else
                                   "commentaire, adresse, contact… (gardée dans notes.json)")
         self.note_msg.pack(side="left", padx=6)
         w.protocol("WM_DELETE_WINDOW", self.close)
@@ -665,6 +682,9 @@ class NodeInfoWindow:
             bb.pack(side="left")
             Tooltip(bb, "Liste les nœuds dont les messages passent EN PREMIER par ce répéteur (il les a reçus "
                         "en direct).\nCelui qui revient le plus est souvent son propriétaire ou son voisin.")
+            bp = ttk.Button(rbf, text="Ping…", command=lambda: open_ping(app, rid, name))
+            bp.pack(side="left", padx=(6, 0))
+            Tooltip(bp, "Envoie une trace jusqu'à ce répéteur et retour : temps de réponse et SNR à chaque saut.")
             if key and typ in (2, 3):
                 for x in left.grid_slaves(row=0):        # en haut, sur la ligne du nom, à droite
                     x.grid_configure(sticky="w")
@@ -723,7 +743,7 @@ class NodeInfoWindow:
                 pos = f", position {it['lat']:.5f},{it['lon']:.5f}" if it.get("lat") and it.get("lon") else ""
                 SelLabel(line, wraplength=520, text=(
                     f"{it['nom'] or '(sans nom)'} — {NODE_TYPES.get(it['type'], 'type inconnu')}{pos}\n"
-                    f"clé {it['cle'][:16]}… — compagnon {it['module']} ({it['source']}), vu le {it['derniere'][:16]}")
+                    f"clé {it['cle'][:16]}… — compagnon {it['module']} ({it['source']}), vu le {date_fr(it['derniere'])}")
                          ).pack(side="left")
                 if it["cle"]:
                     bb = ttk.Button(line, text="Reprendre dans ce compagnon", command=lambda it=it: self.import_foreign(it))
@@ -894,7 +914,7 @@ class NeighboursWindow:
     def refresh(self):
         nodes, direct, since, packets = self.nb.snapshot()
         mods = sum(1 for _ in nodes)
-        self.info.set(f"Depuis le {since[:16]} — {len(direct)} voisin(s) direct(s), {mods} nœud(s) connu(s), "
+        self.info.set(f"Depuis le {date_fr(since)} — {len(direct)} voisin(s) direct(s), {mods} nœud(s) connu(s), "
                       f"{packets} paquet(s) radio reçu(s) depuis le lancement")
         # voisins directs
         rows = []
@@ -951,7 +971,7 @@ class NeighboursWindow:
         for i, r in enumerate(rows):
             vals = []
             for cid, _, _ in cols:
-                v = r.get(cid)
+                v = date_fr(r.get(cid)) if cid == "derniere" else r.get(cid)     # tri déjà fait sur la date brute
                 vals.append("" if v is None else (f"{v:g}" if isinstance(v, float) else v))
             tree.insert("", "end", iid=r.get("_id", str(i)), values=vals)
         try:
@@ -976,6 +996,7 @@ class NeighboursWindow:
                 name = n.get("nom") or rid[:12]
                 self.menu.add_command(label="Émetteurs partis par ce relais…",
                                       command=lambda: open_repeater_senders(self.app, rid, name))
+                self.menu.add_command(label="Ping (trace)…", command=lambda: open_ping(self.app, rid, name))
             if n.get("nom") and (n.get("type") == 1 or (not n.get("cle") and n.get("type") is None)):
                 # compagnon, ou émetteur connu seulement par son nom (vu dans les messages)
                 self.menu.add_command(label="Relais d'où il émet le plus souvent…",
@@ -1000,6 +1021,8 @@ class NeighboursWindow:
                 name = cands[0][1] if len(cands) == 1 else f"relais {iid}"
                 self.menu.add_command(label="Émetteurs partis par ce relais…",
                                       command=lambda: open_repeater_senders(self.app, iid, name))
+                rid = nodes[cands[0][0]].get("cle") or iid if len(cands) == 1 else iid
+                self.menu.add_command(label="Ping (trace)…", command=lambda: open_ping(self.app, rid, name))
             for cn in comps[:5]:
                 self.menu.add_command(label=f"Relais d'où émet {cn} le plus souvent…" if len(comps) > 1 else
                                       "Relais d'où il émet le plus souvent…",
@@ -1271,7 +1294,7 @@ class MyNodeWindow:
         if t and t.get("time"):
             ecart = int(t["time"] - time.time())
             rows.append(("Heure du nœud", f"{datetime.datetime.fromtimestamp(t['time']):%d/%m/%Y %H:%M:%S}"
-                                          f"  (écart {ecart:+d} s{' — clock sync conseillé' if abs(ecart) > 60 else ''})"))
+                                          f"  (écart {ecart:+d} s{' — clock sync conseillé' if ecart < -60 else ' — en avance' if ecart > 60 else ''})"))
         tel = info.get("telemetry")
         rows.append(("Capteurs", ", ".join(lpp_text(x) for x in tel) if tel
                      else "aucun"))
@@ -1356,6 +1379,8 @@ class MyNodeWindow:
         """Points de configuration à vérifier, expliqués dans la console (seulement quand la liste change)."""
         cfg = self.app.cfg
         warn = []
+        if info.get("heure_msg"):                    # horloge corrigée pendant cette lecture
+            self.write(f"\n{info['heure_msg']}\n", "ok" if "mise à l'heure du PC" in info["heure_msg"] else "warn")
         if reg.lower() != want_reg:
             warn.append(("region", f"Région : le programme est réglé sur « {want_reg} », mais le compagnon est en "
                                    f"« {reg or 'aucune'} ». Il faut changer l'un des deux :\n"
@@ -1374,7 +1399,10 @@ class MyNodeWindow:
                 sens = "d'avance" if ecart > 0 else "de retard"     # (f-string simple : Python 3.8+)
                 warn.append(("heure", f"Heure : l'horloge du compagnon a {abs(ecart)} s "
                                       f"{sens} sur le PC. "
-                                      f"Bouton « régler l'heure » (clock sync). Une heure fausse "
+                                      + ("MeshCore refuse de la reculer : redémarrer le compagnon peut suffire "
+                                         "(bouton « redémarrer »). " if ecart > 0 else
+                                         "Bouton « régler l'heure » (clock sync). ")
+                                      + f"Une heure fausse "
                                       f"perturbe l'ordre des messages et les annonces."))
         if not (si.get("adv_lat") or si.get("adv_lon")):
             warn.append(("position", "Position : non réglée. Ton compagnon n'apparaît pas sur les cartes"

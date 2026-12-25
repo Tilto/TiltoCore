@@ -3,7 +3,7 @@ paquets radio, notes, positions (PC, distances), bulles d'aide (Tooltip), liens 
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.2 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.3 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -16,12 +16,14 @@ class MacrosWindow:
         self.app = app
         w = self.win = tk.Toplevel(app.root)
         w.title("TiltoCore — Macros")
+        w.transient(app.root)                    # reste devant la fenêtre principale après un clic
         w.geometry("960x500")
         w.protocol("WM_DELETE_WINDOW", self.close)
         ttk.Label(w, padding=(8, 8, 8, 2), justify="left", wraplength=860, text=(
             "Écris une macro dans un message (ex. « Salut &user, météo : &meteo ») : elle est remplacée par "
             "sa valeur au moment de l'envoi, y compris pour les messages envoyés par le serveur TCP. "
-            "Clic sur une macro ci-dessous : sa valeur actuelle est insérée directement dans la zone de saisie.")).pack(anchor="w")
+            "Clic sur une macro ci-dessous : sa valeur actuelle est insérée directement dans la zone de saisie. "
+            "Double-clic : pareil, et cette fenêtre se ferme.")).pack(anchor="w")
         fr = ttk.Frame(w, padding=(8, 4))
         fr.pack(fill="both", expand=True)
         self.tree = ttk.Treeview(fr, columns=("m", "d", "v"), show="headings", height=13)
@@ -34,7 +36,9 @@ class MacrosWindow:
         self.tree.configure(yscrollcommand=sb.set)
         self.meteo_txt = ""          # météo reçue (vide tant qu'elle n'est pas arrivée)
         self.tree.bind("<Button-1>", self.insert)
-        self.tree.bind("<Double-Button-1>", lambda e: "break")    # double-clic : une seule insertion
+        self.tree.bind("<Double-Button-1>", self.insert_close)
+        self.inseree = None          # macro insérée par le dernier clic (None : rien n'a été inséré)
+        self.focus_job = None
         self.ctx_var = tk.StringVar()
         ttk.Label(w, textvariable=self.ctx_var, foreground="#777", padding=(8, 0)).pack(anchor="w")
 
@@ -84,6 +88,7 @@ class MacrosWindow:
 
     def insert(self, evt):
         """Clic sur une macro : insère sa valeur du moment (canal affiché) dans la zone de saisie."""
+        self.inseree = None
         name = self.tree.identify_row(evt.y)
         if not name or self.tree.identify_region(evt.x, evt.y) != "cell":
             return
@@ -106,8 +111,26 @@ class MacrosWindow:
         txt = ("" if not before or before.endswith(" ") else " ") + val + " "
         box.insert(pos, txt)
         box.icursor(pos + len(txt))
-        self.app.root.lift()
-        box.focus_force()
+        self.inseree = name
+        # curseur dans la zone de saisie, après le délai d'un double-clic (sinon son 2e clic se perdrait)
+        if self.focus_job:
+            app.root.after_cancel(self.focus_job)
+        self.focus_job = app.root.after(500, self.vers_saisie)
+
+    def vers_saisie(self):
+        self.focus_job = None
+        self.app.entry_box.focus_force()
+        self.app.entry_box.selection_clear()
+
+    def insert_close(self, evt):
+        """Double-clic : le 1er clic a déjà inséré la valeur ; on ferme. Rien d'inséré (pas de valeur) : reste ouverte."""
+        if self.inseree and self.inseree == self.tree.identify_row(evt.y):
+            if self.focus_job:
+                self.app.root.after_cancel(self.focus_job)
+            self.close()
+            self.app.root.lift()
+            self.vers_saisie()
+        return "break"
 
     def geocode(self):
         name = self.lieu.get().strip()
@@ -209,7 +232,7 @@ class DetectedInfoWindow:
             ("Sur le compagnon", "non"),
             ("Hash du canal", f"{d.get('hash', '?')}  (identifiant visible dans les paquets radio)"),
             ("Messages captés", str(d.get("nb", 0))),
-            ("Premier / dernier", f"{d.get('premier', '—')}  →  {d.get('dernier', '—')}"),
+            ("Premier / dernier", f"{date_fr(d.get('premier')) or '—'}  →  {date_fr(d.get('dernier')) or '—'}"),
             ("SNR (dernier)", f"{d['snr']} dB" if d.get("snr") is not None else "—"),
             ("Dernier message", f"{last['expediteur']} : {last['texte']}" if last else
              ("—" if nom else "illisible tant que le nom ou la clé du canal n'est pas connu")),
@@ -319,7 +342,7 @@ class InfoWindow:
         self.region = tk.StringVar(value=app.cfg.get("regions", {}).get(e["key"], ""))   # "", "*" ou un nom
         self.scope = (scope or "").lstrip("#")
         self.reg_show = tk.StringVar(value=app.region_label(self.region.get()))
-        self.reg_cb = ttk.Combobox(rf, textvariable=self.reg_show, width=22, state="readonly",
+        self.reg_cb = ttk.Combobox(rf, textvariable=self.reg_show, width=32, state="readonly",
                                    values=app.region_values(),
                                    postcommand=lambda: self.reg_cb.configure(values=app.region_values()))
         self.reg_cb.pack(side="left")
@@ -874,7 +897,7 @@ class AddChannelDialog:
                                         if not q else f"Canaux contenant « {q} » : {shown} sur {total}"))
         for kind, det_id, d in self.items:
             name = d.get("nom") or (det_id if det_id.startswith("#") else f"canal inconnu ‹{det_id[5:]}›")
-            extra = f"{d.get('nb', 0)} msg, vu {d.get('dernier', '')[5:16]}" if d.get("nb") else ""
+            extra = f"{d.get('nb', 0)} msg, vu le {date_courte(d.get('dernier'))}" if d.get("nb") else ""
             what = {"det": "détecté", "ign": "refusé",
                     "sug": "suggestion, pas forcément utilisé dans ta région"}[kind]
             label = f"{name}   —   {what}" + (f" ({extra})" if extra else "")
@@ -1299,7 +1322,268 @@ class PathWindow:
             rid = self.keys.get(iid) or self.hop_ids[iid]
             mnu.add_command(label="Émetteurs partis par ce relais…",
                             command=lambda: open_repeater_senders(app, rid, self.hop_names[iid]))
+            mnu.add_command(label="Ping (trace)…", command=lambda: open_ping(app, rid, self.hop_names[iid]))
         mnu.tk_popup(e.x_root, e.y_root)
+
+
+def route_du_paquet(r, rid):
+    """Route de moi vers le répéteur `rid` montrée par ce paquet « flood » (son chemin lu à l'envers), en
+    identifiants de 1 ou 2 octets ; None si le paquet n'est pas passé par lui."""
+    ch, hs = r.get("chemin") or [], r.get("hash_size") or 0
+    if not str(r.get("route") or "").startswith("flood") or hs < 1 or len(rid) < 2 * hs:
+        return None
+    ids = [h.lower() for h in ch]
+    cible = rid[:2 * hs]
+    if cible in ids:                           # il a relayé ce paquet : moi <- dernier … <- lui
+        route = ids[len(ids) - 1 - ids[::-1].index(cible):][::-1]
+    elif str((r.get("champs") or {}).get("adv_key") or "").lower().startswith(rid):    # sa propre annonce
+        route = ids[::-1] + [cible]
+    else:
+        return None
+    if len(route) > 10:
+        return None
+    sz = 2 if hs >= 2 else 1                   # une trace accepte des identifiants de 1 ou 2 octets, pas 3
+    return tuple(h[:2 * sz] for h in route)
+
+
+def routes_vers(app, rid, maxi=5):
+    """Chemins probables vers un répéteur, du plus sûr au moins sûr : [([ids de moi vers lui], explication)].
+    Tirés des paquets « flood » captés (leur chemin, lu à l'envers, mène de moi au répéteur), puis de la route
+    connue du compagnon ; à défaut, essai en direct."""
+    rid = rid.lower()
+    w = app.worker
+    vus, date = collections.Counter(), {}
+    with w.radio.lock:
+        items = list(w.radio.items)
+    for r in items:
+        t = route_du_paquet(r, rid)
+        if not t:
+            continue
+        vus[t] += 1
+        date[t] = max(date.get(t, ""), str(r["heure"]))
+    deux = [t for t in vus if len(t[0]) == 4]          # 2 octets : bien moins de confusions qu'avec 1
+    out = [(list(t), f"chemin entendu {vus[t]} fois")
+           for t in sorted(deux or vus, key=lambda t: (vus[t] / len(t), date[t]), reverse=True)[:maxi]]
+    try:
+        ct = w.mc.get_contact_by_key_prefix(rid[:12]) if w.mc and len(rid) >= 12 else None
+    except Exception:
+        ct = None
+    if ct and 0 <= (ct.get("out_path_len") or 0) <= 9 and ct.get("out_path_len") is not None:
+        hs = (ct.get("out_path_hash_mode") or 0) + 1
+        p = str(ct.get("out_path") or "").lower()
+        hops = [p[i:i + 2 * hs] for i in range(0, 2 * hs * ct["out_path_len"], 2 * hs)]
+        sz = 1 if hops and hs == 1 else 2
+        t = [h[:2 * sz] for h in hops] + [rid[:2 * sz]]
+        if all(len(h) == 2 * sz for h in t) and t not in [x for x, _ in out]:
+            out.append((t, "route connue du compagnon"))
+    direct = [rid[:4]]
+    if direct not in [x for x, _ in out]:
+        out.append((direct, "essai en direct" if out else "chemin inconnu : essai en direct"))
+    return out
+
+
+def open_ping(app, rid, name):
+    """Ping d'un répéteur par une trace MeshCore."""
+    rid = (rid or "").lower()
+    if not app.connected:
+        app.warn("Compagnon non connecté : « Liaison compagnon… » pour le connecter.")
+        return
+    key = ("ping", rid[:4])
+    if not reuse_window(app, key):
+        register_window(app, key, PingWindow(app, rid, name))
+
+
+class PingWindow:
+    """Ping (trace) : le paquet passe par chaque répéteur du chemin et revient ; chacun ajoute le SNR auquel
+    il l'a reçu."""
+
+    def __init__(self, app, rid, name):
+        self.app, self.rid, self.name = app, rid, name
+        w = self.win = tk.Toplevel(app.root)
+        w.title(f"TiltoCore — ping {name}")
+        w.geometry("640x480")
+        w.minsize(420, 340)
+        f = ttk.Frame(w, padding=10)
+        f.pack(fill="both", expand=True)
+        ttk.Label(f, text=f"Ping (trace) — {name}", font=(UI_FONT, 10, "bold")).pack(anchor="w")
+        bar = ttk.Frame(f)
+        bar.pack(fill="x", pady=(8, 2))
+        ttk.Label(bar, text="Chemin :").pack(side="left", anchor="n", pady=(3, 0))
+        self.routes = routes_vers(app, rid)
+        bb = ttk.Frame(bar)
+        bb.pack(side="right", anchor="n")
+        self.btn = ttk.Button(bb, text="Ping", command=self.ping)
+        self.btn.pack(fill="x")
+        mb = ttk.Menubutton(bb, text="Autres chemins")
+        mnu = tk.Menu(mb, tearoff=0)
+        for r, why in self.routes:
+            mnu.add_command(label=f"{' > '.join(r)}   ({why})", command=lambda r=r: self.poser(r))
+        mb.configure(menu=mnu)
+        mb.pack(fill="x", pady=(4, 0))
+        # un répéteur par ligne, avec son nom : rien ne dépasse de la fenêtre
+        self.champ = tk.Text(bar, height=3, width=30, wrap="none", font=(MONO_FONT, 9), undo=True)
+        self.champ.pack(side="left", fill="x", expand=True, padx=6)
+        Tooltip(self.champ, "Répéteurs à traverser, de toi vers lui, un par ligne (le retour prend le même chemin).\n"
+                            "Clic sur un nom : sa fiche. "
+                            "Tu peux écrire ton propre chemin : les identifiants suffisent, ex. e409 > addb.")
+        self.champ.bind("<<Modified>>", self.champ_change)
+        self.champ.bind("<FocusOut>", lambda e: self.poser(self.lire_route()))      # ajoute les noms
+        inf = ttk.Frame(f)
+        inf.pack(fill="x")
+        self.info = ttk.Label(inf, foreground="#777", justify="left", wraplength=560)
+        self.info.pack(side="left")
+        self.lien = tk.Label(inf, fg="#0645ad", cursor="hand2", font=(UI_FONT, 9, "underline"))
+        self.lien.bind("<Button-1>", lambda e: self.voir_paquets())
+        Tooltip(self.lien, "Ouvre la fenêtre des paquets radio avec seulement les paquets arrivés par ce chemin.")
+        bot = ttk.Frame(f)
+        bot.pack(side="bottom", fill="x", pady=(8, 0))
+        ttk.Button(bot, text="Fermer", command=w.destroy).pack(side="right")
+        ttk.Label(bot, foreground="#888", text="SNR : plus il est haut, mieux c'est ; vers -10 à -20 dB, la "
+                                               "liaison est à la limite.").pack(side="left")
+        fr = ttk.Frame(f)
+        fr.pack(fill="both", expand=True, pady=(6, 0))
+        self.txt = tk.Text(fr, wrap="word", font=(MONO_FONT, 9), state="disabled", height=10)
+        sb = ttk.Scrollbar(fr, command=self.txt.yview)
+        sb.pack(side="right", fill="y")
+        self.txt.configure(yscrollcommand=sb.set)
+        self.txt.pack(side="left", fill="both", expand=True)
+        for tag, col in (("ok", "#1a7f37"), ("err", "#c62828")):
+            self.txt.tag_configure(tag, foreground=col)
+        self.poser(self.routes[0][0])
+        self.ping()
+
+    def nom(self, h):
+        if self.rid.startswith(h):
+            return self.name
+        ns = self.app.worker.nb.names_for(h)
+        return " / ".join(ns[:2]) + (" …" if len(ns) > 2 else "") if ns else f"‹{h}›"
+
+    def poser(self, ids):
+        """Écrit le chemin dans le champ : « identifiant  nom », un répéteur par ligne."""
+        if not ids:                                      # chemin non valable : laissé tel quel
+            return
+        t = "\n".join(h if self.nom(h).startswith("‹") else f"{h}  {re.sub('[>,]+', ' ', self.nom(h)).strip()}"
+                      for h in ids)
+        if t != self.champ.get("1.0", "end").strip():
+            self.champ.delete("1.0", "end")
+            self.champ.insert("1.0", t)
+        self.show_route()
+
+    def lier_noms(self):
+        """Noms du champ cliquables : fiche du répéteur (l'identifiant devant reste modifiable)."""
+        for tag in self.champ.tag_names():
+            if tag.startswith("fiche"):
+                self.champ.tag_delete(tag)
+        for i, ligne in enumerate(self.champ.get("1.0", "end-1c").split("\n"), 1):
+            m = re.match(r"\s*([0-9a-fA-F]{2}|[0-9a-fA-F]{4})\s+(?![0-9a-fA-F\s]+$)([^\s>,][^>,]*?)\s*$", ligne)
+            if not m:
+                continue
+            tag = f"fiche{i}"
+            self.champ.tag_add(tag, f"{i}.{m.start(2)}", f"{i}.{m.end(2)}")
+            self.champ.tag_configure(tag, foreground="#0645ad", underline=True)
+            self.champ.tag_bind(tag, "<Button-1>", lambda e, h=m.group(1).lower(): (self.fiche(h), "break")[1])
+            self.champ.tag_bind(tag, "<Enter>", lambda e: self.champ.configure(cursor="hand2"))
+            self.champ.tag_bind(tag, "<Leave>", lambda e: self.champ.configure(cursor="xterm"))
+
+    def fiche(self, h):
+        """Fiche du répéteur ; plusieurs nœuds avec cet identifiant : un menu pour choisir."""
+        nodes = self.app.worker.nb.snapshot()[0]
+        pre = self.rid if self.rid.startswith(h) else h      # la cible : sa clé complète est connue
+        cands = [(k, n.get("nom") or k[:12]) for k, n in nodes.items() if (n.get("cle") or "").startswith(pre)]
+        if len(cands) <= 1:
+            NodeInfoWindow(self.app, cands[0][0] if cands else None, h)
+            return
+        mnu = tk.Menu(self.win, tearoff=0)
+        for k, nom in sorted(cands, key=lambda c: c[1].lower()):
+            mnu.add_command(label=nom, command=lambda k=k: NodeInfoWindow(self.app, k, h))
+        mnu.tk_popup(self.win.winfo_pointerx(), self.win.winfo_pointery())
+
+    def champ_change(self, _e=None):
+        if self.champ.edit_modified():
+            self.champ.edit_modified(False)
+            self.show_route()
+
+    def lire_route(self):
+        """Texte du champ → liste d'identifiants (les noms sont ignorés), ou None s'il n'est pas valable."""
+        t = self.champ.get("1.0", "end").strip().lower()
+        if re.search(r"[>,\n]", t):
+            ids = [x.split()[0] for x in re.split(r"[>,\n]+", t) if x.strip()]
+        else:
+            ids = t.split()
+            if len(ids) > 1 and any(re.fullmatch(r"[0-9a-f]{2}|[0-9a-f]{4}", x) is None for x in ids):
+                ids = ids[:1]                            # un seul répéteur, suivi de son nom
+        if not 1 <= len(ids) <= 10 or len({len(x) for x in ids}) != 1 or len(ids[0]) not in (2, 4) \
+                or any(re.fullmatch(r"[0-9a-f]+", x) is None for x in ids):
+            return None
+        return ids
+
+    def show_route(self):
+        self.champ.configure(height=max(1, min(10, int(self.champ.index("end-1c").split(".")[0]))))
+        self.lier_noms()
+        ids = self.lire_route()
+        self.lien.pack_forget()
+        if not ids:
+            self.info.configure(foreground="#c62828", text="Chemin non valable : identifiants de 2 ou 4 caractères "
+                                                           "(tous pareils), 10 au plus, ex. e409 > addb")
+            return
+        why = next((e for r, e in self.routes if r == ids), "chemin écrit à la main")
+        vu = why.startswith("chemin entendu")            # compté dans les paquets radio : cliquable
+        self.info.configure(foreground="#777", text=f"{len(ids)} répéteur(s) à l'aller — {'' if vu else why}")
+        if vu:
+            self.lien.configure(text=why)
+            self.lien.pack(side="left")
+
+    def voir_paquets(self):
+        """Fenêtre des paquets radio, limitée à ceux arrivés par le chemin affiché."""
+        ids = self.lire_route()
+        if ids:
+            self.app.open_radio()
+            self.app.radio_win.filtrer_chemin(self.rid, ids, " > ".join(self.nom(h) for h in ids))
+
+    def say(self, text, tag=None):
+        self.txt.configure(state="normal")
+        self.txt.insert("end", text + "\n", tag or ())
+        self.txt.configure(state="disabled")
+        self.txt.see("end")
+
+    def ping(self):
+        ids = self.lire_route()
+        if not ids or str(self.btn.cget("state")) == "disabled":
+            return
+        if not self.app.connected:
+            self.say("Compagnon non connecté.", "err")
+            return
+        self.poser(ids)
+        self.btn.configure(state="disabled")
+        self.say(f"{datetime.datetime.now():%d/%m/%Y %H:%M:%S}  ping par {' > '.join(ids)}…")
+        fut = self.app.worker.submit(self.app.worker.trace(ids))
+        fut.add_done_callback(lambda f: self.app.ui_queue.put(("call", {"fn": lambda: self.fini(f, ids)})))
+
+    def fini(self, fut, ids):
+        if not self.win.winfo_exists():
+            return
+        self.btn.configure(state="normal")
+        try:
+            res = fut.result()
+        except Exception as e:
+            log.info("Ping %s : %s", self.name, e)
+            self.say(f"  Échec : {e}\n", "err")
+            return
+        if res is None:
+            log.info("Ping %s par %s : pas de réponse", self.name, ">".join(ids))
+            self.say("  Pas de réponse. Causes possibles : hors de portée, paquet perdu (réessaie), un répéteur du "
+                     "chemin éteint ou son relais désactivé, ou un firmware trop ancien (avant la 1.11).\n", "err")
+            return
+        nodes = res["path"]
+        self.say(f"  Réponse en {res['ms'] / 1000:.1f} s".replace(".", ","), "ok")
+        for i, n in enumerate(nodes):
+            de = "toi" if i == 0 else self.nom(nodes[i - 1]["hash"])
+            vers = self.nom(n["hash"]) if n.get("hash") else "toi"
+            sens = "aller " if i < len(ids) else "retour"
+            self.say(f"  {sens}  {de} → {vers} : SNR {n['snr']:g} dB")
+        self.say("")
+        log.info("Ping %s par %s : %d ms, SNR %s", self.name, ">".join(ids), res["ms"],
+                 " / ".join(f"{n['snr']:g}" for n in nodes))
 
 
 class PacketWindow:
@@ -1378,7 +1662,7 @@ class PacketWindow:
         if not ok:
             messagebox.showinfo("TiltoCore", f"Ce n'est pas « {nom} » : le code ne correspond pas.", parent=self.win)
             return
-        add_region_names([ok])
+        add_region_names([ok], force=True)
         self.fill()
 
 
@@ -1407,22 +1691,34 @@ class RadioWindow:
         self.pause = tk.BooleanVar(value=False)
         ttk.Checkbutton(bar, text="Pause", variable=self.pause,
                         command=lambda: None if self.pause.get() else self.reload()).pack(side="left", padx=10)
-        ttk.Button(bar, text="Effacer", command=self.clear).pack(side="left")
+        self.btn_clear = ttk.Button(bar, text="Effacer", command=self.clear)
+        self.btn_clear.pack(side="left")
         self.count_var = tk.StringVar()
         ttk.Label(bar, textvariable=self.count_var, foreground="#777").pack(side="right")
+        # filtre par chemin (ouvert depuis la fenêtre Ping) : bandeau, avec un bouton pour tout revoir
+        self.chemin = None                       # (clé ou ID du répéteur, (ids de moi vers lui))
+        self.bandeau = tk.Frame(w, bg="#fff3cd")
+        ttk.Button(self.bandeau, text="Tout afficher", command=self.tout_afficher).pack(side="right", padx=8, pady=4)
+        self.bandeau_txt = tk.Label(self.bandeau, bg="#fff3cd", fg="#7a4b00", justify="left", anchor="w",
+                                    font=(UI_FONT, 9), wraplength=950)
+        self.bandeau_txt.pack(side="left", fill="x", expand=True, padx=8, pady=4)
 
-        fr = ttk.Frame(w, padding=(8, 0, 8, 4))
+        fr = self.cadre = ttk.Frame(w, padding=(8, 0, 8, 4))
         fr.pack(fill="both", expand=True)
-        cols = (("n", "#", 50), ("h", "Heure", 70), ("t", "Type", 150), ("r", "Route", 95), ("reg", "Région", 60), ("s", "Sauts", 45),
+        cols = (("n", "#", 50), ("h", "Heure", 100), ("t", "Type", 150), ("r", "Route", 95), ("reg", "Région", 60), ("s", "Sauts", 45),
                 ("snr", "SNR", 50), ("rssi", "RSSI", 50), ("o", "Octets", 50), ("d", "Décodage", 560))
         t = self.tree = ttk.Treeview(fr, columns=[c[0] for c in cols], show="headings")
         for cid, title, width in cols:
             t.heading(cid, text=title, anchor="w")
             t.column(cid, width=width, anchor="w", stretch=(cid == "d"))
         sb = ttk.Scrollbar(fr, orient="vertical", command=t.yview)
+        sbx = ttk.Scrollbar(fr, orient="horizontal", command=t.xview)
+        sbx.pack(side="bottom", fill="x")
         sb.pack(side="right", fill="y")          # d'abord : jamais poussé hors de la fenêtre
         t.pack(side="left", fill="both", expand=True)
-        t.configure(yscrollcommand=sb.set)
+        t.configure(yscrollcommand=sb.set, xscrollcommand=sbx.set)
+        t.bind("<Shift-MouseWheel>", lambda e: (t.xview_scroll(-1 if e.delta > 0 else 1, "units"), "break")[1])
+        self.larg = 0                            # largeur du plus long décodage affiché
         for typ, color in ((4, "#1a6e1a"), (5, "#1d4fa0"), (2, "#7a2a9a"), (0, "#8a5a00"), (1, "#8a5a00"),
                            (3, "#777777"), (8, "#777777"), (9, "#a02020"), (7, "#8a5a00")):
             t.tag_configure(f"t{typ}", foreground=color)
@@ -1434,7 +1730,26 @@ class RadioWindow:
         self.recs = {}
         self.reload()
 
+    def filtrer_chemin(self, rid, ids, noms):
+        """Seulement les paquets arrivés par ce chemin (de moi vers le répéteur `rid`)."""
+        self.chemin = (rid.lower(), tuple(ids))
+        self.ftype.set("tous")
+        self.ftext.set("")
+        self.pause.set(False)
+        self.bandeau_txt.configure(text=f"Seulement les paquets arrivés par ce chemin (de toi vers lui) : {noms}")
+        self.bandeau.pack(fill="x", padx=8, pady=(0, 6), before=self.cadre)
+        self.btn_clear.configure(state="disabled")       # « Effacer » viderait TOUT le journal, pas que ceux-ci
+        self.reload()
+
+    def tout_afficher(self):
+        self.chemin = None
+        self.bandeau.pack_forget()
+        self.btn_clear.configure(state="normal")
+        self.reload()
+
     def match(self, r):
+        if self.chemin and route_du_paquet(r, self.chemin[0]) != self.chemin[1]:
+            return False
         f = self.ftype.get()
         if f != "tous" and not f.startswith(r["type_nom"][0] + " "):
             return False
@@ -1446,10 +1761,23 @@ class RadioWindow:
         return ("↩ TON message, relayé — " if mine else "") + r["decodage"]
 
     def row(self, r):
-        return (r["n"], r["heure"].strftime("%H:%M:%S"), r["type_nom"][1], r["route"], region_paquet(self.app.worker, r),
+        return (r["n"], r["heure"].strftime("%d/%m %H:%M:%S" if self.chemin else "%H:%M:%S"), r["type_nom"][1], r["route"], region_paquet(self.app.worker, r),
                 r["sauts"],
                 "" if r["snr"] is None else f"{r['snr']:g}", "" if r["rssi"] is None else r["rssi"],
                 r["taille"], self.decodage(r))
+
+    def elargir(self, textes):
+        """Colonne « Décodage » assez large pour le plus long texte : l'ascenseur horizontal donne accès au reste."""
+        from tkinter import font as tkfont
+        try:
+            police = tkfont.nametofont(ttk.Style().lookup("Treeview", "font") or "TkDefaultFont")
+        except tk.TclError:
+            police = tkfont.nametofont("TkDefaultFont")
+        longs = sorted(textes, key=len, reverse=True)[:10]
+        larg = min(4000, max((police.measure(x) + 20 for x in longs), default=0))
+        if larg > self.larg:
+            self.larg = larg
+            self.tree.column("d", minwidth=larg, width=max(larg, self.tree.column("d", "width")))
 
     def add(self, r):
         if self.pause.get() or not self.match(r):
@@ -1462,6 +1790,7 @@ class RadioWindow:
             self.tree.item(iid, values=self.row(r))
             return
         self.tree.insert("", "end", iid=iid, values=self.row(r), tags=(f"t{r['type']}",))
+        self.elargir([self.decodage(r)])
         kids = self.tree.get_children()
         mx = self.app.worker.radio.items.maxlen
         if mx and len(kids) > mx:
@@ -1480,6 +1809,7 @@ class RadioWindow:
                 iid = str(r["n"])
                 self.recs[iid] = r
                 self.tree.insert("", "end", iid=iid, values=self.row(r), tags=(f"t{r['type']}",))
+        self.elargir([self.decodage(r) for r in self.recs.values()])
         kids = self.tree.get_children()
         if kids:
             self.tree.see(kids[-1])

@@ -1,4 +1,17 @@
-TiltoCore 1.11.2 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.11.3 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+
+NOUVEAUTES 1.11.3 : Ping d'un repeteur par une trace MeshCore (clic droit > "Ping (trace)...",
+  ou bouton "Ping..." de sa fiche) : temps de reponse et SNR a chaque saut, aller et retour ;
+  chemin propose d'apres les paquets captes, lien vers ces paquets. Mise a l'heure
+  automatique sur l'heure du PC (Reglages > MeshCore, cochee par defaut) : compagnon a la
+  connexion, repeteur a la connexion admin ; s'il est en avance, TiltoCore propose de le
+  redemarrer puis de le regler. Regions : descriptions dans les listes, region dont chacune
+  depend (noms_regions.json), Benelux (bx) dans le modele "Belgique Tchiniss.net". Modele de
+  repeteur : temps d'emission limite a 10 %, annonces reseau toutes les 10 h. Detail d'un
+  paquet : clic sur un canal = sa conversation, ou son ajout. Paquets radio : ascenseur
+  horizontal. Macros : double-clic = inserer et fermer. Acces d'un repeteur : clic droit
+  (infos, droit). Echap ferme une seule fenetre a la fois. Dates au format jj/mm/aaaa.
+  Recherche de mise a jour : nouvel essai toutes les 30 minutes si elle echoue.
 
 NOUVEAUTES 1.11.2 : Messages ou l'on te cite (@[ton nom]) sur fond vert clair. Repondre a un
   ping : clic droit sur un nom > "Repondre au ping" (sauts, SNR et RSSI du message clique),
@@ -328,7 +341,16 @@ AFFICHAGE
   fond vert clair = on t'interpelle (@[ton nom]) ; s'il est nouveau, l'heure et le nom sont en jaune.
   Un point devant un canal signale des messages non lus.
 - Fenetre Reglages : hauteur modifiable, ascenseur (ou molette) dans les onglets trop longs ;
-  les boutons Enregistrer et Fermer restent toujours visibles en bas.
+  les boutons restent toujours visibles en bas. "Enregistrer et fermer" garde les
+  changements, "Annuler" ferme sans rien garder ; la croix demande quoi faire si quelque chose
+  a ete modifie.
+- Touche Echap : ferme la fenetre active (comme sa croix) ; dans la fenetre principale, ferme
+  d'abord la fenetre secondaire du dessus s'il y en a une, sinon reduit la principale.
+  Sans effet pendant une operation (installation d'un firmware, envoi d'une configuration...) ;
+  confirmation s'il y a une saisie non enregistree.
+- Fenetre principale reduite : les autres fenetres se ferment, sauf celles ou une operation est
+  en cours (flash d'un firmware...) ou une saisie n'est pas enregistree : elles sont seulement
+  reduites.
 - Au redemarrage, le dernier canal affiche est rouvert.
 - Notifications Windows : quand la fenetre est reduite (ou rangee pres de l'horloge),
   chaque message recu affiche une notification ; plusieurs messages arrives en
@@ -387,6 +409,11 @@ AFFICHAGE
 - Liste "Region :" a cote des etiquettes recu / emis / nouveau : region des messages que tu
   envoies sur ce canal, memorisee par canal. "Par defaut (be)" = region par defaut du module,
   "Aucune region" = relaye partout, "Autre region..." = taper un nom (ajoute a noms_regions.json).
+  Les listes montrent aussi une description (ex. "be-wlg — Wallonie-Liège") : bloc
+  "descriptions" de noms_regions.json, facultatif, complete depuis GitHub (les tiennes
+  sont gardees).
+  Bloc "parents" du meme fichier : la region dont chacune depend, une seule par region
+  (* = pas de region), ex. * > eu > ch > ch-fr.
   La meme liste est dans la fiche du canal (Infos) : les deux restent synchronisees.
   En haut de la liste : les regions relayees par les repeteurs proches. TiltoCore les demande
   tout seul (demande anonyme, sans mot de passe) aux repeteurs entendus en direct ces 48 h et a
@@ -399,7 +426,8 @@ AFFICHAGE
   Un message ne porte qu'une region ; pour couvrir plusieurs zones, utiliser une region parente
   (ex. be) configuree sur les repeteurs.
   Dans le detail d'un paquet, ce qui est souligne en bleu est cliquable : noms de noeuds,
-  cles et identifiants de relais connus (-> fiche du noeud), canaux (-> fiche du canal),
+  cles et identifiants de relais connus (-> fiche du noeud), canaux (-> conversation si le canal est sur
+  le compagnon, sinon fenetre d'ajout avec le canal deja choisi),
   positions GPS (-> carte).
 - Clic sur "N sauts" (souligne) : chemin suivi par le message, du premier repeteur au
   dernier, avec le nom des repeteurs connus (double-clic = leur fiche). Clic droit ou
@@ -569,7 +597,8 @@ noms de canaux. Exemple : "Salut &user, meteo : &meteo".
   &pong     reponse a un ping, d'apres le dernier message recu sur ce canal :
             Ack with 3 hops, SNR 5.5 dB, RSSI -92 dBm (ex. "&mention &pong")
 Fenetre "Macros..." : liste des macros avec leur valeur actuelle pour le canal affiche ;
-un clic sur une macro insere directement sa valeur dans la zone de saisie (on peut encore la
+un clic sur une macro insere directement sa valeur dans la zone de saisie, un double-clic
+l'insere (une fois) et ferme la fenetre (on peut encore la
 modifier avant l'envoi). Les &macros tapees a la main restent remplacees a l'envoi. Sans
 valeur (ex. aucun message recu), rien n'est insere. En bas : lieu de &meteo (bouton
 "Chercher les coordonnees" a partir du nom, puis "Enregistrer" ; garde dans config.json,
@@ -621,6 +650,14 @@ VOISINS (bouton "Voisins...")
   Si plusieurs noeuds partagent le meme ID, un sous-menu permet de choisir.
 - Clic droit dans les deux listes > "Emetteurs partis par ce relais..." (sauf compagnons
   et capteurs) : meme liste que depuis la fenetre "chemin du message".
+- Ping d'un repeteur : clic droit > "Ping (trace)..." dans ces deux listes et dans la fenetre
+  "chemin du message", ou bouton "Ping..." de sa fiche. TiltoCore envoie une trace qui passe
+  par chaque repeteur du chemin et revient par le meme chemin : temps de reponse et SNR a
+  chaque saut, aller et retour. Le chemin est propose d'apres les paquets captes, un
+  repeteur par ligne avec son nom ("Autres chemins" pour en choisir un autre, ou a ecrire,
+  ex. "e409 > addb"). Clic sur un nom du chemin : sa fiche. Clic sur "chemin entendu N fois" : fenetre des paquets radio avec
+  seulement les paquets arrives par ce chemin ("Tout afficher" pour revoir les autres). Un ping part a
+  l'ouverture, puis un par clic. Les compagnons ne repondent pas a une trace.
   Sur un compagnon : "Relais d'ou il emet le plus souvent..." (comme le clic droit sur
   un nom dans une conversation).
 - Dans ces deux listes ("Emetteurs partis par ce relais" et "Relais d'ou il emet le
@@ -761,7 +798,7 @@ VOISINS (bouton "Voisins...")
 - Modele de region : liste de commandes envoyees dans l'ordre, a choisir dans la liste
   "Modele". Modeles communs (fichier modeles_region.json) : repris de GitHub avec les noms de
   canaux, chaque nouvelle version publiee remplace l'ancienne. "Belgique Tchiniss.net" : arbre
-  * > eu > (be > be-wal / be-vlg), fr, lu ; flood autorise partout (y compris le trafic sans
+  * > eu > bx (Benelux) > (be > be-wal / be-vlg), lu ; et fr sous eu ; flood autorise partout (y compris le trafic sans
   region "*"), region par defaut et home "be", set flood.max.unscoped 3, region save.
   "Region unique ({region})" : {region} = region du programme (reglages). Modeles perso (fichier
   modeles_region_perso.json) : "Enregistrer comme modele perso...", ou en appliquant un
@@ -814,7 +851,12 @@ REGLAGES (bouton "Reglages..." en haut a droite)
   dossier TiltoCore est deplace, le chemin est corrige au lancement suivant). MeshCore : region du programme (meme liste que
   la region des canaux : regions de tes repeteurs en haut, puis toutes ; "be" a l'installation ;
   regle par module), taille des identifiants des
-  chemins, frequence de verification de la file du module. Serveur TCP : case pour
+  chemins, frequence de verification de la file du module, "Mise a l'heure" automatique
+  (cochee par defaut) : si leur horloge retarde, regle sur l'heure du PC le compagnon quand
+  il se connecte ou quand on lit "Mon compagnon...", et un repeteur quand on se connecte en admin a sa configuration ou avec
+  "Lire l'heure" (message dans le terminal). MeshCore ne recule jamais une horloge : si un
+  repeteur est en avance de plus d'une minute, TiltoCore affiche le decalage et propose de le
+  redemarrer (clkreboot) puis de le mettre a l'heure a son retour. Serveur TCP : case pour
   l'activer, port, ecoute, mot de passe (affiche en clair dans les reglages, brouille dans
   config.json ; applique des l'enregistrement). Observateur MQTT : voir plus bas. Mises a jour : frequence, verification
   immediate. A propos : version, licence, versions de Python et des librairies.
@@ -887,6 +929,8 @@ VERSIONS ET MISES A JOUR
   noms_regions.json sont completes (tes noms ajoutes sont gardes). Reglages > Mises a jour, cadre "TiltoCore (le
   programme)" : version installee, derniere version connue, recherche automatique
   ("maj_app_auto"), depot ("depot_github"), "Rechercher une nouvelle version maintenant".
+  Verification 15 s apres le demarrage puis toutes les 24 h ; si elle echoue (pas de reseau),
+  nouvel essai toutes les 30 minutes.
   Le cadre "Composants techniques" concerne seulement les librairies Python (voir
   ci-dessous) ; leur avis en bas de la fenetre est gris : "librairies : N nouvelle(s)
   version(s)".
