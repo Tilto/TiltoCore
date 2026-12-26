@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-TiltoCore 1.12.0 — messages des canaux # et conversations privées d'un module MeshCore Companion
+TiltoCore 1.12.1 — messages des canaux # et conversations privées d'un module MeshCore Companion
 en Bluetooth (BLE), depuis Windows, Linux ou macOS.
 
 Fichier à lancer : Lancer.bat (Windows), lancer.sh (Linux) ou l'application TiltoCore (macOS).
@@ -202,7 +202,7 @@ DEFAULT_CONFIG = {
     "mes_repeteurs": {},           # répéteurs où je me suis connecté en admin : {clé: nom} (publiés sur la carte)
 }
 PUBLIC_KEY = "8b3387e9c5cdea6ac9e5edbaa115cd72"
-VERSION = "1.12.0"
+VERSION = "1.12.1"
 LICENCE = "Creative Commons BY-NC-SA 4.0"
 LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.fr"
 AUTEUR = "Tilto / Pascal Duc"
@@ -1563,6 +1563,116 @@ async def bt_bonded_linux(address):
     return bool(re.search(r"(Paired|Bonded):\s*yes", txt))
 
 
+# ---------------------------------------------------------------- appairage Bluetooth sous Windows
+class _AuthLog(logging.Handler):
+    """Repère dans le journal de la librairie meshcore un refus faute d'appairage (« Insufficient Authentication ») :
+    elle ne le signale pas autrement."""
+    def __init__(self):
+        super().__init__(logging.WARNING)
+        self.vu = False
+
+    def emit(self, rec):
+        try:
+            if re.search(r"Insufficient (Authentication|Encryption|Authorization)", rec.getMessage(), re.I):
+                self.vu = True
+        except Exception:
+            pass
+
+
+AUTH_LOG = _AuthLog()
+logging.getLogger("meshcore").addHandler(AUTH_LOG)
+
+
+async def _win_ble_infos(address, random_addr=None):
+    """(appareil, informations d'appairage) Windows de cette adresse, ou (None, None). L'appareil est à fermer."""
+    from winrt.windows.devices.bluetooth import BluetoothAddressType, BluetoothLEDevice
+    from winrt.windows.devices.enumeration import DeviceInformation
+    n = int(address.replace(":", ""), 16)
+    if random_addr is None:
+        dev = await BluetoothLEDevice.from_bluetooth_address_async(n)
+    else:
+        typ = BluetoothAddressType.RANDOM if random_addr else BluetoothAddressType.PUBLIC
+        f = getattr(BluetoothLEDevice, "from_bluetooth_address_with_bluetooth_address_type_async", None)
+        dev = await (f or BluetoothLEDevice.from_bluetooth_address_async)(n, typ)
+    if dev is None:
+        return None, None
+    # infos relues : celles de l'objet ne sont pas mises à jour après un appairage
+    return dev, await DeviceInformation.create_from_id_async(dev.device_information.id)
+
+
+async def win_ble_appaire_etat(address, random_addr=None):
+    """Windows : ce compagnon est-il appairé ? True / False / None (inconnu)."""
+    dev = None
+    try:
+        dev, info = await asyncio.wait_for(_win_ble_infos(address, random_addr), timeout=8)
+        return None if info is None else bool(info.pairing.is_paired)
+    except Exception as e:
+        log.info("Appairage Windows non vérifiable : %s (%s)", e, type(e).__name__)
+        return None
+    finally:
+        if dev is not None:
+            dev.close()
+
+
+async def win_ble_appairer(address, pin, random_addr=None):
+    """Windows : appaire le compagnon avec son code PIN, sans passer par les Paramètres. Un ancien appairage (module
+    reflashé…) est d'abord oublié. Renvoie (réussi, explication)."""
+    dev = None
+    try:
+        from winrt.windows.devices.enumeration import (DevicePairingKinds, DevicePairingProtectionLevel,
+                                                       DevicePairingResultStatus)
+        dev, info = await asyncio.wait_for(_win_ble_infos(address, random_addr), timeout=15)
+        if info is None:
+            return False, "Windows ne voit plus ce compagnon (éteint, trop loin, ou déjà connecté à un téléphone)."
+        if info.pairing.is_paired:
+            log.info("Ancien appairage Windows de %s oublié", address)
+            await asyncio.wait_for(info.pairing.unpair_async(), timeout=15)
+            dev.close()
+            await asyncio.sleep(1)
+            dev, info = await asyncio.wait_for(_win_ble_infos(address, random_addr), timeout=15)
+            if info is None:
+                return False, "Windows ne voit plus ce compagnon : réessaie."
+        custom = info.pairing.custom
+
+        def handler(_sender, args):              # appelé par Windows, dans un autre fil
+            try:
+                if args.pairing_kind == DevicePairingKinds.PROVIDE_PIN:
+                    try:
+                        args.accept(pin)
+                    except TypeError:            # anciennes versions de la librairie
+                        args.accept_with_pin(pin)
+                else:
+                    args.accept()
+            except Exception:
+                log.exception("Réponse à la demande d'appairage")
+        token = custom.add_pairing_requested(handler)
+        try:
+            args = (DevicePairingKinds.PROVIDE_PIN, DevicePairingProtectionLevel.ENCRYPTION_AND_AUTHENTICATION)
+            r = await asyncio.wait_for(custom.pair_with_protection_level_async(*args), timeout=45)
+        finally:
+            custom.remove_pairing_requested(token)
+        st = r.status
+        log.info("Appairage Windows de %s : %s", address, getattr(st, "name", st))
+        S = DevicePairingResultStatus
+        if st in (S.PAIRED, S.ALREADY_PAIRED):
+            return True, ""
+        if st in (S.AUTHENTICATION_FAILURE, S.AUTHENTICATION_TIMEOUT, S.INVALID_CEREMONY_DATA, S.NOT_PAIRED):
+            return False, "Code PIN refusé."
+        return False, (f"Windows n'a pas pu faire l'appairage ({getattr(st, 'name', st)}). Si ça se répète : Paramètres "
+                       "Windows > Bluetooth > Ajouter un appareil.")
+    except asyncio.TimeoutError:
+        return False, "Pas de réponse du compagnon pendant l'appairage."
+    except Exception as e:
+        log.exception("Appairage Windows")
+        return False, f"L'appairage a échoué ({e or type(e).__name__})."
+    finally:
+        if dev is not None:
+            try:
+                dev.close()
+            except Exception:
+                pass
+
+
 def bt_code_from_error(exc):
     """Traduit une erreur de bleak « Bluetooth indisponible » en code d'état."""
     if BleakBluetoothNotAvailableError is None or not isinstance(exc, BleakBluetoothNotAvailableError):
@@ -1598,6 +1708,8 @@ class MeshWorker:
         self.radio = RadioLog(self)
         self.channels = []
         self.default_scope = None
+        self.pins = {}                         # Windows : code PIN tapé, pour un seul essai (jamais enregistré)
+        self.adresses_random = {}              # adresse Bluetooth -> adresse « random » (nRF52) ou publique (ESP32)
         self.my_name = "?"
         self.tcp_password = ""
         self.thread = threading.Thread(target=self._run, daemon=True)
@@ -1631,6 +1743,11 @@ class MeshWorker:
                 name = adv.local_name or dev.name or ""
                 uuids = [u.lower() for u in (adv.service_uuids or [])]
                 log.info("Scan: %s %r rssi=%s uuids=%s", addr, name, adv.rssi, uuids)
+                if IS_WIN:                 # type d'adresse, utile pour l'appairage
+                    brut = getattr(dev.details, "adv", None) or getattr(dev.details, "scan", None)
+                    typ = getattr(brut, "bluetooth_address_type", None)
+                    if typ is not None and int(typ) in (0, 1):
+                        self.adresses_random[addr] = int(typ) == 1
                 if "meshcore" in name.lower():
                     kind = "meshcore"
                 elif NUS_UUID in uuids:
@@ -1743,7 +1860,7 @@ class MeshWorker:
                         delay = 5
                     elif not ok and self.want:
                         nxt = datetime.datetime.now() + datetime.timedelta(seconds=self.RETRY_SECONDS)
-                        self.post("status", text=f"Compagnon occupé ou hors de portée — "
+                        self.post("status", text=f"Compagnon occupé (téléphone connecté ?) ou hors de portée — "
                                                  f"nouvel essai à {nxt:%H:%M:%S}")
                 last_bt = st
             self.wake.clear()
@@ -2039,7 +2156,10 @@ class MeshWorker:
                 self.post("auto", on=False)
                 self.post("need_pin", target=target)
                 return False
+        if IS_WIN and not await self._appairage_windows(target):
+            return False
         self.post("status", text=f"Connexion à {target}…")
+        AUTH_LOG.vu = False
         log.info("Connexion à %r%s", target, " (appairage avec code PIN)" if pin else "")
         try:
             mc = await asyncio.wait_for(
@@ -2061,6 +2181,8 @@ class MeshWorker:
             return False
         if mc is None:
             log.warning("Module introuvable ou pas de réponse")
+            if IS_WIN and AUTH_LOG.vu:           # le compagnon répond, mais refuse : appairage absent ou périmé
+                self._demander_pin(target, "Le compagnon refuse la connexion : il n'est pas (ou plus) appairé avec ce PC.")
             return False
         if not self.want:            # arrêt demandé pendant la connexion
             try:
@@ -2069,6 +2191,32 @@ class MeshWorker:
                 pass
             return False
         return await self._after_connect(mc, target)
+
+    def _demander_pin(self, target, motif=""):
+        """Arrête les essais et demande le code PIN dans TiltoCore."""
+        self.want = False
+        self.post("auto", on=False)
+        self.post("need_pin", target=target, motif=motif)
+
+    async def _appairage_windows(self, target):
+        """Avant une connexion Bluetooth sous Windows : appaire avec le code PIN qu'on vient de taper, ou le demande pour
+        un compagnon jamais utilisé et pas encore appairé. False : ne pas se connecter maintenant."""
+        rnd = self.adresses_random.get(target)
+        pin = self.pins.pop(target, None)
+        if pin:
+            self.post("status", text=f"Appairage Bluetooth de {target}…")
+            ok, txt = await win_ble_appairer(target, pin, rnd)
+            if not ok:
+                self._demander_pin(target, txt)
+            return ok and self.want
+        if await win_ble_appaire_etat(target, rnd) is False:
+            connu = any(((read_module_json(os.path.join(MODULES_DIR, p["id"])).get("connexion") or {}).get("adresse")
+                         == target) for p in list_module_profiles())
+            log.info("Compagnon %s pas appairé dans Windows (%s)", target, "déjà utilisé" if connu else "nouveau")
+            if not connu:
+                self._demander_pin(target)
+                return False
+        return True
 
     async def _after_connect(self, mc, target):
         """Suite commune après ouverture du lien (Bluetooth ou USB)."""
@@ -4603,25 +4751,36 @@ class App:
                                       "à portée)", state="disabled")
         mnu.tk_popup(ev.x_root, ev.y_root)
 
-    def ask_ble_pin(self, target):
-        """Linux : module pas encore appairé et pas de code PIN dans les réglages."""
+    def ask_ble_pin(self, target, motif=""):
+        """Compagnon pas encore appairé avec ce PC (Windows, Linux) : demande son code PIN Bluetooth, puis réessaie."""
         from tkinter import simpledialog
         self.status_var.set("Code PIN Bluetooth nécessaire pour le premier appairage")
+        parent = self.root
+        try:
+            if self.liaison_win and self.liaison_win.win.winfo_exists():
+                parent = self.liaison_win.win
+        except tk.TclError:
+            pass
         pin = simpledialog.askstring(
             "TiltoCore — appairage Bluetooth",
-            f"Le compagnon {target} n'est pas encore appairé avec ce PC.\n\n"
+            (motif or f"Le compagnon {self.cfg.get('appareil') if self.cfg.get('adresse') == target else target} n'est "
+             "pas encore appairé avec ce PC.") + "\n\n"
+            "Ferme d'abord MeshCore sur le téléphone : un compagnon ne parle qu'à un seul appareil à la fois.\n\n"
             "Code PIN Bluetooth du compagnon (affiché sur son écran, ou 123456 par défaut) :",
-            initialvalue="123456", parent=self.root)
+            initialvalue="123456", parent=parent)
         pin = (pin or "").strip()
         if not pin:
             self.status_var.set("Connexion annulée (pas de code PIN)")
             return
         if not re.fullmatch(r"[0-9]{1,6}", pin):
             messagebox.showwarning("TiltoCore", "Le code PIN doit faire 1 à 6 chiffres.")
-            return self.ask_ble_pin(target)
-        self.cfg["pin_ble"] = pin
-        save_config(self.cfg)
-        log.info("Code PIN Bluetooth enregistré, nouvel essai de connexion")
+            return self.ask_ble_pin(target, motif)
+        if IS_WIN:                             # Windows retient l'appairage : le PIN ne sert qu'une fois
+            self.worker.pins[target] = pin.zfill(6)
+        else:
+            self.cfg["pin_ble"] = pin
+            save_config(self.cfg)
+        log.info("Code PIN Bluetooth reçu, nouvel essai de connexion")
         self.worker.submit(self.worker.start_auto(target))
 
     def contact_info(self, e):
@@ -6105,7 +6264,7 @@ class App:
         elif kind == "tray_restart":
             self.restart_app()
         elif kind == "need_pin":
-            self.ask_ble_pin(d["target"])
+            self.ask_ble_pin(d["target"], d.get("motif") or "")
         elif kind == "tcp":
             self.tcp_var.set(d["text"])
         elif kind == "scan":

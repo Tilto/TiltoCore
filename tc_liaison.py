@@ -3,7 +3,7 @@ déconnexion, ajout d'un module (recherche Bluetooth et USB).
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.1 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -51,12 +51,15 @@ class LiaisonWindow:
         self.found = []
         w = self.win = tk.Toplevel(app.root)
         w.title("TiltoCore — liaison compagnon")
-        w.geometry("820x520")
+        w.geometry("820x560")
         w.transient(app.root)
         ttk.Label(w, padding=(10, 10, 10, 4), wraplength=790, justify="left", text=(
             "Compagnons déjà utilisés sur ce PC (un profil chacun : historique, voisins, réglages). Double-clic "
             "ou « Utiliser ce compagnon » : TiltoCore affiche ses données et s'y connecte (reconnexion "
             "automatique). Tant qu'il n'est pas connecté, ses messages restent lisibles.")).pack(anchor="w")
+        ttk.Label(w, padding=(10, 0, 10, 6), wraplength=790, justify="left", foreground="#b26b00", text=(
+            "⚠ En Bluetooth, un compagnon ne parle qu'à UN appareil à la fois : ferme d'abord MeshCore sur le téléphone "
+            "(ou coupe son Bluetooth), sinon le PC ne peut pas s'y connecter.")).pack(anchor="w")
         f = ttk.Frame(w, padding=(10, 0, 10, 0))
         f.pack(fill="both", expand=True)
         self.tree = ttk.Treeview(f, columns=[c[0] for c in self.COLS], show="headings", height=7,
@@ -266,7 +269,7 @@ class LiaisonWindow:
             self.connect_current()
 
     def add_module(self):
-        self.say("Recherche des compagnons : Bluetooth (8 s) et ports USB…")
+        self.say("Recherche des compagnons : Bluetooth (8 s) et ports USB… Le téléphone doit être déconnecté du compagnon.")
         self.btn_add.configure(state="disabled")
         self._prefer = None
         self.app.worker.submit(self.app.worker.scan_all())
@@ -323,7 +326,9 @@ class LiaisonWindow:
         app.cfg["appareil"] = x.get("nom") or target
         save_config(app.cfg)
         self.say(f"Connexion à {x.get('nom') or target} ({liaison_label({'adresse': target})})… "
-                 "Son profil apparaîtra dans la liste dès que le compagnon répond.")
+                 "Son profil apparaîtra dans la liste dès que le compagnon répond."
+                 + ("" if str(target).startswith("serial:") else " La première fois, TiltoCore demande son code PIN "
+                    "(affiché sur son écran, ou 123456)."))
 
         async def seq():
             if wk.want or wk.is_connected():

@@ -6,7 +6,7 @@ BOOT + RESET), flashe, puis configure le module : il est prêt à l'emploi.
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) et des autres modules (tc_firmware, tc_repeteur…) y sont
 reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.1 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -839,6 +839,14 @@ class PrepareWindow:
         self.cb_board.grid(row=r, column=1, columnspan=2, sticky="w", padx=8)
         self.cb_board.bind("<<ComboboxSelected>>", lambda e: self.board_validate())
         r += 1
+        self.local, self.local_err = None, ""    # firmware du PC (compilé maison), pour « -- Fichier local -- »
+        self.locf = ttk.Frame(f2)
+        self.locf.grid(row=r, column=1, columnspan=3, sticky="w", padx=8, pady=(0, 3))
+        ttk.Button(self.locf, text="Sélectionner le fichier…", command=self.choisir_local).pack(side="left")
+        self.lbl_local = ttk.Label(self.locf, text="", wraplength=520, justify="left")
+        self.lbl_local.pack(side="left", padx=8)
+        self.locf.grid_remove()
+        r += 1
         self.inst_fw = tk.BooleanVar(value=True)
         self.chk_fw = ttk.Checkbutton(f2, text="Installer le firmware MeshCore", variable=self.inst_fw,
                                       command=self.update_ui)
@@ -1303,9 +1311,9 @@ class PrepareWindow:
                                    + (" (en stock : GitHub injoignable)" if off else ""),
                                    foreground="#a15c00" if off else "#555")
         cur = self.board.get()
-        self.cb_board.configure(values=sorted(self.boards, key=str.lower))
-        self._board_ok = cur if cur in self.boards else ""
-        if cur not in self.boards:
+        self.cb_board.configure(values=self.board_names())
+        self._board_ok = cur if cur in self.boards or cur == FW_LOCAL else ""
+        if cur not in self.boards and cur != FW_LOCAL:
             self.board.set(self.guess_board() or "")
             self._board_ok = self.board.get()
             if self.auto_conf():
@@ -1323,10 +1331,10 @@ class PrepareWindow:
                                             "Shift_L", "Shift_R", "Control_L", "Control_R"):
             return
         q = self._squash(self.board.get())
-        allb = sorted(self.boards, key=str.lower)
-        hits = [b for b in allb if q in self._squash(b)] if q else allb
+        allb = self.board_names()
+        hits = self.board_hits(q) if q else allb
         self.cb_board.configure(values=hits or allb)
-        if q and hits and self.board.get() not in self.boards:
+        if q and hits and self.board.get() not in allb:
             self.ac_show(hits)
         else:
             self.ac_hide()
@@ -1420,18 +1428,59 @@ class PrepareWindow:
         """Texte tapé -> un vrai modèle : nom exact, sinon le seul (ou le premier, avec Entrée) qui correspond ;
         sinon on revient au modèle précédent."""
         txt = self.board.get()
-        if txt in self.boards:
+        if txt in self.boards or txt == FW_LOCAL:
             choice = txt
         else:
-            q = self._squash(txt)
-            hits = [b for b in sorted(self.boards, key=str.lower) if q and q in self._squash(b)]
+            hits = self.board_hits(self._squash(txt))
             choice = hits[0] if hits and (pick or len(hits) == 1) else getattr(self, "_board_ok", "")
         self.board.set(choice)
         self._board_ok = choice
-        self.cb_board.configure(values=sorted(self.boards, key=str.lower))
+        self.cb_board.configure(values=self.board_names())
         if self.auto_conf():
             self.conf_changed(quiet=True)
         self.update_ui()
+
+    def board_names(self):
+        return [FW_LOCAL] + sorted(self.boards, key=str.lower)
+
+    def board_hits(self, q):
+        """Modèles qui contiennent le texte cherché ; le fichier local seulement si on tape son nom, et en dernier."""
+        hits = [b for b in sorted(self.boards, key=str.lower) if q and q in self._squash(b)]
+        return hits + ([FW_LOCAL] if len(q) >= 3 and q in self._squash(FW_LOCAL) else [])
+
+    def is_local(self):
+        return self.board.get() == FW_LOCAL
+
+    def choisir_local(self):
+        path = fw_choisir_fichier(self.app, self.win)
+        if path:
+            self.lire_local(path)
+
+    def lire_local(self, path):
+        """Analyse (ou relit, s'il vient d'être recompilé) le fichier local. Renvoie True s'il est installable ici."""
+        try:
+            a = fw_local(path)
+            if a["forme"] == "zip":
+                raise RuntimeError("un .zip s'installe par Bluetooth (fenêtre Firmware) ; ici, prends le .uf2")
+            self.local, self.local_err = a, ""
+        except Exception as e:
+            self.local, self.local_err = None, f"{os.path.basename(path)} : {e}"
+        self.update_ui()
+        return self.local is not None
+
+    def show_local(self):
+        """Ligne « Sélectionner le fichier… », visible seulement pour « -- Fichier local -- »."""
+        if not self.is_local():
+            self.locf.grid_remove()
+            return
+        self.locf.grid()
+        if self.local:
+            txt, col = f"{self.local['nom']}   ({self.local['puce']}, {FW_FORMES[self.local['forme']]})", "#1a5fb4"
+        elif self.local_err:
+            txt, col = f"✖ {self.local_err}", "#c00000"
+        else:
+            txt, col = "sélectionner le fichier", "#888"
+        self.lbl_local.configure(text=txt, foreground=col)
 
     def guess_board(self):
         d = self.det
@@ -1451,6 +1500,12 @@ class PrepareWindow:
         return None
 
     def board_kind(self):
+        if self.is_local():
+            if not self.local:
+                return None
+            if self.local["forme"] == "uf2":
+                return "nrf52" if self.local["puce"] == "nRF52" else "uf2"
+            return "esp32"
         b = self.boards.get(self.board.get()) or {}
         if "uf2" in b:
             return "nrf52" if "zip" in b else "uf2"
@@ -1460,6 +1515,18 @@ class PrepareWindow:
 
     def update_ui(self):
         kind = self.board_kind()
+        self.show_local()
+        forme = (self.local or {}).get("forme") if self.is_local() else None
+        avant = getattr(self, "_avant_complet", None)
+        if forme == "merged":                    # fichier complet : écrit depuis 0x0, les réglages ne survivent pas
+            if avant is None:
+                self._avant_complet = (self.mode.get(), self.erase.get())
+            self.mode.set("neuf")
+            self.erase.set(True)
+        elif avant is not None:                  # autre fichier ou firmware officiel : choix d'avant remis
+            self._avant_complet = None
+            self.mode.set(avant[0])
+            self.erase.set(avant[1])
         ob = otafix_board(self.board.get())
         has_ota = bool(ob and self.otafix and (self.otafix.get("boards", {}).get(ob) or {}).get("uf2"))
         gdfu = self.det.get("bl_type") == "gdfu"
@@ -1490,13 +1557,18 @@ class PrepareWindow:
             txt = f"Installer le bootloader OTAFIX {last} (bootloader pas encore lu ; conseillé)"
         self.chk_ota.configure(state="normal" if kind == "nrf52" and has_ota and not gdfu else "disabled",
                                text=txt)
+        if self.is_local():                      # OTAFIX se choisit d'après la carte, inconnue ici
+            self.chk_ota.grid_remove()
+        else:
+            self.chk_ota.grid()
         conf = self.role_def()[4]
         maj = self.mode.get() == "maj"
         cli_found = self.det_is_cli()
-        can_erase = not maj and (kind == "esp32" or (kind in ("nrf52", "uf2") and conf == "cli"))
+        # ESP32, programme seul : effacer enlèverait aussi le démarrage du module, que ce fichier ne contient pas
+        can_erase = forme != "bin" and not maj and (kind == "esp32" or (kind in ("nrf52", "uf2") and conf == "cli"))
         if not can_erase:
             self.erase.set(False)
-        self.chk_erase.configure(state="normal" if can_erase else "disabled")
+        self.chk_erase.configure(state="normal" if can_erase and forme != "merged" else "disabled")
         can_keep = not maj and cli_found and conf == "cli"
         if not can_keep:
             self.keep.set(False)
@@ -1545,7 +1617,11 @@ class PrepareWindow:
         up = self.fw_up_to_date()
         have = (self.det.get("ver") or "").split(" ")[0]
         forced = self.ota_effective() or (kind == "esp32" and self.erase.get() and not maj)
-        if forced:
+        if self.is_local():
+            forced = True
+            self.inst_fw.set(True)
+            ftxt = "Installer le firmware du fichier local (non officiel)"
+        elif forced:
             self.inst_fw.set(True)
             ftxt = (f"Installer le firmware MeshCore {last_v} (obligatoire "
                     + ("après le bootloader)" if self.ota_effective() else "après l'effacement)"))
@@ -1567,6 +1643,8 @@ class PrepareWindow:
 
     def fw_effective(self):
         """Le firmware sera-t-il installé ? (obligatoire après un changement de bootloader ou un effacement ESP32)"""
+        if self.is_local():
+            return bool(self.local)
         return bool(self.inst_fw.get()) or self.ota_effective() or \
             (self.board_kind() == "esp32" and self.erase.get() and self.mode.get() != "maj")
 
@@ -1860,6 +1938,7 @@ class PrepareWindow:
                     self.radio[k].set(v)
                 self.lbl_radio_src.configure(text="(lue sur le module branché)")
             configured = (d.get("firmware") or "").startswith("MeshCore")
+            self._avant_complet = None
             self.mode.set("maj" if configured else "neuf")
             self.erase.set(not configured)
             self.keep.set(False)
@@ -1872,7 +1951,8 @@ class PrepareWindow:
                 self.role.set("Répéteur")
             if "room" not in fw and "répéteur" not in fw and "repeater" in (d.get("role") or "").lower():
                 self.role.set("Répéteur")
-            self.board.set("")
+            if not self.is_local():              # un fichier choisi exprès reste choisi
+                self.board.set("")
             self.preset_bootloader()
             try:
                 self.fill_confs()
@@ -1923,6 +2003,10 @@ class PrepareWindow:
 
     def precharger(self, board):
         """« Installer » sans module branché : les fichiers sont téléchargés d'avance, rien n'est flashé."""
+        if self.is_local():                    # déjà sur le PC : rien à préparer
+            messagebox.showwarning("TiltoCore", "Branche le module en USB, puis « Détecter » : son port n'est pas encore "
+                                   "trouvé.", parent=self.win)
+            return
         self.busy = True
         self.update_ui()
         self.scroll_to(None, bottom=True)
@@ -1941,6 +2025,8 @@ class PrepareWindow:
         threading.Thread(target=work, daemon=True).start()
 
     def go(self):
+        if self.is_local() and not (self.local and self.lire_local(self.local["local"])):   # relu : recompilé ?
+            return
         kind = self.board_kind()
         board = self.board.get()
         port = self.port.get().split(" — ")[0].strip()
@@ -1948,13 +2034,17 @@ class PrepareWindow:
             self.precharger(board)
             return
         warn = ""
-        if self.det.get("carte") and not fw_guess_board(self.det["carte"], {board: 1},
+        if self.is_local():
+            warn = fw_local_alertes(self.local, self.det.get("carte") or "modèle inconnu", self.det.get("famille"),
+                                    (self.det.get("firmware") or "").startswith("MeshCore"), self.role.get())
+        elif self.det.get("carte") and not fw_guess_board(self.det["carte"], {board: 1},
                                                                 self.det.get("tx_max")):
             warn = f"\n\nATTENTION : le module annonce « {self.det['carte']} », pas « {board} »."
         if self.mode.get() != "maj":
             warn += self.bande_alerte()
         lab = self.role_def()[1]
-        steps = [f"Rôle : {lab}, carte {board}, " + (
+        steps = [f"Rôle : {lab}, fichier local {self.local['nom']}"] if self.is_local() else [
+            f"Rôle : {lab}, carte {board}, " + (
             f"firmware MeshCore {self.rel[self.role_def()[2]].get('version')}" if self.fw_effective()
             else "firmware gardé tel quel (déjà à jour)")]
         if kind == "nrf52" and self.repl_gdfu.get() and self.det.get("bl_type") == "gdfu":
@@ -1978,7 +2068,7 @@ class PrepareWindow:
         self.update_ui()
         self.btn_det.configure(state="disabled")
         self.scroll_to(None, bottom=True)
-        params = {"kind": kind, "board": board, "port": port, "role": self.role_def(),
+        params = {"local": self.local if self.is_local() else None, "kind": kind, "board": board, "port": port, "role": self.role_def(),
                   "repl_gdfu": self.repl_gdfu.get() and self.det.get("bl_type") == "gdfu",
                   "fw": self.fw_effective(),
                   "otafix": self.ota_effective(), "force_bl": self.ota_effective(), "erase": self.erase.get() and not maj,
@@ -2145,66 +2235,15 @@ class PrepareWindow:
         return None
 
     def flash_esp32(self, p, fw, fwa):
-        ensure_esptool(self.say)
         path = temp_ecrit(fwa["nom"], fw)
+        # fichier local : complet ou non d'après son contenu, pas son nom
+        complet = fwa["forme"] == "merged" if fwa.get("local") else fwa["nom"].endswith("-merged.bin")
         try:
-            self._flash_esp32(p, fwa, path)
+            esptool_flash(p["port"], path, complet, self.say, effacer=p["erase"], guide=self.show_banner,
+                          progres=self.progress)
         finally:
             temp_efface(path)
-
-    def _flash_esp32(self, p, fwa, path):
-        py = venv_python()
-        cmds = []
-        if p["erase"]:
-            cmds.append(("Effacement complet du module", [py, "-m", "esptool", "--port", p["port"], "erase_flash"]))
-        offset = "0x0" if fwa["nom"].endswith("-merged.bin") else "0x10000"
-        cmds.append(("Écriture du firmware", [py, "-m", "esptool", "--port", p["port"], "--baud", "460800",
-                                              "write_flash", offset, path]))
-        for title, cmd in cmds:
-            for attempt in (1, 2):
-                self.say(f"{title}…\n")
-                rc = self.run_proc(cmd)
-                if rc == 0:
-                    break
-                if attempt == 1:
-                    self.show_banner("➜ Le module ne passe pas seul en mode programmation : MAINTIENS le "
-                                     "bouton BOOT, appuie sur RESET, puis relâche BOOT. Nouvel essai dans 15 s…")
-                    time.sleep(15)
-                    self.show_banner("")
-                else:
-                    raise RuntimeError(f"esptool a échoué (code {rc}). Vérifie le port USB et le mode "
-                                       "programmation (BOOT maintenu + RESET)")
-        self.show_banner("")
         self.say("Firmware écrit ; le module redémarre.\n", "ok")
-
-    def run_proc(self, cmd):
-        import subprocess
-        log.info("Préparation : %s", " ".join(cmd[2:]))
-        pr = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        buf = b""
-        last_pct = 0
-        while True:
-            ch = pr.stdout.read(1)
-            if not ch:
-                break
-            if ch in (b"\n", b"\r"):
-                line = buf.decode("utf-8", "replace").strip()
-                buf = b""
-                if not line:
-                    continue
-                m = re.search(r"\(\s*(\d+)\s*%\)", line)
-                if m:
-                    pct = int(m.group(1))
-                    self.progress(pct, "Écriture" if "write" in " ".join(cmd) else "Effacement")
-                    if pct >= last_pct + 10 or pct == 100:
-                        last_pct = pct
-                        self.say(f"  {pct} %\n")
-                else:
-                    self.say("  " + line + "\n")
-            else:
-                buf += ch
-        return pr.wait()
 
     def wait_port(self, before, prefer, timeout=60):
         """Port série du module après redémarrage : celui d'avant s'il revient, sinon un nouveau."""
@@ -2381,7 +2420,7 @@ class PrepareWindow:
         try:
             if self.app.connected and str(getattr(self.app.worker, "target", "")) == "serial:" + p["port"]:
                 raise RuntimeError("ce port est celui du module connecté à TiltoCore : déconnecte-le d'abord")
-            b = self.boards[p["board"]]
+            b = {p["local"]["forme"]: p["local"]} if p.get("local") else self.boards[p["board"]]
             fwa = b.get("uf2") if p["kind"] in ("nrf52", "uf2") else \
                 (b.get("merged") if p["erase"] and b.get("merged") else b.get("bin") or b.get("merged"))
             if p["kind"] == "esp32" and not p["erase"] and not b.get("bin"):

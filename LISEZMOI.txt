@@ -1,4 +1,16 @@
-TiltoCore 1.12.0 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.12.1 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+Site du projet : https://wiki.liegehacker.space/books/developpements/page/client-meshcore-tiltocore
+
+NOUVEAUTES 1.12.1 : Windows : premier appairage Bluetooth fait par TiltoCore, comme sous Linux
+  (il demande le code PIN du compagnon, oublie un ancien appairage perime, et le redemande si
+  le compagnon refuse la connexion) ; rappel de fermer MeshCore sur le telephone. Flash ESP32
+  (Firmware et "Preparer un module") : puce verifiee avant d'ecrire, 2e essai guide (BOOT +
+  RESET), firmware compile maison aussi dans "Preparer un module". Linux : icone a sa place
+  dans la barre du bureau et cliquable (paquets python3-gi et gir1.2-ayatanaappindicator3-0.1
+  proposes par installer.sh), environnement Python sans pip repare tout seul, nouveau
+  desinstaller.sh, installation et lancement refuses avec sudo, raccourci sur le bureau quelle
+  que soit la langue ; lances par double-clic, installer.sh et desinstaller.sh ouvrent un
+  terminal pour afficher leurs messages et poser leurs questions.
 
 NOUVEAUTES 1.12.0 : Flasher sans Internet : firmwares et bootloaders telecharges gardes dans le
   dossier "firmware" (empreintes verifiees) ; "Installer" sans module branche prepare les
@@ -234,18 +246,27 @@ INSTALLATION
 INSTALLATION SOUS LINUX (Debian, Ubuntu, Raspberry Pi OS, Mint...)
 Le meme programme fonctionne sous Windows, Linux et macOS : il detecte le systeme et adapte
 ce qui lui est propre.
-1. Dans un terminal, dans le dossier de TiltoCore :  sh installer.sh
+1. Decompresse le zip, ouvre le dossier TiltoCore et double-clique sur installer.sh (si le
+   bureau demande quoi faire : "Lancer" ou "Lancer dans un terminal"). Une fenetre de terminal
+   s'ouvre : reponds aux questions, tape ton mot de passe si on te le demande, et attends
+   "Installation terminee". Ou, dans un terminal ouvert dans ce dossier :  sh installer.sh
+   Jamais avec sudo : le script demande lui-meme le mot de passe quand il en a besoin.
+   Si le double-clic ouvre le fichier comme du texte : clic droit sur installer.sh >
+   Proprietes > Permissions > cocher "Autoriser l'execution du fichier comme un programme".
    Il cherche Python 3.10 ou plus (avec tkinter), propose d'installer par apt les paquets
-   manquants (python3-tk, python3-venv, libnotify-bin, bluez), cree l'environnement,
+   manquants (python3-tk, python3-venv, libnotify-bin, bluez, et python3-gi +
+   gir1.2-ayatanaappindicator3-0.1 pour l'icone dans la barre), cree l'environnement,
    installe les librairies testees et ajoute "TiltoCore" au menu des applications (et sur
    le bureau). Fedora & co : installer python3-tkinter libnotify bluez a la main.
-2. Lance TiltoCore depuis le menu (ou ./lancer.sh), puis "Liaison compagnon..." > "Ajouter un
+2. Lance TiltoCore depuis le menu (ou sh lancer.sh, sans sudo), puis "Liaison compagnon..." > "Ajouter un
    compagnon..." comme sous Windows.
 3. Premier appairage : si le module n'est pas encore appaire avec le PC, TiltoCore demande
    son code PIN Bluetooth (affiche sur l'ecran du module, 123456 par defaut) et fait
    l'appairage lui-meme via BlueZ. Ne pas utiliser la fenetre d'appairage du bureau : le
    lien tombe pendant qu'elle est ouverte. Le PIN est garde dans Reglages > MeshCore >
    "Code PIN Bluetooth" (a corriger la si le module en change).
+4. Desinstaller : double-clic sur desinstaller.sh, ou sh desinstaller.sh (sans sudo). Il arrete TiltoCore, enleve l'environnement
+   Python et les raccourcis ; reglages et historique gardes sauf si tu demandes de les effacer.
 Differences avec Windows :
 - Etat du Bluetooth lu avec bluetoothctl (adaptateur absent, eteint...).
 - Notifications du bureau (notify-send) ; un clic dessus n'ouvre pas le canal.
@@ -847,10 +868,11 @@ VOISINS (bouton "Voisins...")
   version gardee ; une carte absente du stock n'est jamais remplacee par une carte voisine.
   "Installer" sans module branche (ESP32) : les fichiers et l'outil esptool sont telecharges
   d'avance, rien n'est flashe ; pratique avant d'aller pres d'un module hors reseau.
-  Firmware compile maison (fenetre Firmware) : premiere entree de la liste des cartes, "-- Fichier
+  Firmware compile maison (fenetre Firmware et "Preparer un module") : premiere entree de la liste des cartes, "-- Fichier
   local --", puis "Selectionner le fichier...". Le contenu est analyse : puce, programme seul
   (0x10000) ou complet (0x0), .uf2, .zip Bluetooth ; un bootloader ou un autre fichier est
-  refuse. Le fichier n'est pas copie, et il est relu a chaque installation. Marche sans Internet.
+  refuse. Flash ESP32 (les deux fenetres) : la puce du module est verifiee avant d'ecrire, et un
+  2e essai guide la manoeuvre BOOT + RESET. Le fichier n'est pas copie, et il est relu a chaque installation. Marche sans Internet.
   Bouton "Dossier firmware" ; un fichier officiel peut y etre copie ou efface a la main.
 - "Preparer un module" n'affiche que ce qui concerne le role : mot de passe, modele de region et
   proprietaire pour un repeteur / room server ; "Canaux et contacts" pour un compagnon (USB ou

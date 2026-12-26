@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.1 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -426,6 +426,128 @@ def fw_local(path):
         raise RuntimeError("c'est un morceau de firmware ESP32 (bootloader ?), pas le programme : prends firmware.bin ou "
                            "le fichier « merged »")
     raise RuntimeError("ce fichier n'est pas un firmware reconnu (.bin ESP32, .uf2 ou .zip nRF52)")
+
+
+# ---------------------------------------------------------------- flash ESP32 par USB (commun aux deux fenêtres)
+class EspArret(RuntimeError):
+    """Échec qu'un nouvel essai ne réglera pas (mauvaise puce, port occupé)."""
+
+
+def _esp_puce(ligne):
+    """Puce annoncée par esptool (« Chip type: ESP32-S3 (QFN56)… » ou « Chip is ESP32-D0WD… »), sinon None."""
+    m = re.search(r"Chip (?:type:|is)\s+(ESP32\S*)", ligne)
+    if not m:
+        return None
+    v = re.match(r"ESP32-(S2|S3|C61|C2|C3|C5|C6|H2|P4)", m.group(1))
+    return "ESP32-" + v.group(1) if v else "ESP32"
+
+
+def _esptool_lance(args, attendu, titre, say, progres):
+    """Lance esptool en suivant sa sortie. S'arrête AVANT l'écriture si la puce n'est pas `attendu`. Code de retour."""
+    import subprocess
+    cmd = [venv_python(), "-u", "-m", "esptool", *args]       # -u : sortie lue tout de suite
+    log.info("esptool %s", " ".join(args))
+    pr = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    buf, vu, port_ko = b"", -1, False
+    while True:
+        ch = pr.stdout.read(1)
+        if ch and ch not in (b"\n", b"\r"):
+            buf += ch
+            continue
+        ligne, buf = buf.decode("utf-8", "replace").strip(), b""
+        if ligne:
+            puce = _esp_puce(ligne)
+            if puce and attendu and puce != attendu:
+                pr.kill()
+                pr.wait()
+                raise EspArret(f"ce firmware est fait pour une puce {attendu}, mais le module est un {puce} : rien n'a été "
+                               "écrit. Débranche et rebranche le module pour qu'il redémarre")
+            port_ko = port_ko or bool(re.search(r"could not open", ligne, re.I))
+            m = re.search(r"(\d+)(?:\.\d+)?\s*%", ligne)
+            if m:
+                pct = min(100, int(m.group(1)))
+                if pct != vu:
+                    vu = pct
+                    progres(pct, titre)
+            else:
+                say("  " + ligne + "\n")
+        if not ch:
+            break
+    rc = pr.wait()
+    if rc and port_ko:
+        raise EspArret("le port USB ne s'ouvre pas : module débranché, ou port utilisé par un autre programme (console "
+                       "série, autre logiciel MeshCore…)" + (" ; sous Linux, ajoute-toi au groupe « dialout » : sudo usermod "
+                                                             "-aG dialout $USER, puis reconnecte-toi" if IS_LINUX else ""))
+    return rc
+
+
+def esptool_flash(port, path, complet, say, effacer=False, guide=lambda t: None, progres=lambda pct, titre: None):
+    """Écrit un firmware ESP32 par USB : à 0x0 s'il est complet, sinon à 0x10000 (programme seul), après un effacement si
+    demandé. Vérifie que la puce est la bonne ; un 2e essai guide la manœuvre BOOT + RESET (texte donné à guide(),
+    "" pour l'enlever). Lève une erreur en cas d'échec."""
+    ensure_esptool(say)
+    try:
+        attendu = fw_local(path)["puce"]
+    except Exception as e:                       # contenu non reconnu : esptool fera ses propres contrôles
+        log.info("Puce du firmware non reconnue : %s", e)
+        attendu = None
+    if attendu not in ESP_PUCES.values():
+        attendu = None
+    if effacer and not complet:
+        raise RuntimeError("effacement refusé : ce fichier ne contient pas de quoi redémarrer un module vide")
+    etapes = [("Effacement", "Effacement complet du module", ["--port", port, "erase_flash"])] if effacer else []
+    offset = "0x0" if complet else "0x10000"
+    etapes.append(("Écriture", f"Écriture du firmware à l'adresse {offset}",
+                   ["--port", port, "--baud", "460800", "write_flash", offset, path]))
+    for court, titre, args in etapes:
+        for essai in (1, 2):
+            say(f"{titre}…\n")
+            rc = _esptool_lance(args, attendu, court, say, progres)
+            if rc == 0:
+                break
+            if essai == 2:
+                raise RuntimeError(f"esptool a échoué deux fois (code {rc}). Vérifie le câble (de données) et le port USB "
+                                   "choisi, et refais la manœuvre BOOT + RESET")
+            guide("➜ Le module ne passe pas seul en mode installation : MAINTIENS le bouton BOOT, appuie UNE fois sur "
+                  "RESET, puis relâche BOOT. Nouvel essai dans 15 s…")
+            time.sleep(15)
+            guide("")
+
+
+def fw_local_alertes(a, carte, famille=None, meshcore=None, role=""):
+    """Avertissements avant d'installer un fichier local. famille : nrf52 / esp32 / rp2040 du module, si on la connaît ;
+    meshcore : False si le module n'a pas MeshCore."""
+    txt = (f"\n\nFIRMWARE NON OFFICIEL, pour puce {a['puce']}. TiltoCore ne peut pas vérifier qu'il est fait pour cette "
+           f"carte ({carte}) : une autre carte avec la même puce peut avoir un autre câblage.")
+    if role:
+        txt += f" Vérifie aussi que c'est bien un firmware « {role} »."
+    fam = "nrf52" if a["puce"] == "nRF52" else "esp32" if a["puce"].startswith("ESP32") else "rp2040"
+    if famille in ("nrf52", "esp32", "rp2040") and famille != fam:
+        txt += f"\n\nATTENTION : le module est un {famille.upper()}, pas ce type de puce."
+    if a["forme"] == "bin" and meshcore is False:
+        txt += ("\n\nATTENTION : ce fichier contient le programme seul. Il ne démarre que si le module a déjà MeshCore ; "
+                "pour un module neuf, prends le fichier « merged ».")
+    return txt
+
+
+FW_FORMES = {"bin": "programme seul", "merged": "complet : efface les réglages", "uf2": "copie USB",
+             "zip": "paquet Bluetooth"}
+
+
+def fw_choisir_fichier(app, parent):
+    """Boîte de sélection de fichier du système, dans le dernier dossier utilisé. Renvoie le chemin, ou ""."""
+    from tkinter import filedialog
+    d = app.cfg.get("firmware_dossier") or ""
+    path = filedialog.askopenfilename(
+        parent=parent, title="Firmware à installer", initialdir=d if os.path.isdir(d) else None,
+        filetypes=[("Firmware (.bin, .uf2, .zip)", "*.bin *.uf2 *.zip"), ("Tous les fichiers", "*.*")])
+    if not path:
+        return ""
+    path = os.path.normpath(path)
+    app.cfg["firmware_dossier"] = os.path.dirname(path)
+    save_config(app.cfg)
+    return path
 
 
 def fw_precharger(files, esp, say):
@@ -1152,16 +1274,9 @@ class FirmwareWindow:
 
     def choisir_local(self):
         """Boîte de sélection de fichier du système ; le fichier est analysé tout de suite."""
-        from tkinter import filedialog
-        d = self.app.cfg.get("firmware_dossier") or ""
-        path = filedialog.askopenfilename(
-            parent=self.win, title="Firmware à installer", initialdir=d if os.path.isdir(d) else None,
-            filetypes=[("Firmware (.bin, .uf2, .zip)", "*.bin *.uf2 *.zip"), ("Tous les fichiers", "*.*")])
+        path = fw_choisir_fichier(self.app, self.win)
         if not path:
             return
-        path = os.path.normpath(path)
-        self.app.cfg["firmware_dossier"] = os.path.dirname(path)
-        save_config(self.app.cfg)
         self.lire_local(path)
 
     def lire_local(self, path):
@@ -1261,8 +1376,7 @@ class FirmwareWindow:
         if local:
             self.locf.pack(fill="x", pady=(6, 0), before=self.r2)
             if self.local:
-                forme = {"bin": "programme seul", "merged": "complet : efface les réglages", "uf2": "copie USB",
-                         "zip": "paquet Bluetooth"}[self.local["forme"]]
+                forme = FW_FORMES[self.local["forme"]]
                 txt, col = f"{self.local['nom']}   ({self.local['puce']}, {forme})", "#1a5fb4"
             else:
                 txt, col = (f"✖ {self.local_err}", "#c00000") if self.local_err else ("sélectionner le fichier", "#888")
@@ -1351,11 +1465,11 @@ class FirmwareWindow:
                 messagebox.showwarning("TiltoCore", "Branche le module en USB : son port n'est pas encore trouvé.",
                                        parent=self.win)
                 return
-            warn = (f"\n\nFIRMWARE NON OFFICIEL, pour puce {a['puce']}. TiltoCore ne peut pas vérifier qu'il est fait "
-                    f"pour cette carte ({model}) : une autre carte avec la même puce peut avoir un autre câblage.")
             g = fw_guess_board(model, self.boards, self.tx_max()) if self.boards else None
-            if g and ("uf2" in self.boards[g]) != (kind in ("uf2", "dfu")):
-                warn += f"\n\nATTENTION : le module annonce « {model} », qui n'utilise PAS ce type de puce."
+            bg = self.boards.get(g) or {}
+            fam = ("nrf52" if "zip" in bg else "rp2040") if "uf2" in bg else "esp32" if bg else next(
+                (p["famille"] for p in usb_ports() if p["port"] == self.port.get().split(" — ")[0]), None)
+            warn = fw_local_alertes(a, model, fam)
         else:
             warn = "" if fw_guess_board(model, {board: 1}, self.tx_max()) else \
                 f"\n\nATTENTION : la carte choisie ({board}) ne correspond pas au modèle annoncé ({model})."
@@ -1462,52 +1576,18 @@ class FirmwareWindow:
                         raise
                 ok = True
             else:
-                py = venv_python()
-                chk = subprocess.run([py, "-m", "esptool", "version"], capture_output=True, text=True,
-                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                if chk.returncode != 0:
-                    self.say("Installation de l'outil esptool (une seule fois)…\n")
-                    r = subprocess.run([py, "-m", "pip", "install", "esptool"], capture_output=True, text=True,
-                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                    if r.returncode != 0:
-                        raise RuntimeError("installation d'esptool impossible : " + (r.stderr or r.stdout)[-300:])
+                ensure_esptool(self.say)         # avant de couper la liaison avec le compagnon
                 if not self.rep:
                     self.say(f"Déconnexion Bluetooth du {self.mot}…\n")
                     try:
                         self.app.worker.submit(self.app.worker.stop_auto()).result(20)
                     except Exception:
                         pass
-                self.say(f"{self.mot.capitalize()} ESP32 branché en USB sur " + port + " : aucun bouton à presser. Seulement si "
-                         "la connexion échoue : maintiens le bouton BOOT, appuie UNE fois sur RESET, relâche BOOT, "
-                         "puis relance l'installation.\n")
-                offset = "0x0" if self.full.get() else "0x10000"
-                cmd = [py, "-m", "esptool", "--port", port, "--baud", "460800", "write_flash", offset, path]
-                self.say(f"esptool --port {port} write_flash {offset} {a['nom']}\n")
-                log.info("Flash firmware : %s", " ".join(cmd[2:]))
-                p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                buf = b""
-                while True:
-                    ch = p.stdout.read(1)
-                    if not ch:
-                        break
-                    if ch in (b"\n", b"\r"):
-                        line = buf.decode("utf-8", "replace")
-                        buf = b""
-                        if line.strip():
-                            pct = re.search(r"\(\s*\d+\s*%\)|\d+\.\d+%|\d+ %", line)
-                            self.say(("\r" if pct else "") + line + "\n")
-                    else:
-                        buf += ch
-                rc = p.wait()
-                if rc != 0:
-                    hint = ""
-                    if IS_LINUX:
-                        hint = " (Linux : ajoute-toi au groupe « dialout » : sudo usermod -aG dialout $USER, " \
-                               "puis reconnecte-toi)"
-                    raise RuntimeError(f"esptool a échoué (code {rc}){hint}. Mets le {self.mot} en mode "
-                                       "téléchargement (maintiens BOOT, appuie sur RESET, relâche BOOT) et "
-                                       "réessaie ; vérifie aussi le port USB choisi")
+                self.say(f"{self.mot.capitalize()} ESP32 branché en USB sur " + port + " : aucun bouton à presser, sauf si on te "
+                         "le demande ci-dessous.\n")
+                esptool_flash(port, path, self.full.get(), self.say,
+                              guide=lambda t: t and self.say("\n" + t + "\n", "warn"),
+                              progres=lambda pct, titre: self.say(f"\r  {titre} : {pct} %\n"))
                 ok = True
         except Exception as e:
             log.exception("Flash du firmware")
@@ -1519,7 +1599,7 @@ class FirmwareWindow:
                 self.update_choice()
                 self.btn_cancel.configure(state="disabled")
                 self.btn_dfu_out.configure(state="normal")
-                if not ok and not self.rep and kind == "dfu" and target:
+                if not ok and not self.rep and kind in ("dfu", "esp32") and target:
                     self.write(f"Reconnexion Bluetooth au {self.mot} dans 20 s…\n")
                     self.app.root.after(20000, lambda: self.app.worker.submit(self.app.worker.start_auto(target)))
                 if ok and self.rep:
