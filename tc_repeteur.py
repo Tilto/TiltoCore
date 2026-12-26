@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.4 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.5 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -1392,6 +1392,7 @@ def region_model_dialog(app, parent, wkey, reg, select, default_cmds, on_apply, 
     load_list()
     d.esc_dirty = lambda: text_cmds() != st.get("shown")
     d.grab_set()
+    d.focus_force()                            # sinon le clavier (Échap…) reste dans la fenêtre d'avant
 
 
 MODELES_INFO = ("Modèles de régions proposés par TiltoCore (configuration d'un répéteur > Modèle de région). "

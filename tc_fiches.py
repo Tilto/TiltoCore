@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.4 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.5 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -712,6 +712,9 @@ class NodeInfoWindow:
                 bb.pack(side="left", padx=(6, 0))
                 Tooltip(bb, "Version installée, dernière version disponible et mise à jour du firmware "
                             "de ton compagnon.")
+                bb = ttk.Button(cbf, text="Configuration…", command=lambda: open_own_config(app))
+                bb.pack(side="left", padx=(6, 0))
+                Tooltip(bb, "Envoie un modèle de configuration à ton compagnon (radio, puissance, région, hash).")
             elif key:
                 bb = ttk.Button(cbf, text="Message privé…", command=lambda: app.open_private(key, name))
                 bb.pack(side="left", padx=(6, 0))
@@ -1122,6 +1125,13 @@ class NeighboursWindow:
 NOMMAGE_URL = "https://tchiniss.net/nommage.html"     # générateur de nom (un générateur local viendra plus tard)
 
 
+def open_own_config(app):
+    """Ouvre « Mon compagnon » (le résultat s'affiche dans sa console) et son choix de configuration."""
+    app.open_node()
+    if getattr(app, "node_win", None):
+        app.node_win.config_model()
+
+
 class MyNodeWindow:
     """Fenêtre « Mon compagnon » : infos du module connecté et console de commandes."""
 
@@ -1144,15 +1154,18 @@ class MyNodeWindow:
         ("nom…", "name ", "Change le nom de ton compagnon : complète avec le nouveau nom puis Entrée."),
         ("puissance…", "tx ", "Puissance d'émission en dBm : complète avec la valeur "
                               "(ex. tx 22). Demande une confirmation."),
-        ("position du PC", "@pcpos", "Règle la position du compagnon sur celle du PC (service de localisation), "
-                                     "l'enregistre dans le compagnon, envoie une annonce flood et met la carte "
-                                     "MeshCore à jour. Pour une autre position : tape coords <lat> <lon>."),
         ("radio…", "radio ", "Paramètres radio : fréquence MHz, BW kHz, SF, CR. Sans valeur, affiche "
                              "les réglages actuels. Attention : de mauvais réglages coupent le nœud du réseau."),
         ("région {region}", "region {region}", "Règle la région par défaut du compagnon sur « {region} » "
                                                "(portée des messages relayés). Demande une confirmation."),
         ("hash {hash} octets", "hash {hash}", "Identifiants de nœud sur {hash} octets dans les chemins "
                                               "(valeur utilisée par le réseau). Demande une confirmation."),
+        ("position du PC", "@pcpos", "Règle la position du compagnon sur celle du PC (service de localisation), "
+                                     "l'enregistre dans le compagnon, envoie une annonce flood et met la carte "
+                                     "MeshCore à jour. Pour une autre position : tape coords <lat> <lon>."),
+        ("partager position", "partage oui", "Met la position du compagnon dans ses annonces : elle devient visible "
+                                             "par tout le réseau et sur la carte MeshCore. Demande une confirmation.\n"
+                                             "Pour arrêter : partage non"),
         ("redémarrer", "reboot", "Redémarre le compagnon ; TiltoCore se reconnecte tout seul (≈ 1 min)."),
         ("cli…", "cli ", "Envoie une commande brute à la console du firmware (si elle existe)."),
         ("aide", "help", "Affiche toutes les commandes disponibles."),
@@ -1163,6 +1176,8 @@ class MyNodeWindow:
                "hash": "Modifier la taille des identifiants dans les chemins ?\n\n"
                        "Elle doit être la même que celle utilisée par le réseau.",
                "radio": "Modifier les paramètres radio ?\n\nDe mauvais réglages coupent ton compagnon du réseau.",
+               "partage": "Modifier le partage de la position dans les annonces ?\n\nAvec « oui », la position du "
+                          "compagnon est visible par tout le réseau et sur la carte MeshCore.",
                "tx": "Modifier la puissance d'émission ?"}
 
     def __init__(self, app):
@@ -1184,6 +1199,11 @@ class MyNodeWindow:
         ttk.Button(bar, text="Actualiser", command=self.refresh).pack(side="left")
         ttk.Button(bar, text="Firmware…", command=lambda: FirmwareWindow.open(self.app, getattr(self, "dev", {}))
                    ).pack(side="left", padx=(6, 0))
+        bc = ttk.Button(bar, text="Configuration…", command=self.config_model)
+        bc.pack(side="left", padx=(6, 0))
+        Tooltip(bc, "Envoie un modèle de configuration à ce compagnon (radio, puissance, région, hash) :\n"
+                    "« Wallonie 868 », « Wallonie 433 » ou un modèle à toi. Le nom, la clé, les contacts et les\n"
+                    "canaux ne changent pas.")
         self.when = ttk.Label(bar, foreground="#888")
         self.when.pack(side="left", padx=8)
         qr_f = ttk.LabelFrame(top, text="Mon contact", padding=6)
@@ -1241,6 +1261,156 @@ class MyNodeWindow:
         self.app.node_win = None
         self.win.destroy()
 
+    # ---------------------------------------------------------- configuration
+    def config_model(self):
+        """Modèle de configuration (type compagnon) proposé selon la bande du compagnon, puis envoyé par la console."""
+        if not self.app.connected or not self.app.worker.mc:
+            messagebox.showinfo("TiltoCore", "Le compagnon n'est pas connecté.", parent=self.win)
+            return
+        si = self.app.worker.mc.self_info or {}
+        sel = conf_pour_bande(modeles_config(), "compagnon", bande_freq(si.get("radio_freq")),
+                              self.app.cfg.get("modele_config_compagnon"))
+        config_model_dialog(self.app, self.win, sel, "compagnon", [], self.config_apply,
+                            wkey=("modele_config", "compagnon"), apply_label="Appliquer au compagnon",
+                            canaux=self.app.cfg.get("modele_canaux") or "Aucun")
+
+    def config_apply(self, label, cmds, _region=None, canaux="Aucun"):
+        """Confirmation (valeur actuelle → nouvelle), puis envoi des commandes une par une."""
+        w = self.app.worker
+        lignes = modeles_canaux().get(canaux) or []
+        if not cmds and not lignes:
+            return
+        if not self.app.connected or not w.mc:
+            messagebox.showinfo("TiltoCore", "Le compagnon n'est plus connecté.", parent=self.win)
+            return
+        bil = bilan_canaux(self.app, lignes) if lignes else None
+        si = w.mc.self_info or {}
+        txmax = si.get("max_tx_power")
+        out, lines = [], []
+        for c in cmds:
+            m = re.match(r"tx\s+(-?\d+)\s*$", c)
+            note = ""
+            if m and isinstance(txmax, (int, float)) and int(m.group(1)) > txmax:
+                c = f"tx {int(txmax)}"             # au-delà du maximum, le compagnon refuserait la commande
+                note = f"   (maximum de ce compagnon, au lieu de {m.group(1)})"
+            k = c.split()[0].lower()
+            cur = {"radio": " ".join(f"{si[x]:g}" for x in ("radio_freq", "radio_bw", "radio_sf", "radio_cr"))
+                   if all(isinstance(si.get(x), (int, float)) for x in ("radio_freq", "radio_bw", "radio_sf",
+                                                                      "radio_cr")) else None,
+                   "tx": str(si["tx_power"]) if si.get("tx_power") is not None else None,
+                   "region": w.default_scope or "aucune"}.get(k)
+            if cur is not None:
+                new = c.split(None, 1)[1].strip() if len(c.split()) > 1 else ""
+                note += "   (déjà réglé)" if new == cur else f"   (actuel : {cur})"
+            out.append(c)
+            lines.append(c + note)
+        rd, mhz = cmds_radio(out), si.get("radio_freq")
+        warn = ""
+        if rd and bande_freq(mhz) and bande_freq(rd[0]) and bande_freq(rd[0]) != bande_freq(mhz):
+            warn = (f"\n\nATTENTION : ce compagnon est réglé sur {mhz:g} MHz, mais le modèle est en "
+                    f"{bande_freq(rd[0])} MHz. Vérifie que la carte ET l'antenne sont faites pour le "
+                    f"{bande_freq(rd[0])} MHz (c'est écrit sur la carte ou sur sa boîte).")
+        parts = [f"Configuration « {label} » :\n" + "\n".join(lines)] if out else []
+        if bil:
+            parts.append(f"Canaux et contacts « {canaux} » (rien n'est effacé) :\n" + bilan_texte(bil))
+        if not messagebox.askyesno("TiltoCore — configuration", f"Appliquer à « {si.get('name', '?')} » ?\n\n"
+                                   + "\n\n".join(parts) + warn, parent=self.win,
+                                   icon="warning" if warn else "question", default="no" if warn else "yes"):
+            return
+        if out:
+            self.app.cfg["modele_config_compagnon"] = label
+        self.app.cfg["modele_canaux"] = canaux
+        if bil:                                    # choisis exprès : plus dans la liste des canaux refusés
+            ajoutes = {c["name"] for c in bil["canaux"]}
+            self.app.cfg["canaux_refuses"] = [n for n in self.app.cfg.get("canaux_refuses", []) if n not in ajoutes]
+        save_config(self.app.cfg)
+        self.write("\n" + (f"Configuration « {label} »" if out else "")
+                   + (" + " if out and bil else "") + (f"canaux et contacts « {canaux} »" if bil else "")
+                   + " : envoi en cours…\n")
+
+        async def seq():
+            res = []
+            for c in out:
+                try:
+                    r = await w.console(c)
+                except Exception as e:
+                    r = f"Erreur : {e}"
+                res.append((c, r))
+            if bil:
+                res += await installer_canaux(self.app, bil)
+            return res
+
+        def end(f):
+            try:
+                res = f.result()
+            except Exception as e:
+                res = [("envoi", f"Erreur : {e}")]
+            self.app.ui_queue.put(("call", {"fn": lambda: self.config_done(res)}))
+        w.submit(seq()).add_done_callback(end)
+
+    def config_done(self, res):
+        try:
+            if not self.win.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        def bad(r):
+            return r.startswith(("Erreur", "Usage")) or "refusée" in r
+        for c, r in res:
+            self.write(f"> {c}\n", "cmd")
+            self.write(r.strip() + "\n", "err" if bad(r) else None)
+        n = sum(1 for _c, r in res if bad(r))
+        self.write("Rien à ajouter : tout est déjà dans le compagnon.\n\n" if not res else
+                   f"{n} réglage(s) sur {len(res)} refusé(s).\n\n" if n else
+                   f"Les {len(res)} réglages sont acceptés.\n\n", "err" if n else "ok")
+        self.refresh()
+
+    # ---------------------------------------------------------- puce GPS
+    def gps_choix(self, on):
+        """Allumer (avec confirmation) ou éteindre la puce GPS du compagnon."""
+        if on:
+            si = (self.app.worker.mc.self_info or {}) if self.app.worker.mc else {}
+            if not messagebox.askyesno("TiltoCore — GPS", "Allumer la puce GPS du compagnon ?\n\n"
+                                       "Il réglera lui-même sa position, qui remplacera celle enregistrée. Le premier "
+                                       "calcul peut prendre plusieurs minutes, à l'extérieur ou près d'une fenêtre. "
+                                       "Le GPS consomme de la batterie.\n\n"
+                                       + ("La position n'est pas dans tes annonces : elle reste privée tant que tu ne "
+                                          "cliques pas sur « partager position »." if si.get("adv_loc_policy") == 0 else
+                                          "ATTENTION : ta position est dans tes annonces. Le réseau et la carte "
+                                          "MeshCore verront où se trouve le compagnon, aussi quand tu te déplaces."),
+                                       parent=self.win):
+                return
+        self.gps_essais = 0
+        self.send("gps " + ("oui" if on else "non"))
+
+    def gps_suivi(self, si):
+        """GPS allumé sans position : relit toutes les 30 s (10 minutes au plus), puis annonce la position trouvée."""
+        g = self.gps
+        if getattr(self, "_gps_after", None):
+            try:
+                self.win.after_cancel(self._gps_after)
+            except tk.TclError:
+                pass
+            self._gps_after = None
+        if not g or not g["on"]:
+            self._gps_cherche = False
+            return
+        if g["fix"]:
+            if getattr(self, "_gps_cherche", False):
+                self._gps_cherche = False
+                self.write(f"✓ GPS : position trouvée, {g['lat']}, {g['lon']}"
+                           + (f" (altitude {g['alt']:.0f} m)" if g.get("alt") else "") + ".\n"
+                           + ("Elle n'est pas dans tes annonces : bouton « partager position » si tu veux.\n"
+                              if si.get("adv_loc_policy") == 0 else "") + "\n", "ok")
+            return
+        self._gps_cherche = True
+        n = self.gps_essais = getattr(self, "gps_essais", 0) + 1
+        if n <= 20:
+            self._gps_after = self.win.after(30000, self.refresh)
+        elif n == 21:
+            self.write("GPS : toujours pas de position après 10 minutes. Mets le module à l'extérieur ou près d'une "
+                       "fenêtre, puis « Actualiser ».\n\n", "warn")
+
     # ---------------------------------------------------------- infos
     def refresh(self):
         self.when.configure(text="lecture en cours…")
@@ -1278,6 +1448,11 @@ class MyNodeWindow:
                               f"{si.get('tx_power', '?')} dBm (max {si.get('max_tx_power', '?')})"))
         rows.append(("Position", f"{si.get('adv_lat')}, {si.get('adv_lon')}" if si.get("adv_lat") or si.get("adv_lon")
                      else "non réglée"))
+        gps = self.gps = info.get("gps")
+        if gps:
+            rows.append(("Puce GPS", "détectée, éteinte" if not gps["on"] else
+                         "allumée, position trouvée" if gps["fix"] else "allumée, cherche les satellites…"))
+        self.gps_suivi(si)
         rows.append(("Région", info.get("scope") or "aucune"))
         if dev and dev.get("max_contacts"):
             rows.append(("Capacité", f"{dev.get('max_contacts')} contacts, {dev.get('max_channels')} canaux"))
@@ -1336,6 +1511,21 @@ class MyNodeWindow:
                     ck.bind("<Button-1>", lambda e, kk=key: webbrowser.open(
                         f"https://map.meshcore.io/?public_key={kk}"))
                     ck.pack(side="left", padx=(10, 0))
+                if (la or lo) and si.get("adv_loc_policy") == 0:
+                    pv = ttk.Label(pf, text="privée", foreground="#c00000")
+                    pv.pack(side="left", padx=(10, 0))
+                    Tooltip(pv, "Cette position n'est pas dans tes annonces : le réseau et les cartes ne la voient pas.\n"
+                                "Pour la rendre publique : bouton « partager position ».")
+                continue
+            if k == "Puce GPS":
+                gf = ttk.Frame(self.info_box)
+                gf.grid(row=r, column=col + 1, sticky="nw", padx=6, pady=1)
+                ttk.Label(gf, text=v).pack(side="left")
+                on = gps["on"]
+                gb = ttk.Button(gf, text="Éteindre" if on else "Utiliser…", command=lambda o=on: self.gps_choix(not o))
+                gb.pack(side="left", padx=(10, 0))
+                Tooltip(gb, "Éteint la puce GPS (économise la batterie). La dernière position reste." if on else
+                        "Allume la puce GPS : le compagnon règle lui-même sa position.")
                 continue
             if k == "Nom":
                 nf = ttk.Frame(self.info_box)
@@ -1409,6 +1599,10 @@ class MyNodeWindow:
                                      + (" (ni sur la carte MeshCore publiée par TiltoCore)"
                                         if cfg.get("carte_publier", True) else "")
                                      + ". Bouton « position du PC », ou tape coords <lat> <lon>."))
+        elif si.get("adv_loc_policy") == 0:
+            warn.append(("partage", "Position : réglée, mais pas dans tes annonces (réglage d'origine de MeshCore). Ton "
+                                    "compagnon n'apparaît pas sur les cartes. Bouton « partager position » si tu veux "
+                                    "la rendre publique, puis « annonce flood »."))
         mv = (bat or {}).get("level")
         if mv and mv >= 3000:                       # en dessous : pas d'accu (alimenté par l'USB)
             pc = MeshWorker.battery_pct(mv)
@@ -1578,7 +1772,9 @@ class MyNodeWindow:
         if not messagebox.askyesno("TiltoCore", f"Position du PC : {lat}, {lon}\n\nL'enregistrer dans le compagnon, "
                                    "l'annoncer à tout le réseau (annonce flood)" +
                                    (" et mettre à jour la carte MeshCore" if self.app.cfg.get("carte_publier") else "")
-                                   + " ?", parent=self.win):
+                                   + " ?" + ("\n\nLa puce GPS est allumée : elle remplacera cette position dès qu'elle "
+                                             "aura trouvé la sienne." if (getattr(self, "gps", None) or {}).get("on")
+                                             else ""), parent=self.win):
             self.write("Annulé.\n\n")
             return
         w = self.app.worker
@@ -1586,6 +1782,7 @@ class MyNodeWindow:
         async def seq():
             out = [await w.console(f"coords {lat} {lon}")]
             if not out[0].startswith("Erreur"):
+                out = [out[0].split("\n")[0], await w.console("partage oui")]     # sinon l'annonce part sans elle
                 out.append(await w.console("floodadv"))
             return out
         fut = w.submit(seq())
@@ -1608,5 +1805,5 @@ class MyNodeWindow:
     def show_result(self, text, cmd):
         tag = "err" if text.startswith("Erreur") or "refusée" in text[:80] else None
         self.write((text or "") + "\n\n", tag)
-        if cmd in ("name", "coords", "radio", "tx", "clock", "region", "hash"):
+        if cmd in ("name", "coords", "partage", "gps", "radio", "tx", "clock", "region", "hash"):
             self.refresh()

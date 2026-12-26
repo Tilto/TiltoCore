@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-TiltoCore 1.11.4 — messages des canaux # et conversations privées d'un module MeshCore Companion
+TiltoCore 1.11.5 — messages des canaux # et conversations privées d'un module MeshCore Companion
 en Bluetooth (BLE), depuis Windows, Linux ou macOS.
 
 Fichier à lancer : Lancer.bat (Windows), lancer.sh (Linux) ou l'application TiltoCore (macOS).
@@ -202,7 +202,7 @@ DEFAULT_CONFIG = {
     "mes_repeteurs": {},           # répéteurs où je me suis connecté en admin : {clé: nom} (publiés sur la carte)
 }
 PUBLIC_KEY = "8b3387e9c5cdea6ac9e5edbaa115cd72"
-VERSION = "1.11.4"
+VERSION = "1.11.5"
 LICENCE = "Creative Commons BY-NC-SA 4.0"
 LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.fr"
 AUTEUR = "Tilto / Pascal Duc"
@@ -2717,7 +2717,15 @@ class MeshWorker:
                 elif res.get("code") == "ERR_ADVERT_DUPLICATE":
                     out.append((name, key or pub, "déjà à jour sur la carte"))
                 else:
-                    out.append((name, key or pub, f"refusé : {res.get('error', '?')} ({res.get('code', code)})"))
+                    if res.get("code") == "ERR_COORDS_MISSING":
+                        why = ("pas de position dans son annonce" + (
+                            " : règle sa position (set lat, set lon), vérifie « get advert.loc » (pas none), puis "
+                            "attends sa prochaine annonce" if key else
+                            " : bouton « partager position » dans Mon compagnon"
+                            if si.get("adv_loc_policy") == 0 else " : règle-la avec « position du PC »"))
+                    else:
+                        why = f"refusé : {res.get('error', '?')} ({res.get('code', code)})"
+                    out.append((name, key or pub, why))
             except Exception as e:
                 out.append((name, key or pub, f"erreur : {e}"))
             log.info("Carte MeshCore, publication de %s : %s", name, out[-1][2])
@@ -2939,7 +2947,23 @@ class MeshWorker:
         tel = await self._q(mc.commands.get_self_telemetry())
         info["telemetry"] = (tel or {}).get("lpp") if tel else None
         info["scope"] = self.default_scope
+        info["gps"] = await self.gps_etat(info["telemetry"])
+        if (info["gps"] or {}).get("fix"):       # position tenue à jour par le GPS : plus récente que self_info
+            info["self"].update(adv_lat=info["gps"]["lat"], adv_lon=info["gps"]["lon"])
         return info
+
+    async def gps_etat(self, tel=None):
+        """Puce GPS du compagnon : {"on", "fix", "lat", "lon", "alt"}, ou None si le firmware n'en a pas détecté
+        (il ne propose le réglage « gps » que s'il a trouvé la puce au démarrage)."""
+        v = await self._q(self.mc.commands.get_custom_vars())
+        if not v or "gps" not in v:
+            return None
+        g = {"on": v["gps"] == "1", "fix": False, "lat": None, "lon": None, "alt": None}
+        pos = next((x.get("value") for x in tel or [] if isinstance(x, dict) and x.get("type") == "gps"), None)
+        if g["on"] and isinstance(pos, dict):
+            g.update(lat=pos.get("latitude"), lon=pos.get("longitude"), alt=pos.get("altitude"))
+            g["fix"] = bool(g["alt"] and (g["lat"] or g["lon"]))   # altitude à 0 : ancienne position, pas encore de calcul
+        return g
 
     CONSOLE_HELP = [
         "Commandes TiltoCore :",
@@ -2956,6 +2980,8 @@ class MeshWorker:
         "  tx <dBm>                 puissance d'émission",
         "  radio <MHz> <kHz> <SF> <CR>   paramètres radio (attention !)",
         "  coords <lat> <lon>       position annoncée",
+        "  partage <oui|non>        mettre la position dans les annonces (nécessaire pour la carte MeshCore)",
+        "  gps <oui|non>            allumer ou éteindre la puce GPS (si le compagnon en a une)",
         "  region <nom>             région par défaut (ex. region be ; region aucune)",
         "  hash <1|2|3>             taille des identifiants de nœud dans les chemins (octets)",
         "  contacts [n]             derniers contacts (n = nombre, 20 par défaut)",
@@ -3081,7 +3107,33 @@ class MeshWorker:
             if r is None:
                 return "Erreur : position refusée."
             await self._q(c.send_appstart())
-            return f"Position réglée sur {args[0].rstrip(',')}, {args[1]}."
+            return f"Position réglée sur {args[0].rstrip(',')}, {args[1]}." + (
+                "\nAttention : elle n'est pas dans tes annonces (donc pas sur les cartes). Pour l'y mettre : partage oui"
+                if (mc.self_info or {}).get("adv_loc_policy") == 0 else "")
+        if cmd == "gps":
+            g = await self.gps_etat()
+            if g is None:
+                return "Pas de puce GPS détectée sur ce compagnon."
+            if len(args) != 1 or args[0].lower() not in ("oui", "non"):
+                return f"Puce GPS : {'allumée' if g['on'] else 'éteinte'}\nUsage : gps <oui|non>"
+            oui = args[0].lower() == "oui"
+            if await self._q(c.set_custom_var("gps", "1" if oui else "0")) is None:
+                return "Erreur : réglage refusé par le compagnon."
+            return "Puce GPS allumée : elle cherche les satellites (plusieurs minutes parfois)." if oui else \
+                "Puce GPS éteinte."
+        if cmd == "partage":
+            cur = (mc.self_info or {}).get("adv_loc_policy")
+            if len(args) != 1 or args[0].lower() not in ("oui", "non"):
+                return ("Position dans les annonces : " + ("?" if cur is None else "oui" if cur else "non")
+                        + "\nUsage : partage <oui|non>")
+            oui = args[0].lower() == "oui"
+            if cur is None or bool(cur) != oui:
+                r = await self._q(c.set_advert_loc_policy(1 if oui else 0))
+                if r is None:
+                    return "Erreur : réglage refusé par le compagnon."
+                await self._q(c.send_appstart())
+            return "La position est maintenant dans tes annonces." if oui else \
+                "La position n'est plus dans tes annonces."
         if cmd == "contacts":
             n = int(args[0]) if args and args[0].isdigit() else 20
             r = await self._q(c.get_contacts(), timeout=30)
@@ -4118,6 +4170,8 @@ class App:
                 if now - self._esc_ferme < 0.7:    # une fenêtre vient de se fermer : même geste, on s'arrête là
                     return
                 top = self._secondaire_du_dessus() or self.root
+            else:                              # boîte ouverte depuis cette fenêtre, sans avoir pris le clavier :
+                top = self._boite_de(top) or top       # c'est elle qu'on ferme, pas la fenêtre derrière
             if top is self.root:
                 self.root.iconify()            # on_unmap : ferme ou réduit les autres, range près de l'horloge
             elif top.overrideredirect():       # bulle d'aide, liste de suggestions
@@ -4135,6 +4189,17 @@ class App:
                 self._esc[1] = self._esc_ferme = time.time()     # après la fermeture (elle peut être lente)
         except tk.TclError:
             pass
+
+    def _boite_de(self, top):
+        """Boîte visible ouverte depuis la fenêtre `top` (la plus en avant s'il y en a plusieurs), ou None."""
+        subs = [x for x in self._sous_fenetres(top) if x.winfo_viewable() and not x.overrideredirect()]
+        if len(subs) < 2:
+            return subs[0] if subs else None
+        try:
+            pile = [str(x) for x in self.root.tk.splitlist(self.root.tk.call("wm", "stackorder", "."))]
+            return max(subs, key=lambda x: pile.index(str(x)) if str(x) in pile else -1)
+        except tk.TclError:
+            return subs[-1]
 
     def _secondaire_du_dessus(self):
         """Fenêtre secondaire visible la plus en avant, ou None (bulles d'aide ignorées)."""
@@ -5320,7 +5385,7 @@ class App:
     def _names_sync(self):
         """Noms de canaux et de régions, modèles de région et de configuration, ensemble."""
         n, nr = sync_common_names(), sync_common_regions()
-        nm, nc = sync_modeles_communs(), sync_config_communs()
+        nm, nc, nk = sync_modeles_communs(), sync_config_communs(), sync_canaux_communs()
         if n:
             sc = self.worker.scan
             if sc.reload_names_if_changed():
@@ -5335,6 +5400,8 @@ class App:
                 res += f" · modèles de région : {nm}"
             if nc is not None:
                 res += f" · modèles de configuration : {nc}"
+            if nk is not None:
+                res += f" · modèles de canaux : {nk}"
         res = f"{datetime.datetime.now():%d/%m/%Y %H:%M} — {res}"
         self.cfg["canaux_communs_dernier"] = res
         save_config(self.cfg)

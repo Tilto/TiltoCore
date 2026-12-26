@@ -1,0 +1,37 @@
+{
+ "_info": "Modèles de canaux et contacts proposés par TiltoCore (Mon compagnon > Configuration…). Ce fichier est public et remplacé par la version du dépôt GitHub : n'y mets PAS de clé de canal privé. Tes modèles à toi vont dans modeles_canaux_perso.json. Lignes : « canal #nom », « canal Nom <clé 32 hex> », « compagnon Nom <clé publique 64 hex> », de même pour répéteur, room et capteur.",
+ "modeles": {
+  "Liège": [
+   "canal #bemesh",
+   "canal #befr",
+   "canal #belgique",
+   "canal #wallonie-fr",
+   "canal #liege",
+   "canal #todayinliege",
+   "canal #test"
+  ],
+  "Bruxelles": [
+   "canal #bemesh",
+   "canal #befr",
+   "canal #belgique",
+   "canal #bruxelles",
+   "canal #test"
+  ],
+  "Hainaut": [
+   "canal #bemesh",
+   "canal #befr",
+   "canal #belgique",
+   "canal #wallonie-fr",
+   "canal #hainaut",
+   "canal #test"
+  ],
+  "tchiniss.net": [
+   "canal #tchinissnet",
+   "canal #lghs",
+   "canal #liege",
+   "canal #todayinliege",
+   "canal #bemesh",
+   "canal #wallonie-fr"
+  ]
+ }
+}

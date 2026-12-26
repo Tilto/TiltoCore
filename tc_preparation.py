@@ -6,7 +6,7 @@ BOOT + RESET), flashe, puis configure le module : il est prêt à l'emploi.
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) et des autres modules (tc_firmware, tc_repeteur…) y sont
 reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.4 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.5 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -427,11 +427,12 @@ def _perso_config_raw():
 
 
 def config_model_dialog(app, parent, select, ctype, region_labels, on_use, wkey=("modele_config", "preparation"),
-                        apply_label="Utiliser cette configuration"):
+                        apply_label="Utiliser cette configuration", canaux=None):
     """Boîte « Modèle de configuration » (même principe que « Modèle de région ») : choisir, modifier les
     commandes et le modèle de région associé, enregistrer comme modèle perso, supprimer ;
     le bouton `apply_label` appelle on_use(libellé, commandes, libellé du modèle de région ou « Aucun »).
-    Utilisée par « Préparer un module » et par l'administration d'un répéteur."""
+    canaux : modèle « Canaux et contacts » proposé (None = pas de choix) ; le choisi est alors le 4e argument.
+    Utilisée par « Préparer un module », l'administration d'un répéteur et « Mon compagnon »."""
     if reuse_window(app, wkey):
         return
     d = tk.Toplevel(parent)
@@ -463,14 +464,31 @@ def config_model_dialog(app, parent, select, ctype, region_labels, on_use, wkey=
     regvar = tk.StringVar()
     ttk.Combobox(rf, textvariable=regvar, state="readonly", width=34,
                  values=["Aucun"] + list(region_labels)).pack(side="left", padx=4)
+    canvar = tk.StringVar(value="Aucun")
+    if canaux is not None:
+        kf = ttk.Frame(f)
+        kf.pack(fill="x")
+        ttk.Label(kf, text="Canaux et contacts :").pack(side="left")
+        ccb = ttk.Combobox(kf, textvariable=canvar, state="readonly", width=30)
+        ccb.pack(side="left", padx=4)
+
+        def canaux_liste(sel):
+            names = ["Aucun"] + list(modeles_canaux())
+            ccb.configure(values=names)
+            canvar.set(sel if sel in names else "Aucun")
+        ttk.Button(kf, text="Voir / modifier…", command=lambda: canaux_model_dialog(
+            app, d, canvar.get(), canaux_liste)).pack(side="left", padx=4)
+        canaux_liste(canaux)
     st = {"mods": {}, "cur": None}
 
     def load_list(sel=None):
         mods = modeles_config()
         st["mods"] = mods
         names = [n for n, m in mods.items() if conf_type(m) == ctype]
+        first = names[0] if names else "Aucun"
+        names = ["Aucun"] + names
         cb.configure(values=names)
-        lab = sel if sel in names else (select if select in names else (names[0] if names else None))
+        lab = sel if sel in names else (select if select in names else first)
         if lab:
             var.set(lab)
             show(lab)
@@ -484,7 +502,8 @@ def config_model_dialog(app, parent, select, ctype, region_labels, on_use, wkey=
         regvar.set(next((x for x in region_labels if x in (reg, reg + " (perso)")), "Aucun"))
         st["shown"] = (text_cmds(), regvar.get())
         perso = lab.endswith(" (perso)")
-        kind.configure(text="Modèle perso (modeles_config_perso.json) : jamais remplacé." if perso else
+        kind.configure(text="Aucune commande de configuration envoyée." if lab == "Aucun" else
+                       "Modèle perso (modeles_config_perso.json) : jamais remplacé." if perso else
                        "Modèle commun (GitHub) : une nouvelle version publiée le remplace.")
         btn_del.configure(state="normal" if perso else "disabled")
 
@@ -531,7 +550,7 @@ def config_model_dialog(app, parent, select, ctype, region_labels, on_use, wkey=
             return
         orig = st["mods"].get(lab) or {}
         changed = cmds != [str(c) for c in orig.get("commandes") or []] or region_name() != (orig.get("region") or "")
-        if changed:
+        if changed and lab != "Aucun":
             if lab.endswith(" (perso)"):
                 lab = save_perso(name=lab[:-8]) or lab
             elif messagebox.askyesno("TiltoCore", f"Tu as modifié le modèle commun « {lab} ».\n\n"
@@ -539,9 +558,12 @@ def config_model_dialog(app, parent, select, ctype, region_labels, on_use, wkey=
                 lab = save_perso()
                 if lab is None:
                     return
-        reg = regvar.get()
+        reg, can = regvar.get(), canvar.get()
         d.destroy()
-        on_use(lab, cmds, reg)
+        if canaux is None:
+            on_use(lab, cmds, reg)
+        else:
+            on_use(lab, cmds, reg, can)
 
     bf = ttk.Frame(f)
     bf.pack(fill="x", pady=(8, 0))
@@ -554,6 +576,7 @@ def config_model_dialog(app, parent, select, ctype, region_labels, on_use, wkey=
     load_list()
     d.esc_dirty = lambda: (text_cmds(), regvar.get()) != st.get("shown")
     d.grab_set()
+    d.focus_force()                            # sinon le clavier (Échap…) reste dans la fenêtre d'avant
 
 
 def _num(v):
@@ -1129,6 +1152,8 @@ class PrepareWindow:
         Renvoie True si le modèle a changé."""
         ct = role_conf_type(self.role_def())
         cur = self.conf.get()
+        if self.conf_manuel and cur == "Aucun":
+            return False
         bande = self.bande_module()[0]
         if bande is None and self.role_def()[4] == "ble" and self.app.connected and self.app.worker.mc:
             # Bluetooth : le module à régler est le compagnon connecté, sa fréquence est connue

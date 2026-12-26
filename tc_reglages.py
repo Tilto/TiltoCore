@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.4 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.11.5 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -316,9 +316,9 @@ class SettingsWindow:
                    command=lambda: app.names_sync_now(sync_lbl)).grid(row=2, column=0, sticky="w", pady=(6, 2))
         ttk.Label(fd, foreground="#777", wraplength=600, justify="left", text=(
             "Fichiers noms_canaux.json et noms_regions.json : les noms qui manquent sont ajoutés, tes noms ne sont "
-            "jamais retirés ; les canaux inconnus sont réessayés avec les nouveaux noms. modeles_region.json et "
-            "modeles_config.json : remplacés par la version de GitHub (tes modèles perso sont dans "
-            "modeles_region_perso.json et modeles_config_perso.json, jamais touchés).")).grid(row=3, column=0, columnspan=2, sticky="w")
+            "jamais retirés ; les canaux inconnus sont réessayés avec les nouveaux noms. modeles_region.json, "
+            "modeles_config.json et modeles_canaux.json : remplacés par la version de GitHub (tes modèles perso sont dans "
+            "modeles_region_perso.json, modeles_config_perso.json et modeles_canaux_perso.json, jamais touchés).")).grid(row=3, column=0, columnspan=2, sticky="w")
         lp = os.path.join(APP_DIR, "localites.json.gz")
         ttk.Label(fd, text="Table des localités :").grid(row=4, column=0, sticky="w", pady=(10, 3))
         loc_lbl = ttk.Label(fd, foreground="#555", text=(

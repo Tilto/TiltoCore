@@ -1,4 +1,12 @@
-TiltoCore 1.11.4 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.11.5 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+
+NOUVEAUTES 1.11.5 : Mon compagnon : bouton "Configuration..." qui envoie un modele (radio,
+  puissance, region, hash) et des canaux et contacts : modeles Liege, Bruxelles, Hainaut,
+  tchiniss.net (modeles_canaux.json, synchronise avec GitHub), ou les tiens, composes depuis tes
+  compagnons. Rien n'est efface. "Aucun" possible partout. Position : bouton "partager position"
+  (MeshCore ne la met pas d'origine dans les annonces, d'ou l'absence sur la carte), "privee" en
+  rouge sinon. Puce GPS detectee : "Utiliser..." / "Eteindre". Carte MeshCore : raison claire si
+  la position manque. Echap ferme la boite ouverte, plus la fenetre derriere.
 
 NOUVEAUTES 1.11.4 : Firmware : la carte T-Beam n'est plus confondue avec la T-Echo (mauvais
   firmware propose) ; SX1276 ou SX1262 choisi d'apres la puissance maximale du module.
@@ -977,6 +985,18 @@ MON COMPAGNON (bouton "Mon compagnon...")
 - Informations du module connecte : nom, type, ID, firmware et modele, batterie (tension
   et % estime pour un accu LiPo), stockage, radio, position, region, uptime, mesures radio,
   paquets, heure du noeud (ecart avec le PC), capteurs. Bouton "Actualiser".
+- Bouton "Configuration..." (fenetre Mon compagnon, et fiche du compagnon actif) : envoie un
+  modele de configuration (type compagnon : radio, tx, region, hash), propose selon la bande
+  du compagnon ; la confirmation montre les valeurs actuelles. Nom, cle, contacts et canaux ne
+  changent pas. La puissance est limitee au maximum du compagnon.
+  "Canaux et contacts" (meme boite) : modele de canaux # (cle calculee), de canaux prives (nom +
+  cle) et de contacts (nom + cle publique) a ajouter au compagnon : Liege, Bruxelles, Hainaut,
+  tchiniss.net, ou les tiens. Rien n'est jamais efface ; ce qui existe deja est ignore. "Voir /
+  modifier..." : le contenu, et "Ajouter depuis mon compagnon..." pour composer un modele avec
+  tes canaux et contacts actuels (recherche, cases a cocher ; "Rechercher sur les autres
+  compagnons" ajoute, en bleu, ceux de tes autres profils, s'il y en a, sans leurs canaux prives). Fichiers : modeles_canaux.json (commun, PUBLIC : pas de cle de
+  canal prive) et modeles_canaux_perso.json (a toi, reste sur ce PC). "Aucun" dans une liste : rien
+  n'est envoye pour cette partie.
 - Bouton "Firmware..." (fenetre Mon compagnon) : compare le firmware du module a la derniere
   version compagnon officielle de MeshCore (GitHub meshcore-dev/MeshCore) et l'installe :
   * la carte est choisie d'apres le modele annonce par le module (a verifier, liste
@@ -1012,6 +1032,12 @@ MON COMPAGNON (bouton "Mon compagnon...")
   lien "Carte MeshCore" figure sur la ligne Position des fiches d'info des autres noeuds
   (repeteurs, compagnons...) des que leur cle publique complete est connue. Dans ces fiches,
   chaque bouton et lien a une bulle d'aide (survol) qui explique a quoi il sert.
+- Puce GPS (T-Beam...) : si le firmware en a detecte une au demarrage, ligne "Puce GPS" avec
+  "Utiliser..." / "Eteindre" (ou commande gps oui / gps non). TiltoCore relit ensuite toutes les
+  30 s et annonce la position trouvee.
+- Position dans les annonces : MeshCore ne l'y met PAS d'origine sur un compagnon, il est alors
+  absent des cartes ("privee" en rouge). Bouton "partager position", ou commande
+  partage oui / partage non. "position du PC" l'active aussi, avec sa confirmation.
 - Bouton "position du PC" (console) : position du PC (service de localisation) -> apres
   confirmation, enregistree dans le module (coords), annonce flood, puis mise a jour de la
   carte MeshCore si la publication est cochee (onglet Partage). Pour une autre position :
