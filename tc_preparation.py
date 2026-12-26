@@ -6,7 +6,7 @@ BOOT + RESET), flashe, puis configure le module : il est prêt à l'emploi.
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) et des autres modules (tc_firmware, tc_repeteur…) y sont
 reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.2 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.3 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -182,6 +182,8 @@ def probe_cli(port):
     s = serial.Serial()
     s.port, s.baudrate, s.timeout = port, 115200, 0.2
     s.dtr = s.rts = False             # ESP32 (USB natif / pont série) : ouvrir le port sans le redémarrer
+    if any(x["port"] == port and x["vid"] == 0x2FE3 for x in usb_ports()):
+        s.dtr = True                  # ZephCore (USB de Zephyr) : il attend ce signal du PC
     s.open()
     with s:
         time.sleep(0.3)
@@ -203,7 +205,7 @@ def probe_cli(port):
                        ("tx", "get tx"), ("publique", "get public.key"), ("lat", "get lat"), ("lon", "get lon"),
                        ("bootloader", "get bootloader.ver")):
             v = cli_reply(cli_send(s, cmd))
-            info[k] = "" if re.search(r"err|unknown|invalid|not supported", v, re.I) else v.lstrip("> ").strip()
+            info[k] = "" if _refus(v) else v.lstrip("> ").strip()
         reg = {}
         for k in CONFIG_KEYS:
             v = _get_value(s, k)
@@ -634,7 +636,7 @@ def config_ecarts(cmds, det):
 
 def _get_value(s, key):
     v = cli_reply(cli_send(s, f"get {key}", 1.0))
-    if not v or re.search(r"err|unknown|invalid|not supported", v, re.I):
+    if not v or _refus(v):                       # seul le début compte : un nom peut contenir « err » (Ferrières)
         return None
     return v.lstrip(">").strip()
 
@@ -670,9 +672,10 @@ def store_backup(bk):
     """Clé privée -> cles_privees.json (brouillée) ; le reste -> modules_sauvegardes/<nom>_<date>.json."""
     nom = bk["reglages"].get("name", "") or "module"
     if bk.get("publique"):
-        keys = priv_keys_load()
-        keys[bk["publique"]] = dict(keys.get(bk["publique"]) or {}, prive=bk["prive"], nom=nom)
-        priv_keys_save(keys)
+        try:
+            priv_key_garder(bk["publique"], bk["prive"], nom)
+        except ValueError as e:                  # la clé est aussi dans la sauvegarde ci-dessous
+            log.warning("Sauvegarde du module : %s", e)
     os.makedirs(BACKUP_DIR, exist_ok=True)
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", nom)
     path = os.path.join(BACKUP_DIR, f"{safe}_{datetime.datetime.now():%Y%m%d-%H%M%S}.json")
@@ -796,6 +799,15 @@ class PrepareWindow:
         self.btn_bl.grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
         Tooltip(self.btn_fiche, "Ouvre la fiche du module dans TiltoCore (voisins, position, régions, lien contact, "
                                 "configuration admin, firmware…).")
+        bx = ttk.Frame(fa)
+        bx.grid(row=7, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        self.btn_marque = ttk.Button(bx, text="Changer de firmware…", command=lambda: ChangerFirmware(self), state="disabled")
+        self.btn_marque.pack(side="left")
+        Tooltip(self.btn_marque, "Répéteur branché en USB : passe de MeshCore officiel à ZephCore, ou l'inverse, en gardant sa "
+                                 "clé et un maximum de réglages.")
+        self.btn_extr = ttk.Button(bx, text="Modules extraits…", command=lambda: ExtraitsWindow.open(self.app, self))
+        self.btn_extr.pack(side="left", padx=(6, 0))
+        Tooltip(self.btn_extr, "Configurations de répéteurs gardées sur ce PC : en lire une, ou la remettre dans un module.")
         self.btn_zeph = ttk.Button(fa, text="Mettre à jour ZephCore…", command=self.maj_zeph)
         Tooltip(self.btn_zeph, "Installe la dernière version de ZephCore (firmware non officiel déjà présent sur ce module) "
                                "en gardant ses réglages.")
@@ -1476,6 +1488,10 @@ class PrepareWindow:
         self.update_ui()
         return self.local is not None
 
+    def autre_marque(self):
+        """Avertissement si le fichier local et le module détecté sont l'un MeshCore, l'autre ZephCore ; sinon ""."""
+        return fw_local_marque(self.local, self.zeph(), (self.det.get("firmware") or "").startswith("MeshCore"))
+
     def show_local(self):
         """Ligne « Sélectionner le fichier… », visible seulement pour « -- Fichier local -- »."""
         if not self.is_local():
@@ -1483,7 +1499,9 @@ class PrepareWindow:
             return
         self.locf.grid()
         if self.local:
-            txt, col = f"{self.local['nom']}   ({self.local['puce']}, {FW_FORMES[self.local['forme']]})", "#1a5fb4"
+            txt = (f"{self.local['nom']}   ({self.local['marque'] or 'marque inconnue'}, {self.local['puce']}, "
+                   f"{FW_FORMES[self.local['forme']]})")
+            col = "#c05000" if self.autre_marque() else "#1a5fb4"
         elif self.local_err:
             txt, col = f"✖ {self.local_err}", "#c00000"
         else:
@@ -1806,6 +1824,12 @@ class PrepareWindow:
                 lb.configure(text=an.get(k, "—"))
             self.lbl_bilan.configure(text=" ".join(msgs), foreground=col)
             self.btn_fiche.configure(state="normal" if d.get("publique") or d.get("nom") else "disabled")
+            rep = self.det_is_cli() and "repeat" in (d.get("role") or "").lower() and d.get("famille") in ("nrf52", "esp32", "?")
+            self.btn_marque.configure(state="normal" if rep and d.get("port") and not self.busy else "disabled",
+                                      text="Passer à MeshCore officiel…" if zeph else "Passer à ZephCore…" if rep else
+                                      "Changer de firmware…")
+            if (self.app.__dict__.get("extraits_win") or None) is not None:
+                self.app.extraits_win.refresh()
             if zeph:
                 self.btn_zeph.grid(row=6, column=2, columnspan=2, sticky="w", pady=(6, 0))
             else:
@@ -2076,10 +2100,12 @@ class PrepareWindow:
         if self.is_local():
             warn = fw_local_alertes(self.local, self.det.get("carte") or "modèle inconnu", self.det.get("famille"),
                                     (self.det.get("firmware") or "").startswith("MeshCore"), self.role.get())
+            warn += self.autre_marque()
         elif self.det.get("carte") and not fw_guess_board(self.det["carte"], {board: 1},
                                                                 self.det.get("tx_max")):
             warn = f"\n\nATTENTION : le module annonce « {self.det['carte']} », pas « {board} »."
-        if self.zeph() and self.fw_effective() and not self.is_local() and kind == "esp32" \
+        if self.zeph() and self.fw_effective() and kind == "esp32" \
+                and not (self.is_local() and self.local["marque"] == "ZephCore") \
                 and (self.mode.get() == "maj" or not self.erase.get()):
             messagebox.showwarning("TiltoCore", ZEPH_ESP32, parent=self.win)
             return
@@ -2364,7 +2390,7 @@ class PrepareWindow:
                 shown = "password ••••" if c.startswith("password ") else \
                     "set prv.key ••••" if c.startswith("set prv.key") else c
                 rep = cli_reply(cli_send(s, c, 1.5))
-                good = bool(rep) and not re.search(r"err|unknown|invalid", rep, re.I)
+                good = not _refus(rep)
                 if c.startswith("set prv.key"):
                     want = (backup or {}).get("publique", "")
                     good = good and (not want or want[:16] in rep.lower())
@@ -2448,6 +2474,16 @@ class PrepareWindow:
                         log.exception("Canaux et contacts par l'USB")
                         self.say(f"  canaux et contacts : échec ({e or 'pas de réponse'})\n", "err")
                 try:
+                    r = await c.export_private_key()
+                    prv = (r.payload or {}).get("private_key") if r is not None and r.type == EventType.PRIVATE_KEY else None
+                    if not prv:
+                        raise RuntimeError("ce firmware ne la donne pas")
+                    priv_key_garder((mc.self_info or {}).get("public_key") or "", bytes(prv).hex(), p["name"], 1)
+                    self.say("Clé privée du compagnon gardée sur ce PC.\n", "ok")
+                except Exception as e:
+                    log.warning("Clé privée du compagnon pas gardée : %s", e)
+                    self.say(f"Clé privée du compagnon pas gardée : {e or 'pas de réponse'}\n", "warn")
+                try:
                     await c.reboot()
                 except Exception:
                     pass
@@ -2505,6 +2541,7 @@ class PrepareWindow:
                     self.say(f"{n_ok}/{n} réglages remis.\n", "ok" if n_ok == n else "warn")
                 else:
                     self.clock_cli(port)
+                garder_module_usb(self, port)
             ok = True
         except Exception as e:
             log.exception("Préparation du module")
@@ -2697,6 +2734,7 @@ class PrepareWindow:
                 if conf == "cli":
                     n_ok, n = self.send_cli(port, cmds, None)
                     self.say(f"{n_ok}/{n} réglages acceptés.\n", "ok" if n_ok == n else "warn")
+                    garder_module_usb(self, port)
                 else:
                     self.config_usb_companion(port, p)
                 ok = True

@@ -1,5 +1,20 @@
-TiltoCore 1.12.2 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.12.3 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
 Site du projet : https://wiki.liegehacker.space/books/developpements/page/client-meshcore-tiltocore
+
+NOUVEAUTES 1.12.3 : Repeteurs : passer du firmware MeshCore officiel a ZephCore, ou l'inverse,
+  en USB ("Preparer un module") : TiltoCore lit la cle et la configuration, les enregistre,
+  installe l'autre firmware, remet tout puis compare. NOUVEAU, A ESSAYER D'ABORD SUR UN REPETEUR
+  FACILE A RECUPERER. "Modules extraits..." : liste des configurations gardees (fichier
+  modules_extraits.json, sur ce PC uniquement) ; "Extraire la config" lit aussi un repeteur par
+  la radio (barre d'avancement, lectures perdues redemandees). Fichier local : marque (MeshCore
+  ou ZephCore) lue dans le fichier, avertissement si ce n'est pas celle du module. Contacts du
+  compagnon : "Supprimer le contact du compagnon..." ; les repeteurs sans message ne sont plus
+  dans la liste de gauche, et leur fiche montre toujours la ligne Firmware et un bouton "Ajouter
+  aux contacts du compagnon". Cle privee d'un module gardee sur ce PC apres sa preparation en
+  USB (le noeud n'est publie sur la carte que si tu le coches dans sa fiche), et bouton "Lire
+  dans le compagnon" pour la sienne. Administration : deux commandes parties dans la meme
+  seconde ne se perdent plus. Linux : bouton coupe dans la fenetre Firmware. Reglages > A propos
+  : lien vers la page du logiciel.
 
 NOUVEAUTES 1.12.2 : Connexion : apres une coupure, 6 essais toutes les 5 s puis un par minute ; le
   journal dit si le compagnon a redemarre (batterie, cable) ou si seul le lien Bluetooth etait
@@ -885,6 +900,13 @@ VOISINS (bouton "Voisins...")
   refuse. Flash ESP32 (les deux fenetres) : la puce du module est verifiee avant d'ecrire, et un
   2e essai guide la manoeuvre BOOT + RESET. Le fichier n'est pas copie, et il est relu a chaque installation. Marche sans Internet.
   Bouton "Dossier firmware" ; un fichier officiel peut y etre copie ou efface a la main.
+- Changer de marque de firmware (repeteurs, USB) : "Passer a ZephCore..." ou "Passer a MeshCore officiel..." dans
+  "Preparer un module". Rien n'est installe si la cle privee n'a pas pu etre lue. Le mot de passe admin est a retaper (le
+  module ne le donne pas). En cas de panne apres l'installation : "Modules extraits..." > "Remettre dans le module
+  branche...". Sur un ESP32, la memoire est entierement effacee avant. Les compagnons ne sont pas encore pris en charge.
+- "Modules extraits..." (modules_extraits.json) : par module, cle publique, nom, type, firmware, carte, date et reglages lus.
+  La cle privee (lisible en USB seulement) est a part, dans cles_privees.json. Les mots de passe y sont seulement brouilles :
+  ne donne ces deux fichiers a personne.
 - "Preparer un module" n'affiche que ce qui concerne le role : mot de passe, modele de region et
   proprietaire pour un repeteur / room server ; "Canaux et contacts" pour un compagnon (USB ou
   Bluetooth), envoyes avec la configuration.

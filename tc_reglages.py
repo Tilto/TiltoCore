@@ -2,10 +2,13 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.2 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.3 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
+
+
+PAGE_URL = "https://wiki.liegehacker.space/books/developpements/page/client-meshcore-tiltocore"
 
 
 class SettingsWindow:
@@ -420,15 +423,19 @@ class SettingsWindow:
         pj = tk.Label(info, text=PROJET_URL, fg="#0645ad", cursor="hand2", font=(UI_FONT, 9, "underline"))
         pj.grid(row=1, column=1, sticky="w", padx=6)
         pj.bind("<Button-1>", lambda e: app.open_url(PROJET_URL))
-        ttk.Label(info, text="Licence :", foreground="#555").grid(row=2, column=0, sticky="w")
-        ttk.Label(info, text=f"{LICENCE} — © 2026").grid(row=2, column=1, sticky="w", padx=6)
+        ttk.Label(info, text="Page du logiciel :", foreground="#555").grid(row=2, column=0, sticky="w")
+        pl = tk.Label(info, text=PAGE_URL, fg="#0645ad", cursor="hand2", font=(UI_FONT, 9, "underline"))
+        pl.grid(row=2, column=1, sticky="w", padx=6)
+        pl.bind("<Button-1>", lambda e: app.open_url(PAGE_URL))
+        ttk.Label(info, text="Licence :", foreground="#555").grid(row=3, column=0, sticky="w")
+        ttk.Label(info, text=f"{LICENCE} — © 2026").grid(row=3, column=1, sticky="w", padx=6)
         lk = tk.Label(info, text=LICENCE_URL, fg="#0645ad", cursor="hand2", font=(UI_FONT, 9, "underline"))
-        lk.grid(row=3, column=1, sticky="w", padx=6)
+        lk.grid(row=4, column=1, sticky="w", padx=6)
         lk.bind("<Button-1>", lambda e: app.open_url(LICENCE_URL))
-        ttk.Label(info, text="Documentation :", foreground="#555").grid(row=4, column=0, sticky="w", pady=(4, 0))
+        ttk.Label(info, text="Documentation :", foreground="#555").grid(row=5, column=0, sticky="w", pady=(4, 0))
         doc = tk.Label(info, text="LISEZMOI.txt (ouvrir)", fg="#0645ad", cursor="hand2",
                        font=(UI_FONT, 9, "underline"))
-        doc.grid(row=4, column=1, sticky="w", padx=6, pady=(4, 0))
+        doc.grid(row=5, column=1, sticky="w", padx=6, pady=(4, 0))
         doc.bind("<Button-1>", lambda e: self.open_doc())
         ttk.Label(f, foreground="#666", justify="left", text=(
             "Tu peux partager et adapter ce programme, en citant l'auteur, sans usage\n"

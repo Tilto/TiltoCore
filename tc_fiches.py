@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.2 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.3 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -335,6 +335,44 @@ class RepeaterSendersWindow:
 class NodeInfoWindow:
     """Infos sur un nœud du réseau + lien et QR code pour l'ajouter comme contact."""
 
+    @staticmethod
+    def fw_ailleurs(n):
+        """Version de ce nœud lue avec un autre compagnon (autre profil) : la plus récente, ou {}."""
+        best, cle = {}, (n.get("cle") or "").lower()
+        for p in list_module_profiles() if cle else []:
+            if p["id"] == MODULE_INFO.get("id"):
+                continue
+            try:
+                with open(os.path.join(MODULES_DIR, p["id"], "voisins.json"), encoding="utf-8") as fh:
+                    o = (json.load(fh).get("noeuds") or {}).get(cle) or {}
+            except (OSError, ValueError):
+                continue
+            if o.get("firmware") and o.get("firmware_date", "") >= best.get("firmware_date", ""):
+                best = o
+        return best
+
+    @staticmethod
+    def fw_texte(n):
+        if not n.get("firmware"):
+            n = NodeInfoWindow.fw_ailleurs(n)
+        if not n.get("firmware"):
+            return "pas encore lu (Configuration (admin)… > Version)"
+        return fw_label(n["firmware"]) + (
+            "  (d'après son annonce radio)" if n.get("firmware_src") == "annonce" else
+            f"  (lu le {date_fr(n['firmware_date'])})" if n.get("firmware_date") else "")
+
+    def maj_firmware(self, n):
+        """Fiche ouverte : change seulement la ligne « Firmware » (une note en cours de frappe n'est pas perdue)."""
+        try:
+            left, i, lb = self.fw_cell
+            if not left.winfo_exists():
+                return
+            lb.destroy()
+            self.fw_cell[2] = SelLabel(left, text=self.fw_texte(n), wraplength=460)
+            self.fw_cell[2].grid(row=i, column=1, sticky="nw", padx=6, pady=1)
+        except tk.TclError:
+            pass
+
     def lieu_row(self, left, r, app, name, n, nodes, direct):
         """Ligne « Localité » : d'après le nom (PAYS-CODE-…) et/ou la position GPS, sans service externe."""
         ref = reference_position(app, nodes, direct)[0]
@@ -375,10 +413,32 @@ class NodeInfoWindow:
             fix.pack(side="left", padx=(8, 0), anchor="n")
             fix.bind("<Button-1>", lambda e, k=dn[0]: self.fix_lieu(app, k, dn[1] or ""))
 
+    def ajouter_contact(self, app, info):
+        """Ajoute ce nœud aux contacts du compagnon connecté."""
+        self.btn_ct.configure(state="disabled")
+        self.lbl_ct.configure(text="ajout…", foreground="#777")
+
+        def done(fu):
+            try:
+                txt, err = fu.result(), None
+            except Exception as e:
+                txt, err = "", str(e) or "pas de réponse du compagnon"
+
+            def show():
+                try:
+                    self.lbl_ct.configure(text=f"✖ {err}" if err else f"✔ {txt}", foreground="#c00000" if err else "#1a7f37")
+                    self.btn_ct.configure(state="normal" if err else "disabled")
+                except tk.TclError:              # fiche fermée entre-temps
+                    pass
+            app.ui_queue.put(("call", {"fn": show}))
+        app.worker.submit(app.worker.add_contact_link(info)).add_done_callback(done)
+
     def priv_ui(self, key):
-        has = key.lower() in priv_keys_load()
+        ent = priv_keys_load().get(key.lower())
+        has = ent is not None
         self.btn_priv.configure(text="Modifier la clé privée…" if has else "Ajouter la clé privée…")
-        self.lbl_priv.configure(text="clé privée enregistrée (publication sur la carte)" if has else "")
+        self.lbl_priv.configure(text="" if not has else "clé privée gardée (nœud pas publié sur la carte)" if ent.get("auto")
+                                else "clé privée enregistrée (publication sur la carte)")
 
     def edit_priv(self, app, key, name):
         """Clé privée de ce nœud (le mien) : vérifiée (elle doit donner cette clé publique), gardée dans
@@ -402,6 +462,8 @@ class NodeInfoWindow:
         sv = tk.BooleanVar(value=False)
         ttk.Checkbutton(fr, text="Afficher", variable=sv,
                         command=lambda: ent.configure(show="" if sv.get() else "•")).pack(anchor="w")
+        pub_v = tk.BooleanVar(value=not (d.get(key) or {}).get("auto"))
+        ttk.Checkbutton(fr, text="Publier ce nœud sur la carte publique MeshCore", variable=pub_v).pack(anchor="w")
         msg = ttk.Label(fr, text="", foreground="#c00000", wraplength=520)
         msg.pack(anchor="w", pady=(4, 0))
         b = ttk.Frame(fr)
@@ -412,14 +474,14 @@ class NodeInfoWindow:
             try:
                 pub = ed_expand(v)[2].hex()
             except ValueError as e:
-                msg.configure(text=str(e))
+                msg.configure(text=str(e), foreground="#c00000")
                 return
             if pub != key:
-                msg.configure(text=f"Cette clé privée correspond à la clé publique {pub[:12]}…, pas à celle de ce "
+                msg.configure(foreground="#c00000", text=f"Cette clé privée correspond à la clé publique {pub[:12]}…, pas à celle de ce "
                                    f"nœud ({key[:12]}…).")
                 return
             d2 = priv_keys_load()
-            d2[key] = {"prive": v, "nom": name}
+            d2[key] = {"prive": v, "nom": name, **({} if pub_v.get() else {"auto": True})}
             priv_keys_save(d2)
             log.info("Clé privée enregistrée pour %s", name)
             dlg.destroy()
@@ -432,12 +494,42 @@ class NodeInfoWindow:
                 priv_keys_save(d2)
                 dlg.destroy()
                 self.priv_ui(key)
+        def lire():
+            """Compagnon connecté : sa clé est lue par la liaison en cours et mise dans le champ."""
+            wk = app.worker
+            btn_lire.configure(state="disabled")
+
+            async def seq():
+                try:
+                    r = await asyncio.wait_for(wk.mc.commands.export_private_key(), timeout=10)
+                    prv = (r.payload or {}).get("private_key") if r is not None and r.type == EventType.PRIVATE_KEY else None
+                    v, err = (bytes(prv).hex(), "") if prv else ("", "Ce firmware ne donne pas sa clé privée.")
+                except Exception as e:
+                    v, err = "", f"Lecture impossible : {e or 'pas de réponse'}"
+
+                def fini():
+                    try:
+                        btn_lire.configure(state="normal")
+                        if v:
+                            ent.delete(0, "end")
+                            ent.insert(0, v)
+                        msg.configure(text=err or "Clé lue : clique « Enregistrer ».",
+                                      foreground="#c00000" if err else "#2e7d32")
+                    except tk.TclError:          # boîte fermée entre-temps
+                        pass
+                app.ui_queue.put(("call", {"fn": fini}))
+            wk.submit(seq())
+
         ttk.Button(b, text="Enregistrer", command=ok).pack(side="left")
+        mc = app.worker.mc if app.connected else None
+        if mc is not None and str((mc.self_info or {}).get("public_key") or "").lower() == key:
+            btn_lire = ttk.Button(b, text="Lire dans le compagnon", command=lire)
+            btn_lire.pack(side="left", padx=4)
         if key in d:
             ttk.Button(b, text="Supprimer", command=delete).pack(side="left", padx=4)
         ttk.Button(b, text="Annuler", command=dlg.destroy).pack(side="left", padx=4)
-        saved = ent.get()
-        dlg.esc_dirty = lambda: ent.get() != saved
+        saved = (ent.get(), pub_v.get())
+        dlg.esc_dirty = lambda: (ent.get(), pub_v.get()) != saved
         ent.focus_set()
 
     def fix_lieu(self, app, key, cur):
@@ -544,10 +636,8 @@ class NodeInfoWindow:
                                           f"{fmt(round(moy, 1) if moy is not None else None, ' dB')} ({src})"))
         else:
             rows.append(("Voisin direct", "non observé"))
-        if n.get("firmware"):
-            rows.append(("Firmware", fw_label(n["firmware"]) + ("  (d'après son annonce radio)"
-                         if n.get("firmware_src") == "annonce" else f"  (lu le {date_fr(n['firmware_date'])})"
-                         if n.get("firmware_date") else "")))
+        if n.get("firmware") or typ in (2, 3):
+            rows.append(("Firmware", self.fw_texte(n)))
         if n.get("proprio") is not None and "proprio_date" in n:
             rows.append(("Propriétaire", (" / ".join(x for x in str(n["proprio"]).splitlines() if x.strip())
                                           or "(vide)") + f"  (lu le {date_fr(n['proprio_date'])})"))
@@ -581,7 +671,11 @@ class NodeInfoWindow:
                 e.configure(state="readonly")
                 e.grid(row=i, column=1, sticky="w", padx=6, pady=1)
             else:
-                SelLabel(left, text=v, wraplength=460).grid(row=i, column=1, sticky="nw", padx=6, pady=1)
+                lb = SelLabel(left, text=v, wraplength=460)
+                lb.grid(row=i, column=1, sticky="nw", padx=6, pady=1)
+                if k == "Firmware" and key:              # mis à jour en direct (bouton « Version », annonce…)
+                    self.fw_cell = [left, i, lb]
+                    app.__dict__.setdefault("fiches_fw", {})[key.lower()] = self
         r = len(rows)
         # ---- note libre (commentaire, adresse, contact…)
         ident = direct_id or (node_id if node_id and not node_id.startswith("nom:") else None) or name
@@ -723,6 +817,23 @@ class NodeInfoWindow:
                 bb = ttk.Button(cbf, text="Message privé…", command=lambda: app.open_private(key, name))
                 bb.pack(side="left", padx=(6, 0))
                 Tooltip(bb, "Ouvre une conversation privée (chiffrée) avec ce nœud.")
+        if key and not is_mine and app.connected and app.worker.contact_connu(key):
+            cf = ttk.Frame(left)
+            cf.grid(row=r + 4, column=1, sticky="w", padx=6, pady=(4, 1))
+            bb = ttk.Button(cf, text="Supprimer des contacts…", command=lambda: app.suppr_contact(
+                key, name, w, lambda: w.winfo_exists() and w.destroy()))
+            bb.pack(side="left")
+            Tooltip(bb, "Enlève ce nœud des contacts enregistrés dans ton compagnon.")
+        elif key and len(key) == 64 and typ in (1, 2, 3, 4) and not is_mine and app.connected:
+            cf = ttk.Frame(left)
+            cf.grid(row=r + 4, column=1, sticky="w", padx=6, pady=(4, 1))
+            nd = app.worker.nb.snapshot()[0].get(key) or {}
+            self.btn_ct = ttk.Button(cf, text="Ajouter aux contacts du compagnon", command=lambda: self.ajouter_contact(app, {
+                "key": key, "name": nd.get("nom") or name, "type": typ, "lat": nd.get("lat"), "lon": nd.get("lon")}))
+            self.btn_ct.pack(side="left")
+            Tooltip(self.btn_ct, "Enregistre ce nœud dans les contacts de ton compagnon.")
+            self.lbl_ct = ttk.Label(cf)
+            self.lbl_ct.pack(side="left", padx=6)
         if key and len(key) == 64:             # clé privée de MES nœuds (publication sur la carte)
             pk = ttk.Frame(left)
             pk.grid(row=r + 3, column=1, sticky="w", padx=6, pady=(4, 1))

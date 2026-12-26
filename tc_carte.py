@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.2 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.3 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -112,6 +112,29 @@ def priv_keys_save(d):
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(disk, fh, indent=1)
     os.replace(tmp, PRIV_FILE)
+
+
+def priv_key_garder(pub, prive, nom="", typ=None):
+    """Garde la clé privée lue en USB sur un module (vérifiée). Un nouveau nœud est marqué "auto" : clé gardée, mais nœud pas
+    publié sur la carte tant que ce n'est pas demandé dans sa fiche. Une clé déjà enregistrée garde son choix."""
+    pub, prive = pub.lower(), prive.lower()
+    if ed_expand(prive)[2].hex() != pub:
+        raise ValueError("la clé privée lue ne correspond pas à la clé publique du module")
+    d = priv_keys_load()
+    if not d and os.path.exists(PRIV_FILE) and os.path.getsize(PRIV_FILE) > 4:
+        raise ValueError("cles_privees.json est illisible : clé pas ajoutée, pour ne pas écraser les autres")
+    e = dict(d.get(pub) or {"auto": True}, prive=prive)
+    if nom or not e.get("nom"):
+        e["nom"] = nom or "module"
+    if typ:
+        e["type"] = typ
+    d[pub] = e
+    priv_keys_save(d)
+
+
+def priv_keys_carte():
+    """Clés privées des nœuds à publier sur la carte (pas celles gardées automatiquement)."""
+    return {k: v for k, v in priv_keys_load().items() if not v.get("auto")}
 
 
 def make_advert(priv_hex, name, typ, lat=None, lon=None, ts=None):

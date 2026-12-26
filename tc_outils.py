@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.2 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.3 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -20,6 +20,9 @@ class ToolsWindow:
          "Module neuf ou à recycler branché en USB : détection, choix du rôle, du firmware et de la "
          "configuration, installation guidée (double RESET…) : le module est prêt à l'emploi.",
          lambda app: open_prepare(app)),
+        ("Module", "Modules extraits…",
+         "Clé, nom, firmware et réglages des répéteurs lus en USB ou par la radio, gardés sur ce PC pour les "
+         "remettre dans un module.", lambda app: ExtraitsWindow.open(app)),
     ]
 
     def __init__(self, app):

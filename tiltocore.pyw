@@ -112,7 +112,7 @@ except Exception:
 from meshcore import MeshCore, EventType
 # modules séparés (même dossier) : voir aussi tc_commun.relier_modules en fin de fichier
 import tc_commun  # noqa: E402
-from tc_carte import (priv_keys_load, map_upload, map_node, make_advert, sync_map_keys,  # noqa: E402
+from tc_carte import (priv_keys_load, priv_key_garder, priv_keys_carte, map_upload, map_node, make_advert, sync_map_keys,  # noqa: E402
                       iso_epoch, MAP_UPLOAD_API)
 from tc_localites import localites  # noqa: E402
 from tc_mqtt import MqttObserver  # noqa: E402
@@ -202,7 +202,7 @@ DEFAULT_CONFIG = {
     "mes_repeteurs": {},           # répéteurs où je me suis connecté en admin : {clé: nom} (publiés sur la carte)
 }
 PUBLIC_KEY = "8b3387e9c5cdea6ac9e5edbaa115cd72"
-VERSION = "1.12.2"
+VERSION = "1.12.3"
 LICENCE = "Creative Commons BY-NC-SA 4.0"
 LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.fr"
 AUTEUR = "Tilto / Pascal Duc"
@@ -2699,6 +2699,29 @@ class MeshWorker:
         return 100
 
     # ---------------------------------------------------------- administration à distance d'un répéteur
+    def contact_connu(self, key):
+        """Vrai si cette clé est dans les contacts du compagnon connecté."""
+        mc = self.mc
+        return bool(key and mc is not None and key in (getattr(mc, "contacts", None) or {}))
+
+    async def remove_contact(self, key):
+        """Supprime un contact du compagnon (sa fiche TiltoCore reste s'il a été entendu autrement)."""
+        if not self.is_connected():
+            raise RuntimeError("compagnon non connecté")
+        mc = self.mc
+        r = await asyncio.wait_for(mc.commands.remove_contact(key), timeout=10)
+        if r is None or r.type == EventType.ERROR:
+            raise RuntimeError("le compagnon a refusé (contact déjà supprimé ?)")
+        (getattr(mc, "contacts", None) or {}).pop(key, None)
+        with self.nb.lock:
+            n = self.nb.nodes.get(key)
+            if n is not None:
+                n["sources"] = [s for s in n.get("sources", []) if s != "contact"]
+                if not n["sources"] and not n.get("paquets") and not n.get("note"):
+                    self.nb.nodes.pop(key, None)            # connu seulement par ce contact
+        self.nb.save(force=True)
+        log.info("Contact supprimé du compagnon : %s", key[:8])
+
     async def add_contact_link(self, info):
         """Ajoute un contact au module depuis un lien (meshcore://contact/add… ou carte de visite)."""
         if not self.is_connected():
@@ -2718,7 +2741,7 @@ class MeshWorker:
         else:
             ct = {"public_key": key, "type": int(info.get("type") or 1), "flags": 0, "out_path_len": -1,
                   "out_path": "", "out_path_hash_mode": 0, "adv_name": (info.get("name") or key[:8])[:31],
-                  "last_advert": int(time.time()), "adv_lat": 0.0, "adv_lon": 0.0}
+                  "last_advert": int(time.time()), "adv_lat": float(info.get("lat") or 0), "adv_lon": float(info.get("lon") or 0)}
             r = await asyncio.wait_for(mc.commands.add_contact(ct), timeout=10)
             if r is None or r.type == EventType.ERROR:
                 raise RuntimeError("le compagnon refuse d'ajouter ce contact (liste pleine ?)")
@@ -2853,7 +2876,7 @@ class MeshWorker:
         Renvoie [(nom, clé, résultat)]."""
         import hashlib
         out = []
-        privs = priv_keys_load()
+        privs = priv_keys_carte()
         si = (self.mc.self_info or {}) if self.is_connected() else {}
         params = {"freq": si.get("radio_freq", 0), "cr": si.get("radio_cr", 0),
                   "sf": si.get("radio_sf", 0), "bw": si.get("radio_bw", 0)}
@@ -3067,6 +3090,8 @@ class MeshWorker:
                         return
                     if (known.get(k) or {}).get("date", "") > day or time.time() - fails.get(k, 0) < 6 * 3600:
                         continue
+                    while getattr(self, "_extraction", False):     # la radio est prise par « Extraire la config »
+                        await asyncio.sleep(5)
                     try:
                         regs = await self.read_regions(k)
                     except Exception as e:
@@ -3091,14 +3116,15 @@ class MeshWorker:
                 log.exception("Lecture des régions des répéteurs voisins")
             await asyncio.sleep(3600)
 
-    async def admin_cmd(self, key, cmd, name="", typ=2):
-        """Commande CLI envoyée au répéteur ; renvoie sa réponse (texte)."""
+    async def admin_cmd(self, key, cmd, name="", typ=2, delai=45, etiq=""):
+        """Commande CLI envoyée au répéteur ; renvoie sa réponse (texte). delai : attente de la réponse ; etiq : voir
+        _admin_cmd1."""
         if not self.is_connected():
             return "Erreur : compagnon non connecté."
         locks = self.__dict__.setdefault("_admin_locks", {})
         lock = locks.setdefault(key, asyncio.Lock())
         async with lock:                       # une commande à la fois par répéteur (sinon réponses mélangées)
-            rep = await self._admin_cmd1(key, cmd, name, typ)
+            rep = await (self._admin_cmd1(key, cmd, name, typ, delai, etiq) if etiq else self._admin_cmd1(key, cmd, name, typ))
         if cmd.strip() == "ver":
             self.note_firmware(key, rep)
         return rep
@@ -3113,20 +3139,41 @@ class MeshWorker:
             if n is not None:
                 n["firmware"], n["firmware_src"] = v[:60], "ver"
                 n["firmware_date"] = datetime.datetime.now().strftime(DT_FMT)
+        self.nb.save(force=True)
+        self.post("fiche_fw", cle=key)
 
-    async def _admin_cmd1(self, key, cmd, name="", typ=2):
+    async def _admin_cmd1(self, key, cmd, name="", typ=2, delai=45, etiq=""):
+        """etiq (2 caractères) : MeshCore et ZephCore la renvoient devant la réponse (« 07|… ») ; une réponse en retard à une
+        autre commande est alors reconnue et ignorée."""
         mc = self.mc
         ct = await self.admin_contact(key, name, typ)
-        waiter = asyncio.ensure_future(mc.dispatcher.wait_for_event(
-            EventType.CONTACT_MSG_RECV, {"pubkey_prefix": key[:12]}, timeout=45))
+        envois = self.__dict__.setdefault("_admin_envois", {})
+        while int(time.time()) == envois.get(key):   # deux commandes dans la même seconde : le répéteur ignore la 2e
+            await asyncio.sleep(0.05)
+        fin = time.time() + delai
+
+        def attente():
+            return asyncio.ensure_future(mc.dispatcher.wait_for_event(
+                EventType.CONTACT_MSG_RECV, {"pubkey_prefix": key[:12]}, timeout=max(0.1, fin - time.time())))
+        waiter = attente()
         try:
+            envois[key] = int(time.time())
+            if etiq:
+                cmd = f"{etiq}|{cmd}"
             r = await asyncio.wait_for(mc.commands.send_cmd(ct, cmd), timeout=10)
             if r is None or r.type == EventType.ERROR:
                 return "Erreur : le compagnon n'a pas pu envoyer la commande."
-            ev = await waiter
-            if ev is None:
-                return "Erreur : pas de réponse du répéteur (hors de portée, ou pas connecté en admin)."
-            return (ev.payload or {}).get("text", "").strip() or "(réponse vide)"
+            while True:
+                ev = await waiter
+                if ev is None:
+                    return "Erreur : pas de réponse du répéteur (hors de portée, ou pas connecté en admin)."
+                txt = (ev.payload or {}).get("text", "")
+                if etiq and re.match(r"\d\d\|", txt):
+                    if txt[:2] != etiq:              # réponse tardive à une commande d'avant
+                        waiter = attente()
+                        continue
+                    txt = txt[3:]
+                return txt.strip() or "(réponse vide)"
         finally:
             waiter.cancel()
 
@@ -4332,7 +4379,10 @@ class App:
         for k in pv:
             rows = self.store.channel(k)
             last[k] = max((m["recu"] for m in rows), default=datetime.datetime.min)
-        for k in sorted(pv, key=lambda k: last[k], reverse=True):
+            if not rows and self.est_relais(pv[k].get("cle")):      # répéteur ajouté en contact : pas une conversation
+                (self.cfg.get("privees") or {}).pop(k, None)
+                del last[k]
+        for k in sorted(last, key=lambda k: last[k], reverse=True):
             seen.add(k)
             entries.append({"key": k, "name": "✉ " + (pv[k].get("nom") or k[3:11]), "idx": None,
                             "orphan": False, "pv": pv[k].get("cle") or k[3:], "pv_nom": pv[k].get("nom") or ""})
@@ -4925,7 +4975,8 @@ class App:
         hint = ttk.Label(f, foreground="#555", wraplength=560, justify="left")
         hint.pack(anchor="w", pady=(6, 0))
         pv = tk.BooleanVar(value=True)
-        ttk.Checkbutton(f, text="Ouvrir ensuite la conversation privée", variable=pv).pack(anchor="w", pady=(6, 0))
+        chk_pv = ttk.Checkbutton(f, text="Ouvrir ensuite la conversation privée", variable=pv)
+        chk_pv.pack(anchor="w", pady=(6, 0))
         st = {"info": None}
 
         def parse(*_):
@@ -4963,6 +5014,9 @@ class App:
             if known and not nvar.get():
                 nvar.set(known.get("nom") or "")
             typ = {1: "compagnon", 2: "répéteur", 3: "room server", 4: "capteur"}.get(info.get("type"), "?")
+            parle = info.get("type") not in (2, 4)     # on n'écrit pas à un répéteur ni à un capteur
+            pv.set(parle)
+            chk_pv.configure(state="normal" if parle else "disabled")
             hint.configure(foreground="#1a7f37", text=f"✔ {typ}, clé {info['key'][:12]}…"
                                                       + (" — déjà connu de TiltoCore" if known else ""))
             btn.configure(state="normal" if self.connected else "disabled")
@@ -5015,8 +5069,17 @@ class App:
         parse()
         ent.focus_set()
 
+    def est_relais(self, cle):
+        """Vrai pour un répéteur ou un capteur : on ne lui écrit pas."""
+        return (self.worker.nb.nodes.get((cle or "").lower()) or {}).get("type") in (2, 4)
+
     def open_private(self, cle, name):
         """Ouvre (ou crée) la conversation privée avec ce nœud."""
+        if self.est_relais(cle):
+            messagebox.showinfo("TiltoCore", f"{name} est un répéteur ou un capteur, pas une personne : on ne peut pas lui "
+                                "écrire en privé.\n\nSa fiche va s'ouvrir.")
+            NodeInfoWindow(self, cle.lower())
+            return
         key = self.worker.remember_private(cle, name)
         self.redraw_list()
         self.show_channel(key)
@@ -5427,6 +5490,10 @@ class App:
             self.menu.add_separator()
             self.menu.add_command(label="Fermer la conversation (archiver l'historique)",
                                   command=lambda: self.forget(e))
+            cle = ((self.cfg.get("privees") or {}).get(e["key"]) or {}).get("cle") or ""
+            self.menu.add_command(label="Supprimer le contact du compagnon…",
+                                  command=lambda: self.suppr_contact(cle, e["name"]),
+                                  state="normal" if self.connected and self.worker.contact_connu(cle) else "disabled")
             try:
                 self.menu.tk_popup(event.x_root, event.y_root)
             finally:
@@ -5542,8 +5609,37 @@ class App:
         self.pending_select = e["key"]
         self.worker.submit(self.worker.add_channel(e["name"], slot))
 
-    def forget(self, e):
-        if not messagebox.askyesno("TiltoCore",
+    def suppr_contact(self, cle, name, parent=None, fini=None):
+        """Supprime un contact du compagnon, après confirmation ; sa conversation est archivée et fermée."""
+        e = self.entry(pv_key(cle))
+        if not messagebox.askyesno("TiltoCore", f"Supprimer {name} des contacts de ton compagnon ?\n\n"
+                                   + ("Sa conversation sera fermée (historique gardé dans historique\\archive).\n\n" if e else "")
+                                   + "S'il est à portée, il peut revenir tout seul à sa prochaine annonce.",
+                                   parent=parent or self.root):
+            return
+        fut = self.worker.submit(self.worker.remove_contact(cle))
+
+        def done(fu):
+            try:
+                fu.result()
+                err = None
+            except Exception as ex:
+                err = str(ex) or "pas de réponse du compagnon"
+
+            def show():
+                if err:
+                    messagebox.showerror("TiltoCore", f"Contact pas supprimé : {err}", parent=self.root)
+                    return
+                self.status_var.set(f"Contact {name} supprimé du compagnon")
+                if e:
+                    self.forget(e, demander=False)
+                if fini:
+                    fini()
+            self.ui_queue.put(("call", {"fn": show}))
+        fut.add_done_callback(done)
+
+    def forget(self, e, demander=True):
+        if demander and not messagebox.askyesno("TiltoCore",
                                    f"Retirer {e['name']} du logiciel ?\n\n"
                                    "Son historique sera déplacé dans historique\\archive "
                                    "(rien n'est effacé)."):
@@ -5682,7 +5778,7 @@ class App:
     def map_publish_tick(self):
         """Toutes les 6 h : publication de mes modules sur la carte si la dernière date de plus d'un jour."""
         self.root.after(6 * 3600 * 1000, self.map_publish_tick)
-        if not self.cfg.get("carte_publier") or (not self.connected and not priv_keys_load()):
+        if not self.cfg.get("carte_publier") or (not self.connected and not priv_keys_carte()):
             return
         lim = (datetime.datetime.now() - datetime.timedelta(days=1)).strftime(DT_FMT)
         if (self.cfg.get("carte_publier_date") or "") > lim:
@@ -5728,7 +5824,7 @@ class App:
                 except tk.TclError:
                     pass
             self.ui_queue.put(("call", {"fn": show}))
-        if not self.connected and not priv_keys_load():
+        if not self.connected and not priv_keys_carte():
             say("compagnon non connecté")
             return
         say("publication…")
@@ -6365,6 +6461,10 @@ class App:
             self.on_close()
         elif kind == "tray_restart":
             self.restart_app()
+        elif kind == "fiche_fw":
+            fi, n = (self.__dict__.get("fiches_fw") or {}).get(d["cle"].lower()), self.worker.nb.nodes.get(d["cle"])
+            if fi is not None and n:
+                fi.maj_firmware(n)
         elif kind == "need_pin":
             self.ask_ble_pin(d["target"], d.get("motif") or "")
         elif kind == "tcp":

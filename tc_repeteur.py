@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.2 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.3 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -353,7 +353,8 @@ class RepeaterAdminWindow:
               "Il doit correspondre à celui utilisé par le réseau. Firmware 1.14 ou plus récent."),
              ("Lire le hash", "get path.hash.mode", None),
              ("Version", "ver", None),
-             ("Redémarrer", "reboot", "Redémarrer le répéteur ?")]]
+             ("Redémarrer", "reboot", "Redémarrer le répéteur ?"),
+             ("Extraire la config", "@extraire", None)]]
         acts = [(li, co, *a) for li, lg in enumerate(lignes) for co, a in enumerate(lg)]
         self.need_admin, self.need_login = [], []      # boutons grisés tant que pas connecté (admin / invité)
         for li, co, lbl, cmd, conf in acts:
@@ -434,6 +435,11 @@ class RepeaterAdminWindow:
 
         tf = ttk.LabelFrame(w, text="Terminal (commandes CLI du répéteur)", padding=6)
         tf.pack(fill="both", expand=True, padx=8, pady=6)
+        self.avf = ttk.Frame(tf)                 # avancement de « Extraire la config », caché sinon
+        self.avb = ttk.Progressbar(self.avf, mode="determinate", length=260)
+        self.avb.pack(side="left", fill="x", expand=True)
+        self.avl = ttk.Label(self.avf, width=38, anchor="w")
+        self.avl.pack(side="left", padx=(8, 0))
         fr = ttk.Frame(tf)
         fr.pack(fill="both", expand=True)
         self.out = tk.Text(fr, bg="#0d1117", fg="#d0d7de", insertbackground="white", font=(MONO_FONT, 10),
@@ -496,6 +502,19 @@ class RepeaterAdminWindow:
 
     def ui(self, fn):
         self.app.ui_queue.put(("call", {"fn": fn}))
+
+    def avance(self, fait, total=1, texte=""):
+        """Barre d'avancement sous le terminal (nombre de commandes faites) ; fait = None : l'enlève."""
+        try:
+            if fait is None:
+                self.avf.pack_forget()
+                return
+            if not self.avf.winfo_manager():
+                self.avf.pack(fill="x", pady=(4, 0), before=self.out.master)
+            self.avb.configure(maximum=max(1, total), value=fait)
+            self.avl.configure(text=f"{fait}/{total}  {texte}" if texte else f"{fait}/{total}")
+        except (tk.TclError, AttributeError):    # fenêtre fermée entre-temps
+            pass
 
     def not_connected(self):
         """Module non connecté : message en rouge dans le terminal (pas de boîte bloquante)."""
@@ -672,6 +691,9 @@ class RepeaterAdminWindow:
         self.ui(fini)
 
     def run(self, cmd, confirm=None):
+        if cmd == "@extraire":                 # toute la configuration, gardée sur le PC
+            self.extraire()
+            return
         if cmd == "@annonces":                 # annonce 0 saut, 3 s, puis annonce flood
             self.adverts()
             return
@@ -1190,6 +1212,39 @@ class RepeaterAdminWindow:
         out.append(f"region default {dft if dft else '<null>' if dft == '' else '?'}")
         out.append(f"region home {home or '?'}")
         self.write("\n".join(out) + "\n\n")
+
+    def extraire(self):
+        """Lit toute la configuration par la radio et la garde dans modules_extraits.json."""
+        if not self.app.connected:
+            self.not_connected()
+            return
+        if getattr(self, "_extrait", False):
+            return
+        self._extrait = True
+        self.write("> extraction de la configuration par la radio (quelques minutes, une lecture perdue est redemandée)\n",
+                   "cmd")
+        w = self.app.worker
+        self.avance(0, 1, "")
+
+        def dire(fait, total, cmd, essai):
+            self.ui(lambda: self.avance(fait, total, cmd + (f"  (essai {essai})" if essai > 1 else "")))
+
+        async def seq():
+            try:
+                x, manque, arret = await extraire_radio(self.app, self.key, self.name, self.typ, dire)
+                txt = ((f"Lecture INCOMPLÈTE : {arret}. Recommence plus tard, ce qui manque sera ajouté.\n" if arret else "")
+                       + f"Enregistré dans « Modules extraits… » (menu Outils) : {len(x['reglages'])} réglages, "
+                       f"{max(0, len(x['regions']) - 1)} région(s), {len(x['acces'])} droit(s) d'accès."
+                       + (f" Pas de réponse pour : {', '.join(manque)}." if manque else "")
+                       + "\nLa clé privée ne se lit qu'en USB."), "err" if arret else None
+            except Exception as e:
+                log.warning("Extraction de %s : %s", self.name, e)
+                txt = f"Extraction interrompue : {e or 'pas de réponse'}. Rien n'a été enregistré.", "err"
+            self._extrait = False
+            self.ui(lambda: self.avance(None))
+            self.ui(lambda: self.write(txt[0] + "\n\n", txt[1]))
+            self.ui(lambda: (self.app.__dict__.get("extraits_win") or None) and self.app.extraits_win.refresh())
+        w.submit(seq())
 
     def adverts(self):
         """Annonces du répéteur : 0 saut (voisins directs), puis 3 s après, flood (tout le réseau)."""

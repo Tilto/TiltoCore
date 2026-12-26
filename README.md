@@ -93,6 +93,10 @@ Bluetooth fiable.
    PC, avec liens vers la carte), propriétaire.
 5. **Suivi** : journal, puis « Module prêt : il peut être mis en place ».
 
+Un répéteur peut aussi **changer de firmware** (MeshCore officiel ↔ [ZephCore](https://github.com/liquidraver/ZephCore),
+non officiel) en gardant sa clé et sa configuration : TiltoCore les lit en USB, installe l'autre firmware, puis
+les remet. C'est nouveau : à essayer d'abord sur un répéteur facile à récupérer.
+
 ## Le piloter depuis tes propres programmes
 
 Un serveur TCP local (désactivé par défaut, 127.0.0.1) avec un protocole texte ligne par ligne :
@@ -149,8 +153,8 @@ clés privées), `tc_firmware.py` (mise à jour firmware, DFU), `tc_localites.py
 (observateur MQTT), `tc_repeteur.py` (administration d'un répéteur), `tc_reglages.py` (réglages),
 `tc_fiches.py` (fiche d'un nœud, voisins, mon compagnon), `tc_outils.py` (fenêtre Outils),
 `tc_radio.py` (détection des canaux, noms, journal radio), `tc_fenetres.py` (fenêtres secondaires)
-`tc_liaison.py` (liaison compagnon : profils, connexion Bluetooth / USB) et `tc_preparation.py`
-(assistant « Préparer un module »).
+`tc_liaison.py` (liaison compagnon : profils, connexion Bluetooth / USB), `tc_preparation.py`
+(assistant « Préparer un module »), `tc_extraits.py` (configurations extraites, changement de firmware).
 Chaque fichier indique dans son en-tête la version de TiltoCore dont il fait partie.
 
 ## Licence

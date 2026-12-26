@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.2 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.3 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -491,13 +491,23 @@ ESP_PUCES = {0: "ESP32", 2: "ESP32-S2", 5: "ESP32-C3", 9: "ESP32-S3", 12: "ESP32
              18: "ESP32-P4"}
 
 
+def fw_marque(d):
+    """Marque d'un firmware d'après son CONTENU (le nom du fichier peut avoir été changé) : « ZephCore », « MeshCore », ou
+    "" si rien ne le dit. d : octets du programme (paquet .zip déjà ouvert)."""
+    if d[:4] == b"UF2\n":                         # .uf2 : le programme est découpé en blocs de 256 octets
+        d = b"".join(d[i + 32:i + 32 + min(476, int.from_bytes(d[i + 16:i + 20], "little"))] for i in range(0, len(d), 512))
+    if re.search(rb"zephcore", d, re.I):
+        return "ZephCore"
+    return "MeshCore" if re.search(rb"meshcore|v\d+\.\d+\.\d+-[0-9a-f]{7}\0", d, re.I) else ""
+
+
 def fw_local(path):
     """Analyse un firmware du PC (compilé maison…) d'après son CONTENU : {"nom", "local", "taille", "sha256", "forme"
-    ("bin" = programme seul, "merged" = complet, "uf2", "zip"), "puce"}. Lève une erreur claire si ce n'est pas un
+    ("bin" = programme seul, "merged" = complet, "uf2", "zip"), "puce", "marque" (voir fw_marque)}. Lève une erreur claire si ce n'est pas un
     firmware installable ici."""
     with open(path, "rb") as fh:
         d = fh.read()
-    a = {"nom": os.path.basename(path), "local": path, "taille": len(d), "sha256": "", "url": ""}
+    a = {"nom": os.path.basename(path), "local": path, "taille": len(d), "sha256": "", "url": "", "marque": fw_marque(d)}
 
     def u32(i):
         return int.from_bytes(d[i:i + 4], "little")
@@ -510,7 +520,7 @@ def fw_local(path):
             raise RuntimeError("ce .zip n'est pas un paquet DFU nRF52 (manifest.json et application attendus)")
         if len(img) < 50000:
             raise RuntimeError("le programme contenu dans ce .zip est trop petit pour être un firmware MeshCore")
-        return dict(a, forme="zip", puce="nRF52")
+        return dict(a, forme="zip", puce="nRF52", marque=fw_marque(img))
     if len(d) >= 512 and u32(0) == 0x0A324655 and u32(4) == 0x9E5D5157:
         fam = u32(28) if u32(8) & 0x2000 else 0
         if fam == 0xD663823C:
@@ -525,6 +535,9 @@ def fw_local(path):
         i = 0x10000 if complet else 0
         n = int.from_bytes(d[i + 12:i + 14], "little")
         return dict(a, forme="merged" if complet else "bin", puce=ESP_PUCES.get(n, f"ESP32 (type {n})"))
+    if a["marque"] == "ZephCore":
+        raise RuntimeError("c'est un ZephCore pour ESP32 : il ne s'installe pas comme fichier local. Pour un répéteur, "
+                           "utilise « Passer à ZephCore… » dans « Préparer un module »")
     if d[:1] == b"\xe9":
         raise RuntimeError("c'est un morceau de firmware ESP32 (bootloader ?), pas le programme : prends firmware.bin ou "
                            "le fichier « merged »")
@@ -630,6 +643,20 @@ def esptool_flash(port, path, complet, say, effacer=False, guide=lambda t: None,
                   "RESET, puis relâche BOOT. Nouvel essai dans 15 s…")
             time.sleep(15)
             guide("")
+
+
+def fw_local_marque(a, zeph, connu=True):
+    """Avertissement si le fichier local n'est pas de la même marque que le module, sinon "". zeph : version ZephCore du
+    module (fw_zeph), None s'il n'en a pas ; connu : False si le module n'a ni MeshCore ni ZephCore."""
+    m = a.get("marque")
+    suite = ("Les deux ne rangent pas la mémoire de la même façon : le nom, la clé et TOUS les réglages seront perdus. "
+             "Pour un répéteur, « Passer à … » dans « Préparer un module » les reprend.")
+    if m == "ZephCore" and not zeph and connu:
+        return f"\n\nATTENTION, AUTRE MARQUE : ce fichier est un ZephCore, et le module est en MeshCore officiel. {suite}"
+    if zeph and m != "ZephCore":
+        quoi = "est un MeshCore" if m else "n'est pas un ZephCore"
+        return f"\n\nATTENTION, AUTRE MARQUE : ce fichier {quoi}, et le module est en ZephCore. {suite}"
+    return ""
 
 
 def fw_local_alertes(a, carte, famille=None, meshcore=None, role=""):
@@ -1141,6 +1168,8 @@ class FirmwareWindow:
                 self.rd_btn.pack(side="left", padx=(8, 0))
             else:
                 self.start_read()
+        w.update_idletasks()                 # polices plus larges (Linux) : tous les boutons doivent rester visibles
+        w.geometry(f"{min(max(860, w.winfo_reqwidth()), w.winfo_screenwidth() - 20)}x640")
         self.refresh_ports()
         self.win.after(2000, self._port_tick)
         threading.Thread(target=self.load, daemon=True).start()
@@ -1571,7 +1600,8 @@ class FirmwareWindow:
             self.locf.pack(fill="x", pady=(6, 0), before=self.r2)
             if self.local:
                 forme = FW_FORMES[self.local["forme"]]
-                txt, col = f"{self.local['nom']}   ({self.local['puce']}, {forme})", "#1a5fb4"
+                txt = f"{self.local['nom']}   ({self.local['marque'] or 'marque inconnue'}, {self.local['puce']}, {forme})"
+                col = "#c05000" if fw_local_marque(self.local, fw_zeph(self.v_inst)) else "#1a5fb4"
             else:
                 txt, col = (f"✖ {self.local_err}", "#c00000") if self.local_err else ("sélectionner le fichier", "#888")
             self.lbl_local.configure(text=txt, foreground=col)
@@ -1672,7 +1702,10 @@ class FirmwareWindow:
             bg = self.boards.get(g) or {}
             fam = ("nrf52" if "zip" in bg else "rp2040") if "uf2" in bg else "esp32" if bg else next(
                 (p["famille"] for p in usb_ports() if p["port"] == self.port.get().split(" — ")[0]), None)
-            warn = fw_local_alertes(a, model, fam)
+            if fw_zeph(self.v_inst) and a.get("marque") != "ZephCore" and a["forme"] == "bin":
+                messagebox.showwarning("TiltoCore", ZEPH_ESP32, parent=self.win)
+                return
+            warn = fw_local_alertes(a, model, fam) + fw_local_marque(a, fw_zeph(self.v_inst))
         else:
             warn = "" if (zeph_carte(model) == board.split("-")[0] if a_zeph(self.boards_get()) else
                           fw_guess_board(model, {board: 1}, self.tx_max())) else \
