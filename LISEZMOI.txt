@@ -1,4 +1,11 @@
-TiltoCore 1.11.5 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.12.0 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+
+NOUVEAUTES 1.12.0 : Flasher sans Internet : firmwares et bootloaders telecharges gardes dans le
+  dossier "firmware" (empreintes verifiees) ; "Installer" sans module branche prepare les
+  fichiers d'avance, avant d'aller pres d'un module hors reseau. Firmware compile maison :
+  "-- Fichier local --" en tete de la liste des cartes. "Preparer un module" : seulement ce qui
+  concerne le role choisi, et canaux et contacts pour un compagnon (USB ou Bluetooth). Cartes
+  repeteur qui manquaient dans la liste (ThinkNode M2, M5...).
 
 NOUVEAUTES 1.11.5 : Mon compagnon : bouton "Configuration..." qui envoie un modele (radio,
   puissance, region, hash) et des canaux et contacts : modeles Liege, Bruxelles, Hainaut,
@@ -833,6 +840,21 @@ VOISINS (bouton "Voisins...")
   administration d'un repeteur : bande du compagnon. Le firmware ne dit PAS pour quelle bande la
   carte est faite : une carte 433 neuve est reglee d'origine sur 869.618, il faut alors choisir
   "Wallonie 433" a la main (un avertissement demande de verifier la carte et l'antenne).
+- Flasher sans Internet : chaque firmware ou bootloader OTAFIX telecharge pour un flash est garde
+  dans le dossier "firmware" (index stock.json, empreintes SHA-256), avec les autres fichiers de
+  la meme carte (mise a jour ET installation complete). Fichier deja en stock : pas de nouveau
+  telechargement. GitHub injoignable : les cartes en stock sont proposees, dans leur derniere
+  version gardee ; une carte absente du stock n'est jamais remplacee par une carte voisine.
+  "Installer" sans module branche (ESP32) : les fichiers et l'outil esptool sont telecharges
+  d'avance, rien n'est flashe ; pratique avant d'aller pres d'un module hors reseau.
+  Firmware compile maison (fenetre Firmware) : premiere entree de la liste des cartes, "-- Fichier
+  local --", puis "Selectionner le fichier...". Le contenu est analyse : puce, programme seul
+  (0x10000) ou complet (0x0), .uf2, .zip Bluetooth ; un bootloader ou un autre fichier est
+  refuse. Le fichier n'est pas copie, et il est relu a chaque installation. Marche sans Internet.
+  Bouton "Dossier firmware" ; un fichier officiel peut y etre copie ou efface a la main.
+- "Preparer un module" n'affiche que ce qui concerne le role : mot de passe, modele de region et
+  proprietaire pour un repeteur / room server ; "Canaux et contacts" pour un compagnon (USB ou
+  Bluetooth), envoyes avec la configuration.
 - "Envoyer toute la configuration..." (modele de configuration) : meme boite que dans "Preparer un module" (modeles de type
   repeteur, communs et perso). "Appliquer au repeteur" demande confirmation, puis envoie par
   la radio les commandes du modele et celles du modele de region associe ; le terminal donne

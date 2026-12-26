@@ -6,7 +6,7 @@ BOOT + RESET), flashe, puis configure le module : il est prêt à l'emploi.
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) et des autres modules (tc_firmware, tc_repeteur…) y sont
 reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.5 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -903,6 +903,18 @@ class PrepareWindow:
                                        font=(MONO_FONT, 8))
         self.lbl_conf_cmds.grid(row=r, column=1, columnspan=3, sticky="w", padx=8)
         r += 1
+        self.canaux = tk.StringVar(value=self.app.cfg.get("modele_canaux") or "Aucun")
+        ttk.Label(f4, text="Canaux et contacts").grid(row=r, column=0, sticky="w", pady=3)
+        ttk.Label(f4, textvariable=self.canaux, font=(UI_FONT, 9, "bold")).grid(row=r, column=1, sticky="w", padx=8)
+        ttk.Button(f4, text="Sélectionner canaux et contacts…", command=self.choose_canaux).grid(
+            row=r, column=2, sticky="w")
+        r += 1
+        self.lbl_canaux = ttk.Label(f4, text="", foreground="#555", wraplength=640, justify="left",
+                                    font=(MONO_FONT, 8))
+        self.lbl_canaux.grid(row=r, column=1, columnspan=3, sticky="w", padx=8)
+        self.w_compagnon = f4.grid_slaves(row=r - 1) + f4.grid_slaves(row=r)      # visibles pour un compagnon
+        r += 1
+        self.w_repeteur = f4.grid_slaves(row=self.ent_pwd.grid_info()["row"])     # visibles pour un répéteur / room
         self.lbl_model = ttk.Label(f4, text="Modèle de région")
         self.lbl_model.grid(row=r, column=0, sticky="w", pady=3)
         ttk.Label(f4, textvariable=self.model, font=(UI_FONT, 9, "bold")).grid(row=r, column=1, sticky="w", padx=8)
@@ -912,6 +924,7 @@ class PrepareWindow:
         self.lbl_reg_cmds = ttk.Label(f4, text="", foreground="#555", wraplength=640, justify="left",
                                       font=(MONO_FONT, 8))
         self.lbl_reg_cmds.grid(row=r, column=1, columnspan=3, sticky="w", padx=8)
+        self.w_repeteur += f4.grid_slaves(row=r - 1) + f4.grid_slaves(row=r)
         r += 1
         ttk.Label(f4, text="Radio").grid(row=r, column=0, sticky="w", pady=3)
         rf = ttk.Frame(f4)
@@ -953,6 +966,7 @@ class PrepareWindow:
                                 "Le caractère | fait un retour à la ligne.")
         self.lbl_owner_src = ttk.Label(of, text="", foreground="#555")
         self.lbl_owner_src.pack(side="left", padx=(10, 0))
+        self.w_repeteur += f4.grid_slaves(row=r) + [self.chk_keep]
 
         r += 1
         self.btn_conf = ttk.Button(f4, text="Envoyer la configuration", command=self.send_config, state="disabled")
@@ -1092,6 +1106,8 @@ class PrepareWindow:
             pass
 
     def region_cmds(self):
+        if self.role_def()[4] != "cli":        # l'arbre des régions n'existe que sur un répéteur / room server
+            return []
         return list(getattr(self, "reg_cmds", None) or [])
 
     def choose_region(self):
@@ -1109,24 +1125,55 @@ class PrepareWindow:
         region_model_dialog(self.app, self.win, ("modele_region", "preparation"), self.region, sel,
                             self.region_cmds(), use, "Utiliser ce modèle")
 
-    def choose_conf(self):
-        role = self.role_def()[2]
+    def montrer_role(self):
+        """N'affiche que ce qui concerne le rôle choisi (grid_remove garde la place de chaque ligne)."""
+        cli = self.role_def()[4] == "cli"
+        for wdg in self.w_repeteur:
+            wdg.grid() if cli else wdg.grid_remove()
+        for wdg in self.w_compagnon:
+            wdg.grid_remove() if cli else wdg.grid()
+        self.show_canaux()
 
-        def use(label, cmds, reg):
+    def canaux_lignes(self):
+        """Lignes du modèle « Canaux et contacts » choisi ([] pour un répéteur ou « Aucun »)."""
+        return [] if self.role_def()[4] == "cli" else list(modeles_canaux().get(self.canaux.get()) or [])
+
+    def show_canaux(self):
+        ch, ct, err = lire_lignes_canaux(self.canaux_lignes())
+        txt = [("canaux : " + "   ".join(c["name"] for c in ch)) if ch else "",
+               ("contacts : " + "   ".join(c.get("name") or c["key"][:8] for c in ct)) if ct else "",
+               f"{len(err)} ligne(s) non comprise(s)" if err else ""]
+        self.lbl_canaux.configure(text="\n".join(x for x in txt if x) or "aucun canal ni contact ajouté")
+
+    def choose_canaux(self):
+        def use(label):
+            self.canaux.set(label)
+            self.show_canaux()
+        canaux_model_dialog(self.app, self.win, self.canaux.get(), use)
+
+    def choose_conf(self):
+        cli = self.role_def()[4] == "cli"
+
+        def use(label, cmds, reg, can=None):
             self.confs = modeles_config()
             self.conf_manuel = True             # choix à la main : plus de choix automatique pour ce module
             self.conf.set(label)
             self.conf_override = cmds if cmds != [str(c) for c in (self.confs.get(label) or {}).get("commandes") or []] \
                 else None
             self.conf_changed(quiet=True)
+            if can is not None:
+                self.canaux.set(can)
+            if not cli:                        # pas de modèle de région pour un compagnon
+                self.update_ui()
+                return
             self.load_region_models()
             if reg and reg != "Aucun" and reg in self.models:
                 self.set_region(reg)
             elif reg == "Aucun":
                 self.set_region("Aucun", [])
             self.update_ui()
-        config_model_dialog(self.app, self.win, self.conf.get(), role_conf_type(self.role_def()), sorted(self.models),
-                            use)
+        config_model_dialog(self.app, self.win, self.conf.get(), role_conf_type(self.role_def()),
+                            sorted(self.models) if cli else [], use, canaux=None if cli else self.canaux.get())
 
     def load_configs(self):
         self.confs = modeles_config()
@@ -1208,6 +1255,7 @@ class PrepareWindow:
 
     def role_changed(self):
         key, _lab, fwrole, _pat, conf = self.role_def()
+        self.montrer_role()                    # tout de suite, sans attendre la liste des firmwares (GitHub)
         if getattr(self, "confs", None) is not None:
             self.fill_confs()
         rel = self.rel.get(fwrole)
@@ -1250,7 +1298,10 @@ class PrepareWindow:
             self.boards = {}
         else:
             self.boards = fw_boards(rel.get("assets", []), pat)
-            self.lbl_ver.configure(text=f"Firmware MeshCore {rel.get('version', '?')}", foreground="#555")
+            off = rel.get("hors_ligne")
+            self.lbl_ver.configure(text=f"Firmware MeshCore {rel.get('version', '?')}"
+                                   + (" (en stock : GitHub injoignable)" if off else ""),
+                                   foreground="#a15c00" if off else "#555")
         cur = self.board.get()
         self.cb_board.configure(values=sorted(self.boards, key=str.lower))
         self._board_ok = cur if cur in self.boards else ""
@@ -1385,7 +1436,16 @@ class PrepareWindow:
     def guess_board(self):
         d = self.det
         for txt in (d.get("carte"), d.get("uf2_modele"), d.get("usb_texte")):
-            b = (fw_guess_board(txt, self.boards, d.get("tx_max")) or board_by_alias(txt, self.boards)) if txt else None
+            if not txt:
+                continue
+            _k, _lab, fwrole, pat, _conf = self.role_def()
+            rel = self.rel.get(fwrole) or {}
+            b, absente = fw_guess_rel(txt, self.boards, rel, pat, d.get("tx_max"))
+            if absente:                        # hors ligne et pas en stock : ne pas proposer une carte voisine
+                self.lbl_ver.configure(text=f"{absente} : pas en stock, il faut Internet pour son firmware",
+                                       foreground="#c62828")
+                return None
+            b = b or (None if rel.get("hors_ligne") else board_by_alias(txt, self.boards))
             if b:
                 return b
         return None
@@ -1448,15 +1508,16 @@ class PrepareWindow:
         cli = "normal" if conf == "cli" else "disabled"
         for wdg in (self.ent_pwd, self.lbl_pwd, self.lbl_model, self.btn_sel_reg, self.lbl_owner, self.ent_owner):
             wdg.configure(state=cli)
+        self.montrer_role()
         for wdg in (self.lbl_conf, self.btn_sel_conf):          # un modèle par type : répéteur ou compagnon
             wdg.configure(state="normal")
         port_ok = bool(self.port.get().split(" — ")[0].strip()) and not self.det.get("lecteur")
         can_conf = not self.busy and (conf == "ble" or port_ok)
         hint = {"cli": "Nom, mot de passe (laissé vide : inchangé), configuration et modèle de région, puis "
                        "redémarrage du module.",
-                "usb": "Nom, heure et radio du compagnon USB.",
+                "usb": "Nom, heure, configuration, puis canaux et contacts qui manquent (rien n'est effacé).",
                 "ble": "Compagnon Bluetooth : ajoute-le d'abord (Liaison compagnon… > Ajouter un compagnon, code 123456) "
-                       "et connecte-le ; nom et radio lui sont alors envoyés par Bluetooth."}[conf]
+                       "et connecte-le ; nom, configuration, canaux et contacts lui sont alors envoyés par Bluetooth."}[conf]
         try:
             self.btn_conf.configure(state="normal" if can_conf else "disabled")
             self.lbl_conf_hint.configure(text=hint)
@@ -1860,13 +1921,31 @@ class PrepareWindow:
             return "Radio : valeurs illisibles."
         return None
 
+    def precharger(self, board):
+        """« Installer » sans module branché : les fichiers sont téléchargés d'avance, rien n'est flashé."""
+        self.busy = True
+        self.update_ui()
+        self.scroll_to(None, bottom=True)
+        self.write("\nPas de module trouvé en USB (bouton « Détecter ») : rien n'est installé, mais je prépare les "
+                   "fichiers pour plus tard.\n", "warn")
+        files = fichiers_de_carte(self.boards, board, self.otafix)
+
+        def work():
+            try:
+                fw_precharger(files, True, self.say)
+            finally:
+                def done():
+                    self.busy = False
+                    self.update_ui()
+                self.ui(done)
+        threading.Thread(target=work, daemon=True).start()
+
     def go(self):
         kind = self.board_kind()
         board = self.board.get()
         port = self.port.get().split(" — ")[0].strip()
         if kind == "esp32" and not port:
-            messagebox.showwarning("TiltoCore", "Choisis le port USB du module (bouton « Détecter »).",
-                                   parent=self.win)
+            self.precharger(board)
             return
         warn = ""
         if self.det.get("carte") and not fw_guess_board(self.det["carte"], {board: 1},
@@ -1912,16 +1991,7 @@ class PrepareWindow:
         threading.Thread(target=self.run, args=(params,), daemon=True).start()
 
     def download(self, a):
-        import hashlib
-        self.say(f"Téléchargement de {a['nom']}…\n")
-        req = urllib.request.Request(a["url"], headers={"User-Agent": "TiltoCore"})
-        with urllib.request.urlopen(req, timeout=120) as r:
-            data = r.read()
-        if a.get("sha256"):
-            if hashlib.sha256(data).hexdigest() != a["sha256"].lower():
-                raise RuntimeError(f"empreinte SHA-256 incorrecte pour {a['nom']} : installation annulée")
-            self.say("Empreinte SHA-256 vérifiée.\n", "ok")
-        return data
+        return fw_fetch(a, self.say)
 
     def wait_drive(self, present, timeout):
         t_end = time.time() + timeout
@@ -2285,6 +2355,14 @@ class PrepareWindow:
                 for what, r in res:
                     good = r is not None and r.type != EventType.ERROR
                     self.say(f"  {what} : {'ok' if good else 'refusé'}\n", None if good else "warn")
+                if p.get("canaux"):
+                    self.say("Canaux et contacts…\n")
+                    try:
+                        for what, r in await installer_canaux_usb(mc, p["canaux"]):
+                            self.say(f"  {what} : {r}\n", "warn" if r.startswith("Erreur") else None)
+                    except Exception as e:
+                        log.exception("Canaux et contacts par l'USB")
+                        self.say(f"  canaux et contacts : échec ({e or 'pas de réponse'})\n", "err")
                 try:
                     await c.reboot()
                 except Exception:
@@ -2319,6 +2397,7 @@ class PrepareWindow:
             before = [x["port"] for x in usb_ports()]
             if p["fw"]:
                 fw = self.download(fwa)
+                stock_completer(fichiers_de_carte(self.boards, p["board"], self.otafix), self.say)
                 if p["kind"] in ("nrf52", "uf2"):
                     self.flash_uf2(p, fw, fwa)
                 else:
@@ -2486,7 +2565,8 @@ class PrepareWindow:
         port = self.port.get().split(" — ")[0].strip()
         p = {"name": name, "pwd": self.pwd.get().strip(), "pos": self.pos_cmds_needed(),
              "radio": [self.radio[k].get().strip() for k in ("freq", "bw", "sf", "cr")],
-             "model": self.region_cmds() if conf == "cli" else [], "conf_cmds": self.conf_cmds()}
+             "model": self.region_cmds() if conf == "cli" else [], "conf_cmds": self.conf_cmds(),
+             "canaux": self.canaux_lignes()}
         if conf == "cli":
             cmds = []
             if name != (self.det.get("nom") or ""):
@@ -2515,7 +2595,10 @@ class PrepareWindow:
                                        parent=self.win, icon="warning" if warn else "question"):
                 return
         elif not messagebox.askyesno("TiltoCore — configuration", f"Régler le compagnon USB ({port}) : nom "
-                                     f"« {name} », heure et radio ?" + self.bande_alerte(), parent=self.win,
+                                     f"« {name} », heure" + "".join(f"\n{c}" for c in p["conf_cmds"])
+                                     + (f"\n\nCanaux et contacts « {self.canaux.get()} » (rien n'est effacé) :\n"
+                                        + self.lbl_canaux.cget("text") if p["canaux"] else "")
+                                     + "\n\nContinuer ?" + self.bande_alerte(), parent=self.win,
                                      icon="warning" if self.bande_alerte() else "question"):
             return
         self.busy = True
@@ -2601,10 +2684,13 @@ class PrepareWindow:
         if err:
             messagebox.showwarning("TiltoCore", err, parent=self.win)
             return
+        bil = bilan_canaux(self.app, self.canaux_lignes()) if self.canaux_lignes() else None
         if not messagebox.askyesno("TiltoCore", f"Régler le module connecté (« {cur} ») :\nnom « "
                                    f"{self.name.get().strip()} »" + (", radio " + " ".join(
                                        self.radio[k].get() for k in ("freq", "bw", "sf", "cr"))
-                                       if self.radio["freq"].get() else "") + " ?" + self.bande_alerte(
+                                       if self.radio["freq"].get() else "")
+                                   + (f"\n\nCanaux et contacts « {self.canaux.get()} » (rien n'est effacé) :\n"
+                                      + bilan_texte(bil) if bil else "") + "\n\nContinuer ?" + self.bande_alerte(
                                            (self.app.worker.mc.self_info or {}).get("radio_freq")
                                            if self.app.worker.mc else None), parent=self.win):
             return
@@ -2622,6 +2708,10 @@ class PrepareWindow:
             for ln in lines:
                 r = await wk.console(ln)
                 self.say(f"  {ln}  ->  {r}\n")
+            if bil:
+                for what, r in await installer_canaux(self.app, bil):
+                    self.say(f"  {what}  ->  {r}\n", "warn" if r.startswith("Erreur") else None)
+            self.say("Terminé.\n", "ok")
         wk.submit(seq())
 
 

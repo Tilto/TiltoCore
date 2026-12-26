@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.5 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -41,7 +41,18 @@ def fw_latest(role="companion"):
     hit = _FW_CACHE.get(role)
     if hit and time.time() - hit[0] < 1800:
         return hit[1]
-    res = _fw_latest(role)
+    try:
+        res = _fw_latest(role)
+    except Exception as e:                       # pas d'Internet : les firmwares déjà téléchargés (dossier firmware)
+        res = fw_stock(role)
+        if not res:
+            raise
+        log.info("Firmware %s : GitHub injoignable (%s), stock local utilisé", role, e)
+        res["raison"] = str(e)
+        return res                               # pas gardé en mémoire : nouvel essai à la prochaine ouverture
+    for a in res["assets"]:
+        a.update(genre=role, version=res["version"])
+    stock_noms(role, [a["nom"] for a in res["assets"]])
     _FW_CACHE[role] = (time.time(), res)
     return res
 
@@ -74,9 +85,10 @@ def fw_boards(assets, role=FW_ROLE):
     out = {}
     for a in assets:
         n = a["nom"]
-        if f"_{role}-" not in n:
+        parts = re.split(f"_{re.escape(role)}-", n, maxsplit=1, flags=re.I)     # parfois « _Repeater- »
+        if len(parts) < 2:
             continue
-        board = n.split(f"_{role}-")[0]
+        board = parts[0]
         kind = "merged" if n.endswith("-merged.bin") else n.rsplit(".", 1)[-1]
         out.setdefault(board, {})[kind] = a
     return out
@@ -170,23 +182,339 @@ def otafix_board(board):
 
 
 def otafix_latest():
+    """Dernier bootloader OTAFIX publié ; sans Internet, ceux du dossier firmware."""
+    try:
+        return _otafix_latest()
+    except Exception as e:
+        res = otafix_stock()
+        if not res:
+            raise
+        log.info("OTAFIX : GitHub injoignable (%s), stock local utilisé", e)
+        return res
+
+
+def _otafix_boards(assets):
+    """{carte: {"uf2", "zip"}} d'après les noms des fichiers OTAFIX."""
+    boards = {}
+    for a in assets:
+        n = a["nom"]
+        if n.startswith("update-") and n.endswith("_nosd.uf2"):
+            boards.setdefault(n[7:].split("_bootloader-")[0], {})["uf2"] = a
+        elif n.endswith(".zip") and "_bootloader-" in n:
+            boards.setdefault(n.split("_bootloader-")[0], {})["zip"] = a
+    return boards
+
+
+def _otafix_latest():
     """Dernier bootloader OTAFIX : {"version", "page", "boards": {carte: {"uf2", "zip"}}}."""
     req = urllib.request.Request(f"https://api.github.com/repos/{OTAFIX_REPO}/releases/latest",
                                  headers={"User-Agent": "TiltoCore", "Accept": "application/vnd.github+json"})
     with urllib.request.urlopen(req, timeout=20) as r:
         rel = json.loads(r.read().decode("utf-8"))
-    boards = {}
-    for x in rel.get("assets", []):
-        n = x["name"]
-        a = {"nom": n, "url": x["browser_download_url"], "taille": x.get("size", 0),
-             "sha256": (x.get("digest") or "").replace("sha256:", "")}
-        if n.startswith("update-") and n.endswith("_nosd.uf2"):
-            boards.setdefault(n[7:].split("_bootloader-")[0], {})["uf2"] = a
-        elif n.endswith(".zip") and "_bootloader-" in n:
-            boards.setdefault(n.split("_bootloader-")[0], {})["zip"] = a
     m = re.search(r"OTAFIX\s*([\d.]+)", rel.get("tag_name", ""), re.I)
+    boards = _otafix_boards([{
+        "nom": x["name"], "url": x["browser_download_url"], "taille": x.get("size", 0), "genre": "otafix",
+        "version": m.group(1) if m else "", "sha256": (x.get("digest") or "").replace("sha256:", "").lower()}
+        for x in rel.get("assets", [])])
     return {"tag": rel.get("tag_name", ""), "version": m.group(1) if m else "", "page": rel.get("html_url", ""),
             "boards": boards}
+
+
+# ---------------------------------------------------------------- stock de firmwares (flasher sans Internet)
+FW_STOCK_DIR = os.path.join(APP_DIR, "firmware")
+FW_STOCK_JSON = os.path.join(FW_STOCK_DIR, "stock.json")
+_STOCK_LOCK = threading.RLock()
+
+
+def _sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def fw_genre(nom):
+    """Genre d'un fichier d'après son nom : companion, repeater, room_server, otafix, ou None."""
+    if re.search(r"_bootloader-.*OTAFIX", nom, re.I):
+        return "otafix"
+    m = re.search(r"_(companion|repeater|room_server)(?:_radio_\w+?)?-v?\d", nom, re.I)
+    return m.group(1).lower() if m else None
+
+
+def fw_nom_version(nom):
+    """Version lue dans un nom de fichier (« …-v1.19.0-a292187.bin », « …OTAFIX2.3… »), ou ""."""
+    m = re.search(r"OTAFIX\s*([\d.]*\d)", nom, re.I) or re.search(r"-v?(\d+(?:\.\d+)+)", nom)
+    return m.group(1) if m else ""
+
+
+def stock_lire():
+    """stock.json : {"fichiers": {nom: {genre, version, sha256, taille, url, date}}, "noms": {genre: [tous les noms
+    publiés]}}. Les fichiers disparus sont ignorés ; ceux ajoutés à la main dans le dossier sont reconnus par leur nom."""
+    with _STOCK_LOCK:
+        try:
+            with open(FW_STOCK_JSON, encoding="utf-8") as fh:
+                d = json.load(fh)
+            if not isinstance(d, dict):
+                d = {}
+        except FileNotFoundError:
+            d = {}
+        except Exception:
+            log.exception("Lecture de firmware/stock.json (index refait)")
+            d = {}
+        connus = d.get("fichiers") if isinstance(d.get("fichiers"), dict) else {}
+        out = {}
+        try:
+            presents = sorted(os.listdir(FW_STOCK_DIR))
+        except OSError:
+            presents = []
+        for nom in presents:
+            x = connus.get(nom)
+            g, path = (x.get("genre") if isinstance(x, dict) else None) or fw_genre(nom), os.path.join(FW_STOCK_DIR, nom)
+            if not g or not nom.lower().endswith((".bin", ".uf2", ".zip")) or not os.path.isfile(path):
+                continue
+            if not isinstance(x, dict) or not x.get("sha256"):
+                with open(path, "rb") as fh:
+                    data = fh.read()
+                x = {"genre": g, "version": fw_nom_version(nom), "sha256": _sha256(data), "taille": len(data), "url": "",
+                     "date": f"{datetime.datetime.fromtimestamp(os.path.getmtime(path)):%Y-%m-%d %H:%M}"}
+            out[nom] = x
+        return {"fichiers": out, "noms": d.get("noms") if isinstance(d.get("noms"), dict) else {}}
+
+
+def _stock_ecrire(d):
+    os.makedirs(FW_STOCK_DIR, exist_ok=True)
+    tmp = FW_STOCK_JSON + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({"_info": "Firmwares et bootloaders déjà téléchargés par TiltoCore : ils servent à flasher sans Internet. "
+                            "Un fichier peut être effacé ou ajouté à la main (garder son nom officiel).", **d},
+                  fh, ensure_ascii=False, indent=1)
+    os.replace(tmp, FW_STOCK_JSON)
+
+
+def stock_noms(genre, noms):
+    """Retient la liste de tous les fichiers publiés : hors ligne, elle évite de confondre deux cartes voisines."""
+    try:
+        with _STOCK_LOCK:
+            d = stock_lire()
+            if d["noms"].get(genre) != noms:
+                d["noms"][genre] = noms
+                _stock_ecrire(d)
+    except Exception:
+        log.exception("Stock de firmwares : liste des noms")
+
+
+def stock_octets(a):
+    """Contenu du fichier s'il est en stock et intact (empreinte vérifiée), sinon None."""
+    x = stock_lire()["fichiers"].get(a["nom"])
+    if not x:
+        return None
+    try:
+        with open(os.path.join(FW_STOCK_DIR, a["nom"]), "rb") as fh:
+            data = fh.read()
+    except OSError:
+        return None
+    h = _sha256(data)
+    if h != x["sha256"].lower() or (a.get("sha256") and h != a["sha256"].lower()):
+        log.warning("Stock : %s abîmé ou différent de la version officielle, pas utilisé", a["nom"])
+        return None
+    return data
+
+
+def fw_fetch(a, say=lambda *x: None):
+    """Contenu d'un firmware ou bootloader : du dossier firmware s'il y est, sinon téléchargé, vérifié et gardé."""
+    if a.get("local"):                           # fichier du PC : lu sur place, jamais copié dans le stock
+        with open(a["local"], "rb") as fh:
+            data = fh.read()
+        say(f"Fichier local (non officiel) : {a['local']}\n", "warn")
+        return data
+    data = stock_octets(a)
+    if data is not None:
+        say(f"{a['nom']} : repris du dossier firmware (empreinte vérifiée), pas de téléchargement.\n", "ok")
+        return data
+    if not a.get("url"):
+        raise RuntimeError(f"{a['nom']} n'est plus en stock ou est abîmé : il faut Internet pour le reprendre")
+    say(f"Téléchargement de {a['nom']}…\n")
+    req = urllib.request.Request(a["url"], headers={"User-Agent": "TiltoCore"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            data = r.read()
+    except OSError as e:                         # URLError, délai dépassé…
+        raise RuntimeError(f"téléchargement impossible, et {a['nom']} n'est pas en stock (ou il est abîmé) : il faut "
+                           f"Internet ({e})")
+    if a.get("sha256"):
+        if _sha256(data) != a["sha256"].lower():
+            raise RuntimeError(f"empreinte SHA-256 incorrecte pour {a['nom']} : fichier abîmé, installation annulée")
+        say("Empreinte SHA-256 vérifiée.\n", "ok")
+    log.info("Firmware %s téléchargé (%d octets)", a["nom"], len(data))
+    try:                                         # le garder ne doit jamais empêcher de flasher
+        nom, g = os.path.basename(a["nom"]), a.get("genre") or fw_genre(a["nom"])
+        if g:
+            with _STOCK_LOCK:
+                os.makedirs(FW_STOCK_DIR, exist_ok=True)
+                path = os.path.join(FW_STOCK_DIR, nom)
+                with open(path + ".tmp", "wb") as fh:
+                    fh.write(data)
+                os.replace(path + ".tmp", path)
+                d = stock_lire()
+                d["fichiers"][nom] = {"genre": g, "version": a.get("version") or fw_nom_version(nom), "sha256": _sha256(data),
+                                      "taille": len(data), "url": a["url"],
+                                      "date": f"{datetime.datetime.now():%Y-%m-%d %H:%M}"}
+                _stock_ecrire(d)
+    except Exception as e:
+        log.exception("Stock de firmwares")
+        say(f"(pas gardé dans le dossier firmware : {e})\n", "warn")
+    return data
+
+
+def stock_completer(assets, say=lambda *x: None):
+    """En arrière-plan : garde aussi les autres fichiers utiles de la même carte (mise à jour ET installation complète,
+    bootloader), pour pouvoir refaire n'importe quel flash hors ligne."""
+    todo = [a for a in assets if a and a.get("url")]
+
+    def work():
+        n = 0
+        for a in todo:
+            try:
+                if stock_octets(a) is None:
+                    fw_fetch(a)
+                    n += 1
+            except Exception as e:
+                log.info("Stock : %s pas repris (%s)", a["nom"], e)
+        if n:
+            say(f"{n} autre(s) fichier(s) de cette carte gardé(s) dans le dossier firmware, pour flasher sans Internet.\n")
+    if todo:
+        threading.Thread(target=work, daemon=True).start()
+
+
+FW_LOCAL = "-- Fichier local --"                 # première entrée de la liste des cartes
+ESP_PUCES = {0: "ESP32", 2: "ESP32-S2", 5: "ESP32-C3", 9: "ESP32-S3", 12: "ESP32-C2", 13: "ESP32-C6", 16: "ESP32-H2",
+             18: "ESP32-P4"}
+
+
+def fw_local(path):
+    """Analyse un firmware du PC (compilé maison…) d'après son CONTENU : {"nom", "local", "taille", "sha256", "forme"
+    ("bin" = programme seul, "merged" = complet, "uf2", "zip"), "puce"}. Lève une erreur claire si ce n'est pas un
+    firmware installable ici."""
+    with open(path, "rb") as fh:
+        d = fh.read()
+    a = {"nom": os.path.basename(path), "local": path, "taille": len(d), "sha256": "", "url": ""}
+
+    def u32(i):
+        return int.from_bytes(d[i:i + 4], "little")
+    if d[:4] == b"PK\x03\x04":
+        try:
+            _dat, img = dfu_package(d)
+        except RuntimeError:
+            raise
+        except Exception:
+            raise RuntimeError("ce .zip n'est pas un paquet DFU nRF52 (manifest.json et application attendus)")
+        if len(img) < 50000:
+            raise RuntimeError("le programme contenu dans ce .zip est trop petit pour être un firmware MeshCore")
+        return dict(a, forme="zip", puce="nRF52")
+    if len(d) >= 512 and u32(0) == 0x0A324655 and u32(4) == 0x9E5D5157:
+        fam = u32(28) if u32(8) & 0x2000 else 0
+        if fam == 0xD663823C:
+            raise RuntimeError("c'est un bootloader nRF52, pas un firmware")
+        puce = {0xADA52840: "nRF52", 0xE48BFF56: "RP2040", 0xE48BFF59: "RP2350"}.get(fam)
+        if not puce:
+            raise RuntimeError(f"fichier .uf2 pour une puce non prise en charge (famille {fam:#010x})")
+        return dict(a, forme="uf2", puce=puce)
+    complet = d[0x8000:0x8002] == b"\xaa\x50" and d[0x10000:0x10001] == b"\xe9" and \
+        (d[:1] == b"\xe9" or (d[:1] == b"\xff" and d[0x1000:0x1001] == b"\xe9"))      # table des partitions + programme
+    if complet or (d[:1] == b"\xe9" and u32(0x20) == 0xABCD5432):                     # ou programme seul
+        i = 0x10000 if complet else 0
+        n = int.from_bytes(d[i + 12:i + 14], "little")
+        return dict(a, forme="merged" if complet else "bin", puce=ESP_PUCES.get(n, f"ESP32 (type {n})"))
+    if d[:1] == b"\xe9":
+        raise RuntimeError("c'est un morceau de firmware ESP32 (bootloader ?), pas le programme : prends firmware.bin ou "
+                           "le fichier « merged »")
+    raise RuntimeError("ce fichier n'est pas un firmware reconnu (.bin ESP32, .uf2 ou .zip nRF52)")
+
+
+def fw_precharger(files, esp, say):
+    """Module pas branché : met en stock tous les fichiers de la carte (et l'outil esptool pour un ESP32), pour pouvoir
+    le flasher plus tard sans Internet. Renvoie True si tout est prêt."""
+    files = [a for a in files if a]
+    ok = bool(files)
+    for a in files:
+        if stock_octets(a) is not None:
+            say(f"{a['nom']} : déjà dans le dossier firmware.\n", "ok")
+            continue
+        try:
+            fw_fetch(a, say)
+        except Exception as e:
+            ok = False
+            say(f"✖ {a['nom']} : {e}\n", "err")
+    if esp:
+        try:
+            ensure_esptool(say)
+        except Exception as e:
+            ok = False
+            say(f"✖ outil esptool : {e}\n", "err")
+    say("\n✔ Tout est prêt : ce type de module peut être flashé sans Internet. Branche-le en USB, puis relance "
+        "l'installation.\n" if ok else
+        "\nTout n'a pas pu être préparé : réessaie avec Internet avant de partir.\n", "ok" if ok else "err")
+    return ok
+
+
+def fichiers_de_carte(boards, board, otafix=None):
+    """Tous les fichiers d'une carte : firmware (toutes les formes) et bootloader OTAFIX si c'est un nRF52."""
+    b = (boards or {}).get(board) or {}
+    out = list(b.values())
+    if "uf2" in b and "zip" in b and otafix:
+        out += list(((otafix.get("boards") or {}).get(otafix_board(board)) or {}).values())
+    return out
+
+
+def _stock_recents(genre, cle):
+    """Fichiers en stock d'un genre : pour chaque carte (cle(nom)), seulement ceux de sa version la plus récente."""
+    par = {}
+    for nom, x in stock_lire()["fichiers"].items():
+        if x.get("genre") == genre:
+            par.setdefault(cle(nom), []).append((fw_version(x.get("version") or "") or (0,), nom, x))
+    out = []
+    for lst in par.values():
+        top = max(v for v, _n, _x in lst)
+        out += [{"nom": n, "url": x.get("url", ""), "taille": x.get("taille", 0), "sha256": x["sha256"],
+                 "version": x.get("version", "")} for v, n, x in lst if v == top]
+    return out
+
+
+def ouvrir_stock():
+    """Ouvre le dossier des firmwares gardés dans l'explorateur de fichiers."""
+    import subprocess
+    try:
+        os.makedirs(FW_STOCK_DIR, exist_ok=True)
+        if IS_WIN:
+            os.startfile(FW_STOCK_DIR)
+        else:
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", FW_STOCK_DIR])
+    except Exception as e:
+        messagebox.showerror("TiltoCore", f"Impossible d'ouvrir le dossier {FW_STOCK_DIR} : {e}")
+
+
+def fw_stock(role):
+    """Comme fw_latest, avec les seuls fichiers en stock ("hors_ligne": True) ; None s'il n'y en a pas."""
+    assets = _stock_recents(role, lambda n: re.split(r"-v?\d+\.\d+", n)[0])
+    if not assets:
+        return None
+    ver = max((a["version"] for a in assets), key=lambda v: fw_version(v) or (0,))
+    return {"tag": "", "version": ver, "page": f"https://github.com/{FW_REPO}/releases", "assets": assets,
+            "hors_ligne": True, "noms": stock_lire()["noms"].get(role) or []}
+
+
+def otafix_stock():
+    """Comme otafix_latest, avec les seuls bootloaders en stock ; None s'il n'y en a pas."""
+    assets = _stock_recents("otafix", lambda n: re.sub(r"^update-", "", n).split("_bootloader-")[0])
+    if not assets:
+        return None
+    return {"tag": "", "version": max((a["version"] for a in assets), key=lambda v: fw_version(v) or (0,)),
+            "page": f"https://github.com/{OTAFIX_REPO}/releases", "boards": _otafix_boards(assets), "hors_ligne": True}
+
+
+def fw_guess_rel(model, boards, rel, pat, tx_max=None):
+    """fw_guess_board, prudent hors ligne : (carte, None), ou (None, carte reconnue mais pas en stock)."""
+    noms = (rel or {}).get("noms") if (rel or {}).get("hors_ligne") else None
+    toutes = fw_boards([{"nom": n} for n in noms], pat) if noms else boards
+    g = fw_guess_board(model, toutes, tx_max)
+    return (g, None) if g in boards else (None, g)
 
 
 def bootloader_info(text):
@@ -467,12 +795,17 @@ class FirmwareWindow:
         r1.pack(fill="x")
         ttk.Label(r1, text="Carte :").pack(side="left")
         self.board = tk.StringVar()
-        self.cb_board = ttk.Combobox(r1, textvariable=self.board, width=40, state="readonly")
+        self.local, self.local_err = None, ""
+        self.cb_board = ttk.Combobox(r1, textvariable=self.board, width=40, state="readonly", values=[FW_LOCAL])
         self.cb_board.pack(side="left", padx=6)
         self.cb_board.bind("<<ComboboxSelected>>", lambda e: self.update_choice())
         self.lbl_guess = ttk.Label(r1, foreground="#888", text="")
         self.lbl_guess.pack(side="left")
-        r2 = ttk.Frame(cf)
+        self.locf = ttk.Frame(cf)                # visible seulement pour « -- Fichier local -- »
+        ttk.Button(self.locf, text="Sélectionner le fichier…", command=self.choisir_local).pack(side="left")
+        self.lbl_local = ttk.Label(self.locf, text="", wraplength=600, justify="left")
+        self.lbl_local.pack(side="left", padx=8)
+        r2 = self.r2 = ttk.Frame(cf)
         r2.pack(fill="x", pady=(6, 0))
         self.full = tk.BooleanVar(value=False)
         self.chk_full = ttk.Checkbutton(r2, variable=self.full, command=self.update_choice, text=(
@@ -504,6 +837,9 @@ class FirmwareWindow:
         self.btn_page = ttk.Button(bf, text="Voir la version sur GitHub", state="disabled",
                                    command=lambda: webbrowser.open(self.rel["page"]) if self.rel else None)
         self.btn_page.pack(side="left")
+        bs = ttk.Button(bf, text="Dossier firmware", command=ouvrir_stock)
+        bs.pack(side="left", padx=6)
+        Tooltip(bs, "Firmwares et bootloaders déjà téléchargés : ils permettent de reflasher ces cartes sans Internet.")
 
         self.otafix, self.bl_found, self.force_bl = None, None, False
         self.blf = ttk.LabelFrame(f, text="Bootloader OTAFIX (nRF52 : mises à jour Bluetooth plus sûres)", padding=8)
@@ -698,7 +1034,7 @@ class FirmwareWindow:
 
     def usb_hint(self):
         """Ligne visible « branche-le en USB » pour un ESP32 mis à jour par câble, avec l'état du port."""
-        b = self.boards.get(self.board.get()) or {}
+        b = self.boards_get()
         esp = ("bin" in b or "merged" in b) and "uf2" not in b
         if not esp or self.mode.get() != "usb":
             self.lbl_usb.pack_forget()
@@ -763,6 +1099,8 @@ class FirmwareWindow:
             self.lbl_file.configure(text="✖ Liste des firmwares non disponible (GitHub injoignable ?).",
                                     foreground="#c00000")
             self.btn_fw_retry.pack(side="left", padx=(8, 0))
+            if self.board.get() == FW_LOCAL:     # un fichier du PC n'a pas besoin de GitHub
+                self.update_choice()
             return
         self.lbl_file.configure(foreground="#1a5fb4")
         self.rel = rel
@@ -774,17 +1112,32 @@ class FirmwareWindow:
             txt, col = f"Dernière version officielle : v{rel['version']} — mise à jour disponible", "#a15c00"
         else:
             txt, col = f"Dernière version officielle : v{rel['version']}", "#555"
+        self.btn_fw_retry.pack_forget()
+        if rel.get("hors_ligne"):
+            txt = (f"GitHub injoignable : dernier firmware en stock (dossier firmware) : v{rel['version']}"
+                   + (" — plus récent que celui installé" if inst and latest and inst < latest else ""))
+            col = "#a15c00"
+            self.btn_fw_retry.pack(side="left", padx=(8, 0))
         self.lbl_latest.configure(text=txt, foreground=col)
         self.btn_page.configure(state="normal")
-        names = sorted(self.boards, key=str.lower)
+        names = [FW_LOCAL] + sorted(self.boards, key=str.lower)
         self.cb_board.configure(values=names)
-        g = fw_guess_board(self.dev.get("model"), self.boards, self.tx_max()) or (
-            fw_guess_board(self.rep["name"], self.boards) if self.rep and not self.board.get() else None)
+        if self.board.get() == FW_LOCAL:         # déjà choisi : la lecture du modèle ne le remplace pas
+            self.update_choice()
+            return
+        pat = FW_ROLES[self.role][1]
+        g, absente = fw_guess_rel(self.dev.get("model"), self.boards, rel, pat, self.tx_max())
+        if not g and not absente and self.rep and not self.board.get():
+            g, absente = fw_guess_rel(self.rep["name"], self.boards, rel, pat)
+        if absente:                              # hors ligne : ne surtout pas proposer une carte voisine
+            self.board.set("")
         if self.board.get() and not g:
             g = self.board.get()
         if g:
             self.board.set(g)
             self.lbl_guess.configure(text=f"(choisie d'après le modèle du {self.mot} — vérifie)", foreground="#888")
+        elif absente:
+            self.lbl_guess.configure(text=f"({absente} : pas en stock, il faut Internet)", foreground="#c00000")
         elif fw_tbeam(self.dev.get("model")):
             self.lbl_guess.configure(text="(T-Beam : choisis selon sa puce radio, SX1262 ou SX1276)",
                                      foreground="#c00000")
@@ -797,8 +1150,48 @@ class FirmwareWindow:
         mc = self.app.worker.mc
         return ((mc.self_info or {}) if mc and not self.rep else {}).get("max_tx_power")
 
+    def choisir_local(self):
+        """Boîte de sélection de fichier du système ; le fichier est analysé tout de suite."""
+        from tkinter import filedialog
+        d = self.app.cfg.get("firmware_dossier") or ""
+        path = filedialog.askopenfilename(
+            parent=self.win, title="Firmware à installer", initialdir=d if os.path.isdir(d) else None,
+            filetypes=[("Firmware (.bin, .uf2, .zip)", "*.bin *.uf2 *.zip"), ("Tous les fichiers", "*.*")])
+        if not path:
+            return
+        path = os.path.normpath(path)
+        self.app.cfg["firmware_dossier"] = os.path.dirname(path)
+        save_config(self.app.cfg)
+        self.lire_local(path)
+
+    def lire_local(self, path):
+        """Analyse (ou relit, s'il vient d'être recompilé) le fichier local. Renvoie True s'il est installable."""
+        try:
+            self.local, self.local_err = fw_local(path), ""
+        except Exception as e:
+            self.local, self.local_err = None, f"{os.path.basename(path)} : {e}"
+        self.update_choice()
+        return self.local is not None
+
+    def boards_get(self):
+        """Fichiers de la carte choisie ; pour un fichier local, la même forme avec ce seul fichier."""
+        if self.board.get() == FW_LOCAL:
+            return {self.local["forme"]: self.local} if self.local else {}
+        return self.boards.get(self.board.get()) or {}
+
     def choice(self):
         """(type, fichier) à installer : ("esp32", asset) ou ("uf2", asset) ou (None, None)."""
+        if self.board.get() == FW_LOCAL:
+            a, ota = self.local, self.mode.get() == "ota"
+            if not a:
+                return None, None
+            if a["forme"] == "zip":
+                return ("dfu", a) if ota else (None, None)
+            if a["forme"] == "uf2":
+                return (None, None) if ota else ("uf2", a)
+            if ota:
+                return ("ota", a) if self.rep and a["forme"] == "bin" else (None, None)
+            return "esp32", a
         b = self.boards.get(self.board.get()) or {}
         if self.mode.get() == "ota" and "zip" in b and "uf2" in b:   # nRF52 : DFU Bluetooth avec le .zip
             return "dfu", b["zip"]
@@ -864,26 +1257,51 @@ class FirmwareWindow:
 
     def update_choice(self):
         self.bl_update()
-        if not getattr(self, "rel", None):     # liste des firmwares pas encore lue (attente ou erreur affichée)
+        local = self.board.get() == FW_LOCAL
+        if local:
+            self.locf.pack(fill="x", pady=(6, 0), before=self.r2)
+            if self.local:
+                forme = {"bin": "programme seul", "merged": "complet : efface les réglages", "uf2": "copie USB",
+                         "zip": "paquet Bluetooth"}[self.local["forme"]]
+                txt, col = f"{self.local['nom']}   ({self.local['puce']}, {forme})", "#1a5fb4"
+            else:
+                txt, col = (f"✖ {self.local_err}", "#c00000") if self.local_err else ("sélectionner le fichier", "#888")
+            self.lbl_local.configure(text=txt, foreground=col)
+            self.lbl_guess.configure(text="(firmware non officiel : vérifie qu'il est fait pour ta carte)",
+                                     foreground="#c05000")
+            if self.local:                     # le type de fichier impose la méthode
+                if self.local["forme"] == "zip":
+                    self.mode.set("ota")
+                elif self.local["forme"] in ("uf2", "merged"):
+                    self.mode.set("usb")
+        else:
+            self.locf.pack_forget()
+            if self.board.get() and "non officiel" in str(self.lbl_guess.cget("text")):
+                self.lbl_guess.configure(text="")
+        if not getattr(self, "rel", None) and not local:     # liste pas encore lue (attente ou erreur affichée)
             return
-        b = self.boards.get(self.board.get()) or {}
-        esp = ("bin" in b) and "uf2" not in b
-        nrf = "zip" in b and "uf2" in b
+        b = self.boards_get()
+        esp = ("bin" in b or "merged" in b) and "uf2" not in b
+        nrf = ("zip" in b or self.local["puce"] == "nRF52") if local and b else "zip" in b and "uf2" in b
         ota_ok = (esp or nrf) if self.rep else nrf
+        if local and b:
+            ota_ok = "zip" in b or ("bin" in b and bool(self.rep))
+            self.full.set("merged" in b)
         self.rb_ota.configure(state="normal" if ota_ok or not b else "disabled")
         if not ota_ok and b and self.mode.get() == "ota":
             self.mode.set("usb")
         self.usb_hint()
-        if esp:                                  # OTAFIX et le mode DFU ne concernent que les nRF52
+        if esp or local:                         # OTAFIX : nRF52 officiels seulement (il réinstalle leur firmware)
             self.blf.pack_forget()
+        elif not self.blf.winfo_manager():
+            self.blf.pack(fill="x", pady=(8, 0), before=self.lf_out)
+        if esp:                                  # le mode DFU n'existe que sur les nRF52
             self.btn_dfu_out.pack_forget()
         else:
-            if not self.blf.winfo_manager():
-                self.blf.pack(fill="x", pady=(8, 0), before=self.lf_out)
             if not self.btn_dfu_out.winfo_manager():
                 self.btn_dfu_out.pack(side="left", padx=(6, 0), after=self.btn_cancel)
         chip = "nrf" if nrf else "esp" if esp else None
-        if not self.rep and b and chip != getattr(self, "_chip_said", None):
+        if not self.rep and b and not local and chip != getattr(self, "_chip_said", None):
             self._chip_said = chip
             if chip == "nrf":
                 self.write(f"\n{self.board.get()} est un nRF52 : la mise à jour est possible par Bluetooth "
@@ -895,10 +1313,16 @@ class FirmwareWindow:
         kind, a = self.choice()
         if kind in ("ota", "dfu"):
             self.full.set(False)
-        self.chk_full.configure(state="normal" if "merged" in b and kind == "esp32" else "disabled")
+        self.chk_full.configure(state="normal" if "merged" in b and kind == "esp32" and not local else "disabled")
+        if not a and local:
+            self.lbl_file.configure(text="Ce fichier ne convient pas à la méthode choisie." if b else "")
+            self.btn_flash.configure(state="disabled")
+            return
         if not a:
-            self.lbl_file.configure(text="Pas de fichier installable ici pour cette carte : utilise le flasheur "
-                                         "web officiel." if self.board.get() else "")
+            self.lbl_file.configure(text="" if not self.board.get() else
+                                    "Ce type de fichier n'est pas en stock pour cette carte : il faut Internet."
+                                    if self.rel.get("hors_ligne") else
+                                    "Pas de fichier installable ici pour cette carte : utilise le flasheur web officiel.")
             self.btn_flash.configure(state="disabled")
             return
         where = ("à l'adresse 0x0 (complète)" if self.full.get() else "à l'adresse 0x10000 (programme seul)") \
@@ -917,9 +1341,25 @@ class FirmwareWindow:
             return
         board = self.board.get()
         model = self.dev.get("model", "?")
-        warn = "" if fw_guess_board(model, {board: 1}, self.tx_max()) else \
-            f"\n\nATTENTION : la carte choisie ({board}) ne correspond pas au modèle annoncé ({model})."
-        if self.rep and model == "?":
+        if a.get("local"):
+            if not self.lire_local(a["local"]):  # relu : il a pu être recompilé ou déplacé depuis
+                return
+            kind, a = self.choice()
+            if not a:
+                return
+            if kind == "esp32" and not self.port.get().strip():
+                messagebox.showwarning("TiltoCore", "Branche le module en USB : son port n'est pas encore trouvé.",
+                                       parent=self.win)
+                return
+            warn = (f"\n\nFIRMWARE NON OFFICIEL, pour puce {a['puce']}. TiltoCore ne peut pas vérifier qu'il est fait "
+                    f"pour cette carte ({model}) : une autre carte avec la même puce peut avoir un autre câblage.")
+            g = fw_guess_board(model, self.boards, self.tx_max()) if self.boards else None
+            if g and ("uf2" in self.boards[g]) != (kind in ("uf2", "dfu")):
+                warn += f"\n\nATTENTION : le module annonce « {model} », qui n'utilise PAS ce type de puce."
+        else:
+            warn = "" if fw_guess_board(model, {board: 1}, self.tx_max()) else \
+                f"\n\nATTENTION : la carte choisie ({board}) ne correspond pas au modèle annoncé ({model})."
+        if self.rep and model == "?" and not a.get("local"):
             warn = f"\n\nVérifie bien que le répéteur est une carte « {board} » : il n'a pas donné son modèle."
         port = None
         if kind == "ota":
@@ -949,7 +1389,7 @@ class FirmwareWindow:
         elif kind == "esp32":
             port = (self.port.get().split(" — ")[0]).strip()
             if not port:
-                messagebox.showwarning("TiltoCore", f"Choisis le port USB du {self.mot}.", parent=self.win)
+                self.precharger(board)
                 return
             msg = (f"Installer {a['nom']} sur le {'répéteur' if self.rep else 'compagnon'} branché en USB ({port}) ?\n\n"
                    + ("Installation COMPLÈTE : les réglages, contacts et canaux seront effacés."
@@ -964,6 +1404,7 @@ class FirmwareWindow:
                    f"puis le {self.mot} redémarre." + warn)
         if not messagebox.askyesno("TiltoCore — firmware", msg, parent=self.win, icon="warning" if warn else "question"):
             return
+        self.board_flash = board
         self.busy = True
         self.cancel = False
         self.btn_flash.configure(state="disabled")
@@ -983,17 +1424,11 @@ class FirmwareWindow:
         ok = False
         path = None
         try:
-            self.say(f"\nTéléchargement de {a['nom']}…\n")
-            req = urllib.request.Request(a["url"], headers={"User-Agent": "TiltoCore"})
-            with urllib.request.urlopen(req, timeout=120) as r:
-                data = r.read()
-            if a.get("sha256"):
-                if hashlib.sha256(data).hexdigest() != a["sha256"]:
-                    raise RuntimeError("empreinte SHA-256 incorrecte : fichier abîmé, installation annulée")
-                self.say("Empreinte SHA-256 vérifiée.\n", "ok")
+            self.say("\n")
+            data = fw_fetch(a, self.say)
+            self.garder_carte()
             if kind not in ("ota", "dfu"):               # envoi par radio : directement depuis la mémoire
                 path = temp_ecrit(a["nom"], data)
-            log.info("Firmware %s téléchargé (%d octets)", a["nom"], len(data))
             if kind == "ota":
                 ok = self.run_ota(data, a)
             elif kind == "dfu":
@@ -1202,7 +1637,7 @@ class FirmwareWindow:
 
     def verify_later(self, a, delay=45):
         """Après une installation à distance : attendre le redémarrage, puis lire « ver » par la radio."""
-        want = fw_version(self.rel["version"]) if self.rel else fw_version(a["nom"])
+        want = None if a.get("local") else fw_version(self.rel["version"]) if self.rel else fw_version(a["nom"])
         self.write(f"Vérification automatique de la version (commande ver) dans {delay} s…\n")
 
         def run():
@@ -1236,9 +1671,9 @@ class FirmwareWindow:
                     if self.rel:
                         self.loaded(self.rel, None)
                     good = want and fw_version(v)[:3] == want[:3]
-                    self.write(f"ver → {v}\n" + ("Le répéteur fonctionne avec la nouvelle version. ✔\n" if good
+                    self.write(f"ver → {v}\n" + ("Le répéteur répond, avec ton firmware local.\n" if a.get("local") else "Le répéteur fonctionne avec la nouvelle version. ✔\n" if good
                                                  else "Attention : ce n'est pas la version installée.\n"),
-                               "ok" if good else "warn")
+                               "ok" if good or a.get("local") else "warn")
                 else:
                     self.write("Le répéteur ne répond pas encore à « ver » : réessaie dans quelques minutes depuis "
                                "« Configuration… » (reconnexion admin si besoin).\n", "warn")
@@ -1310,6 +1745,7 @@ class FirmwareWindow:
                    f"Ne débranche pas le {self.mot} pendant l'opération. Les réglages du {self.mot} sont gardés.")
         if not messagebox.askyesno("TiltoCore — bootloader", msg, parent=self.win, icon="warning"):
             return
+        self.board_flash = self.board.get()
         self.busy, self.cancel = True, False
         self.btn_flash.configure(state="disabled")
         self.btn_bl.configure(state="disabled")
@@ -1318,22 +1754,36 @@ class FirmwareWindow:
         threading.Thread(target=self.run_bl, args=(remote, bla, fwa), daemon=True).start()
 
     def fetch(self, a):
-        import hashlib
-        self.say(f"Téléchargement de {a['nom']}…\n")
-        req = urllib.request.Request(a["url"], headers={"User-Agent": "TiltoCore"})
-        with urllib.request.urlopen(req, timeout=120) as r:
-            data = r.read()
-        if a.get("sha256"):
-            if hashlib.sha256(data).hexdigest() != a["sha256"]:
-                raise RuntimeError(f"empreinte SHA-256 incorrecte pour {a['nom']} : installation annulée")
-            self.say("Empreinte SHA-256 vérifiée.\n", "ok")
-        return data
+        return fw_fetch(a, self.say)
+
+    def precharger(self, board):
+        """« Installer » sans module branché : les fichiers sont téléchargés d'avance, rien n'est flashé."""
+        self.busy = True
+        self.btn_flash.configure(state="disabled")
+        self.write("\nPas de module trouvé en USB : rien n'est installé, mais je prépare les fichiers pour plus tard.\n",
+                   "warn")
+        files = fichiers_de_carte(self.boards, board, self.otafix)
+
+        def work():
+            try:
+                fw_precharger(files, True, self.say)
+            finally:
+                def done():
+                    self.busy = False
+                    self.update_choice()
+                self.ui(done)
+        threading.Thread(target=work, daemon=True).start()
+
+    def garder_carte(self):
+        """Garde en stock tous les fichiers de la carte choisie, pour la reflasher sans Internet."""
+        stock_completer(fichiers_de_carte(self.boards, self.board_flash, self.otafix), self.say)
 
     def run_bl(self, remote, bla, fwa):
         ok = False
         self.bl_done = False
         try:
             bl, fw = self.fetch(bla), self.fetch(fwa)
+            self.garder_carte()
             ok = self.run_bl_dfu(bl, fw, fwa) if remote else self.run_bl_usb(bl, fw, bla, fwa)
         except DfuCancelled:
             self.say("Annulé.\n", "err")

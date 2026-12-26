@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.11.5 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -188,12 +188,18 @@ def sync_canaux_communs(timeout=15):
 
 
 def bilan_canaux(app, lignes):
-    """Compare un modèle au compagnon connecté : {"canaux", "contacts" (à ajouter), "deja", "autre" (même nom, autre
-    clé), "erreurs", "manque" (nombre de canaux sans place)}."""
+    """Compare un modèle au compagnon connecté (voir comparer_canaux)."""
     w = app.worker
+    return comparer_canaux(lignes, w.channels, lambda k: w.mc.get_contact_by_key_prefix(k[:12]),
+                           (w.mc.self_info or {}).get("public_key"))
+
+
+def comparer_canaux(lignes, channels, a_contact, moi=""):
+    """Compare un modèle aux canaux et contacts d'un compagnon : {"canaux", "contacts" (à ajouter), "deja", "autre" (même nom, autre
+    clé), "erreurs", "manque" (nombre de canaux sans place)}."""
     canaux, contacts, err = lire_lignes_canaux(lignes)
-    par_cle = {(c.get("secret") or "").lower() for c in w.channels if not c["empty"]}
-    noms = {c["name"].lower() for c in w.channels if not c["empty"]}
+    par_cle = {(c.get("secret") or "").lower() for c in channels if not c["empty"]}
+    noms = {c["name"].lower() for c in channels if not c["empty"]}
     b = {"canaux": [], "contacts": [], "deja": [], "autre": [], "erreurs": err}
     for c in canaux:
         if c["secret"] in par_cle:
@@ -204,15 +210,15 @@ def bilan_canaux(app, lignes):
             b["canaux"].append(c)
             par_cle.add(c["secret"])
             noms.add(c["name"].lower())
-    vus, moi = set(), ((w.mc.self_info or {}).get("public_key") or "").lower()
+    vus, moi = set(), (moi or "").lower()
     for c in contacts:
         nom = c.get("name") or c["key"][:8]
-        if c["key"] == moi or c["key"] in vus or w.mc.get_contact_by_key_prefix(c["key"][:12]):
+        if c["key"] == moi or c["key"] in vus or a_contact(c["key"]):
             b["deja"].append(nom)
         else:
             vus.add(c["key"])
             b["contacts"].append(c)
-    libres = sum(1 for c in w.channels if c["empty"] and c["idx"] != 0)
+    libres = sum(1 for c in channels if c["empty"] and c["idx"] != 0)
     b["manque"] = max(0, len(b["canaux"]) - libres)
     return b
 
@@ -232,6 +238,47 @@ def bilan_texte(b):
     if b["erreurs"]:
         out.append("lignes ignorées : " + " ; ".join(b["erreurs"]))
     return "\n".join(out)
+
+
+async def installer_canaux_usb(mc, lignes, max_canaux=40):
+    """Comme installer_canaux, sur un compagnon ouvert directement (USB, « Préparer un module »)."""
+    c, channels, res = mc.commands, [], []
+    for i in range(max_canaux):
+        r = await c.get_channel(i)
+        if r is None or r.type == EventType.ERROR:
+            break
+        n, k = r.payload.get("channel_name", ""), r.payload.get("channel_secret", b"") or b""
+        channels.append({"idx": i, "name": n, "empty": not n and not any(k), "secret": bytes(k).hex()})
+    r = await c.get_contacts(timeout=15)
+    cts = r.payload if r is not None and r.type != EventType.ERROR and isinstance(r.payload, dict) else {}
+    cles = {str(k).lower() for k in cts}
+    b = comparer_canaux(lignes, channels, lambda k: k in cles, (mc.self_info or {}).get("public_key"))
+    libres = [x["idx"] for x in channels if x["empty"] and x["idx"] != 0]
+    for x in b["canaux"]:
+        if not libres:
+            res.append((f"canal {x['name']}", "Erreur : plus d'emplacement de canal libre."))
+            continue
+        r = await c.set_channel(libres[0], x["name"], bytes.fromhex(x["secret"]))
+        ok = r is not None and r.type != EventType.ERROR
+        if ok:
+            libres.pop(0)
+        res.append((f"canal {x['name']}", "ajouté" if ok else "Erreur : refusé par le compagnon."))
+    for x in b["contacts"]:
+        nom = (x.get("name") or x["key"][:8])[:31]
+        if x.get("advert"):
+            r = await c.import_contact(x["advert"])
+        else:
+            r = await c.add_contact({
+                "public_key": x["key"], "type": int(x.get("type") or 1), "flags": 0, "out_path_len": -1, "out_path": "",
+                "out_path_hash_mode": 0, "adv_name": nom, "last_advert": int(time.time()), "adv_lat": 0.0,
+                "adv_lon": 0.0})
+        ok = r is not None and r.type != EventType.ERROR
+        res.append((f"contact {nom}", "ajouté" if ok else "Erreur : refusé par le compagnon."))
+    if b["deja"]:
+        res.append(("déjà dans le compagnon", ", ".join(b["deja"])))
+    if b["autre"]:
+        res.append(("pas touché (même nom, autre clé)", ", ".join(b["autre"])))
+    return res
 
 
 async def installer_canaux(app, b):
@@ -414,7 +461,8 @@ def choisir_du_compagnon(app, parent, ajouter):
     def fermer():
         d.destroy()
         try:
-            parent.grab_set()
+            if modal:                          # la fenêtre d'avant était modale : elle le redevient
+                parent.grab_set()
             parent.focus_force()
         except tk.TclError:
             pass
@@ -430,6 +478,7 @@ def choisir_du_compagnon(app, parent, ajouter):
     btn.pack(side="right", padx=6)
     d.protocol("WM_DELETE_WINDOW", fermer)
     remplir()
+    modal = parent.grab_status() is not None
     d.grab_set()
     d.focus_force()
     ent.focus_set()
@@ -522,7 +571,8 @@ def canaux_model_dialog(app, parent, select, on_use):
     def fermer():
         d.destroy()
         try:
-            parent.grab_set()
+            if modal:                          # la fenêtre d'avant était modale : elle le redevient
+                parent.grab_set()
             parent.focus_force()
         except tk.TclError:
             pass
@@ -564,5 +614,6 @@ def canaux_model_dialog(app, parent, select, on_use):
     d.protocol("WM_DELETE_WINDOW", fermer)
     load_list(select)
     d.esc_dirty = lambda: lignes() != st["shown"]
+    modal = parent.grab_status() is not None
     d.grab_set()
     d.focus_force()
