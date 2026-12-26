@@ -6,7 +6,7 @@ BOOT + RESET), flashe, puis configure le module : il est prêt à l'emploi.
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) et des autres modules (tc_firmware, tc_repeteur…) y sont
 reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.1 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.2 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -87,6 +87,9 @@ GENERIC_USB = re.compile(r"^microsoft$|p[ée]riph[ée]rique s[ée]rie usb|usb se
                          r"^\(?standard|serial port|^com\d+$", re.I)
 
 
+ZEPH_USB = {4: "ZephCore Repeater", 5: "ZephCore Observer", 6: "ZephCore Companion", 7: "ZephCore Sensor"}
+
+
 def usb_ports():
     """Ports série USB : [{"port", "vid", "pid", "famille", "desc", "texte"}]."""
     out = []
@@ -96,6 +99,8 @@ def usb_ports():
             if p.vid is None:
                 continue
             fam, fdesc = USB_VIDS.get(p.vid, ("?", "appareil USB-série"))
+            if p.vid == 0x2FE3 and p.pid in ZEPH_USB:      # Windows ne donne pas le nom : on le déduit du numéro
+                fdesc = ZEPH_USB[p.pid]
             # Windows donne souvent un nom générique (« Microsoft », « Périphérique série USB (COM8) ») : inutile
             words = " ".join(x for x in (p.manufacturer, p.product, p.description)
                              if x and x != "n/a" and not GENERIC_USB.search(x))
@@ -791,6 +796,9 @@ class PrepareWindow:
         self.btn_bl.grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
         Tooltip(self.btn_fiche, "Ouvre la fiche du module dans TiltoCore (voisins, position, régions, lien contact, "
                                 "configuration admin, firmware…).")
+        self.btn_zeph = ttk.Button(fa, text="Mettre à jour ZephCore…", command=self.maj_zeph)
+        Tooltip(self.btn_zeph, "Installe la dernière version de ZephCore (firmware non officiel déjà présent sur ce module) "
+                               "en gardant ses réglages.")
         self.ready = False
         Tooltip(self.btn_bl, "nRF52 : passe un instant en mode bootloader pour lire sa version, puis le module "
                              "redémarre (un appui sur RESET) et l'analyse est refaite.\nRien n'est modifié.")
@@ -1584,7 +1592,7 @@ class PrepareWindow:
         for wdg in (self.lbl_conf, self.btn_sel_conf):          # un modèle par type : répéteur ou compagnon
             wdg.configure(state="normal")
         port_ok = bool(self.port.get().split(" — ")[0].strip()) and not self.det.get("lecteur")
-        can_conf = not self.busy and (conf == "ble" or port_ok)
+        can_conf = not self.busy and (conf == "ble" or port_ok) and not (self.zeph() and conf != "ble")
         hint = {"cli": "Nom, mot de passe (laissé vide : inchangé), configuration et modèle de région, puis "
                        "redémarrage du module.",
                 "usb": "Nom, heure, configuration, puis canaux et contacts qui manquent (rien n'est effacé).",
@@ -1592,7 +1600,7 @@ class PrepareWindow:
                        "et connecte-le ; nom, configuration, canaux et contacts lui sont alors envoyés par Bluetooth."}[conf]
         try:
             self.btn_conf.configure(state="normal" if can_conf else "disabled")
-            self.lbl_conf_hint.configure(text=hint)
+            self.lbl_conf_hint.configure(text=ZEPH_CONF if self.zeph() and conf != "ble" else hint)
         except tk.TclError:
             pass
         warn = ""
@@ -1629,6 +1637,8 @@ class PrepareWindow:
             ftxt = f"Réinstaller le firmware {have} (déjà à jour : coche seulement pour le réinstaller)"
         elif up is False:
             ftxt = f"Mettre à jour le firmware {have} → {last_v}"
+        elif self.zeph():
+            ftxt = f"Remplacer ZephCore par le firmware officiel MeshCore {last_v} (réglages perdus)"
         else:
             ftxt = f"Installer le firmware MeshCore {last_v}"
         try:
@@ -1665,16 +1675,30 @@ class PrepareWindow:
         typ, bv = self.det.get("bl_type"), self.det.get("bl_ver", "")
         last = (self.otafix or {}).get("version", "")
         recent = typ == "otafix" and (not last or (fw_version(bv) and fw_version(bv) >= fw_version(last)))
-        self.use_otafix.set(not recent)
-        self.repl_gdfu.set(typ == "gdfu")
+        self.use_otafix.set(not recent and not self.zeph())
+        self.repl_gdfu.set(typ == "gdfu" and not self.zeph())
         self._fw_preset = False
         self.preset_firmware()
+
+    def maj_zeph(self):
+        """Ouvre la fenêtre Firmware pour ce module branché, avec les infos déjà lues en USB."""
+        d = self.det
+        rep = "compagnon" not in (d.get("firmware") or "compagnon") and "ompanion" not in (d.get("usb_texte") or "")
+        r = {"key": (d.get("publique") or d.get("port") or "usb").lower(), "name": d.get("nom") or "module branché", "typ": 2}
+        FirmwareWindow.open(self.app, {"model": d.get("carte") or "", "ver": d.get("ver") or "zephcore"},
+                            "repeater" if rep else "companion", r if rep else None, usb=True)
+
+    def zeph(self):
+        """Version ZephCore du module détecté (« ? » si seul l'USB l'indique), None sinon."""
+        return fw_zeph(self.det.get("ver")) or ("?" if self.det.get("usb_zeph") else None)
 
     def fw_up_to_date(self):
         """True si le firmware détecté est au moins la dernière version publiée pour le rôle choisi ;
         None si on ne sait pas (pas de MeshCore détecté, version illisible, GitHub injoignable)."""
         rel = self.rel.get(self.role_def()[2]) or {}
         have, last = fw_version(self.det.get("ver")), fw_version(rel.get("version"))
+        if self.zeph():                             # autre firmware : ses versions ne se comparent pas
+            return None
         if not (have and last) or not (self.det.get("firmware") or "").startswith("MeshCore"):
             return None
         return have >= last
@@ -1686,7 +1710,7 @@ class PrepareWindow:
         up = self.fw_up_to_date()
         if up is None and not (self.rel.get(self.role_def()[2]) or {}).get("version"):
             return                                  # dernière version pas encore connue : on réessaiera
-        self.inst_fw.set(not up)
+        self.inst_fw.set(not up and not self.zeph())  # ZephCore : le remplacer se décide, rien n'est coché d'office
         self._fw_preset = True
 
     def det_is_cli(self):
@@ -1702,7 +1726,8 @@ class PrepareWindow:
                                                "aucun reconnu" if d.get("ports") else "—")
         an["role"] = d.get("role") or ("compagnon USB" if "compagnon" in (d.get("firmware") or "") else "—")
         ver = (d.get("ver") or "").split(" ")[0]
-        an["version"] = ver or "—"
+        zeph = self.zeph()
+        an["version"] = fw_label(ver) if ver else "ZephCore (non officiel)" if zeph else "—"
         an["nom"] = d.get("nom") or "—"
         an["cle"] = (d.get("publique") or "")[:16] + ("…" if d.get("publique") else "—")
         rd = d.get("radio") or ""
@@ -1718,7 +1743,11 @@ class PrepareWindow:
         msgs, col = [], "#1a7f37"
         ready = {"fw": False, "bl": d.get("famille") != "nrf52", "conf": not self.conf_cmds()}
         have, last = fw_version(ver), fw_version(rel.get("version"))
-        if have and last:
+        if zeph:
+            msgs.append(f"ZephCore{'' if zeph == '?' else ' ' + zeph}, firmware non officiel. TiltoCore peut le mettre à jour "
+                        "(réglages gardés), mais ne le configure pas encore. Le remplacer par le firmware officiel efface tous ses réglages.")
+            col = "#b26b00"
+        elif have and last:
             ready["fw"] = have >= last
             if have >= last:
                 msgs.append(f"Firmware à jour (dernière publiée : {rel['version']}).")
@@ -1727,7 +1756,9 @@ class PrepareWindow:
                             "(« Mise à jour seulement » garde nom, clé et réglages).")
                 col = "#b26b00"
         typ, bv = d.get("bl_type"), d.get("bl_ver", "")
-        if typ == "gdfu":
+        if zeph:
+            pass                             # ni conseil de bootloader, ni comparaison avec nos modèles
+        elif typ == "gdfu":
             msgs.append(f"Bootloader GDFU {bv} → passer à OTAFIX conseillé (mise à jour par Bluetooth ; MeshCore "
                         "1.19 ne sait pas encore utiliser GDFU) : case « Remplacer GDFU par OTAFIX ».")
             col = "#b26b00"
@@ -1744,7 +1775,7 @@ class PrepareWindow:
             col = "#b26b00"
         elif d.get("famille") == "nrf52" and d.get("port"):
             msgs.append("Bootloader pas encore lu : « Lire le bootloader ».")
-        if d.get("reglages") and self.conf_cmds():
+        if d.get("reglages") and self.conf_cmds() and not zeph:
             model_cmds = self.conf_cmds() + self.region_cmds()
             ec = config_ecarts(model_cmds, d)
             if ec:
@@ -1754,7 +1785,7 @@ class PrepareWindow:
             else:
                 msgs.append(f"Configuration conforme à « {self.conf.get()} ».")
                 ready["conf"] = True
-        if not d.get("firmware") and d.get("ports") and not d.get("lecteur"):
+        if not d.get("firmware") and d.get("ports") and not d.get("lecteur") and not zeph:
             if d.get("famille") == "esp32":
                 msgs.append("Le module ne répond pas sur l'USB. Si c'est un compagnon Bluetooth, c'est normal : il ne "
                             "se pilote qu'en Bluetooth (rôle « Compagnon Bluetooth » ; nom et radio s'envoient une "
@@ -1775,6 +1806,10 @@ class PrepareWindow:
                 lb.configure(text=an.get(k, "—"))
             self.lbl_bilan.configure(text=" ".join(msgs), foreground=col)
             self.btn_fiche.configure(state="normal" if d.get("publique") or d.get("nom") else "disabled")
+            if zeph:
+                self.btn_zeph.grid(row=6, column=2, columnspan=2, sticky="w", pady=(6, 0))
+            else:
+                self.btn_zeph.grid_remove()
         except tk.TclError:
             pass
 
@@ -1845,6 +1880,8 @@ class PrepareWindow:
                 d.setdefault("port", p["port"])
                 d.setdefault("famille", p["famille"])
                 d.setdefault("usb_texte", p["texte"])
+                if "zephcore" in (p["desc"] + p["texte"]).lower():
+                    d["usb_zeph"] = True
                 lines.append(f"{p['port']} : {p['desc']}" + (f" — {p['texte']}" if p["texte"] else ""))
                 if d.get("firmware"):
                     continue
@@ -1886,9 +1923,11 @@ class PrepareWindow:
                     except Exception as e:
                         log.info("esptool chip_id : %s", e)
             if d.get("firmware"):
-                lines.append(f"Firmware trouvé : {d['firmware']}" + (f" {d['ver']}" if d.get("ver") else "")
+                lines.append(f"Firmware trouvé : {d['firmware']}" + (f" {fw_label(d['ver'])}" if d.get("ver") else "")
                              + (f", nom « {d['nom']} »" if d.get("nom") else "")
                              + (f", carte {d['carte']}" if d.get("carte") else ""))
+            elif d.get("usb_zeph"):
+                lines.append("Firmware : ZephCore (non officiel), reconnu à son nom USB ; il ne répond pas sur ce port.")
             elif ports and not drive:
                 lines.append("Firmware : aucun firmware MeshCore reconnu (module vierge, autre firmware, ou "
                              "module qui ne répond pas sur l'USB).")
@@ -1939,7 +1978,7 @@ class PrepareWindow:
                 self.lbl_radio_src.configure(text="(lue sur le module branché)")
             configured = (d.get("firmware") or "").startswith("MeshCore")
             self._avant_complet = None
-            self.mode.set("maj" if configured else "neuf")
+            self.mode.set("maj" if configured and not self.zeph() else "neuf")
             self.erase.set(not configured)
             self.keep.set(False)
             fw = (d.get("firmware") or "").lower()
@@ -2040,13 +2079,19 @@ class PrepareWindow:
         elif self.det.get("carte") and not fw_guess_board(self.det["carte"], {board: 1},
                                                                 self.det.get("tx_max")):
             warn = f"\n\nATTENTION : le module annonce « {self.det['carte']} », pas « {board} »."
+        if self.zeph() and self.fw_effective() and not self.is_local() and kind == "esp32" \
+                and (self.mode.get() == "maj" or not self.erase.get()):
+            messagebox.showwarning("TiltoCore", ZEPH_ESP32, parent=self.win)
+            return
+        if self.zeph() and self.fw_effective() and not self.is_local():
+            warn += ZEPH_FLASH.format(v="" if self.zeph() == "?" else self.zeph())
         if self.mode.get() != "maj":
             warn += self.bande_alerte()
         lab = self.role_def()[1]
         steps = [f"Rôle : {lab}, fichier local {self.local['nom']}"] if self.is_local() else [
             f"Rôle : {lab}, carte {board}, " + (
             f"firmware MeshCore {self.rel[self.role_def()[2]].get('version')}" if self.fw_effective()
-            else "firmware gardé tel quel (déjà à jour)")]
+            else "firmware gardé tel quel" + ("" if self.zeph() else " (déjà à jour)"))]
         if kind == "nrf52" and self.repl_gdfu.get() and self.det.get("bl_type") == "gdfu":
             steps.append("bootloader GDFU remplacé par OTAFIX (plus de mise à jour par radio GDFU)")
         elif self.ota_effective():
@@ -2719,6 +2764,9 @@ class PrepareWindow:
                                 "compagnon).", parent=self.win)
             return
         cur = (self.app.worker.mc.self_info or {}).get("name", "?") if self.app.worker.mc else "?"
+        if fw_zeph(self.app.worker.fw_compagnon):
+            messagebox.showinfo("TiltoCore", ZEPH_CONF, parent=self.win)
+            return
         err = self.check_form()
         if err:
             messagebox.showwarning("TiltoCore", err, parent=self.win)

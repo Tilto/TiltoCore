@@ -1,5 +1,16 @@
-TiltoCore 1.12.1 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.12.2 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
 Site du projet : https://wiki.liegehacker.space/books/developpements/page/client-meshcore-tiltocore
+
+NOUVEAUTES 1.12.2 : Connexion : apres une coupure, 6 essais toutes les 5 s puis un par minute ; le
+  journal dit si le compagnon a redemarre (batterie, cable) ou si seul le lien Bluetooth etait
+  tombe. Ajouter un compagnon : TiltoCore se deconnecte d'abord de l'ancien (sous Linux, la
+  recherche echouait avec "Operation already in progress") et y revient si rien n'est choisi ;
+  "Se deconnecter" agit tout de suite ; code PIN redemande s'il est refuse (Linux).
+  ZephCore (MeshCore non officiel sur Zephyr) : reconnu en Bluetooth, en USB et par ses
+  annonces radio, version affichee dans la fiche du noeud (comme celle des repeteurs lus en
+  admin) ; mise a jour vers sa derniere version, reglages gardes (fenetre Firmware, ou bouton
+  "Mettre a jour ZephCore..." de "Preparer un module") ; avertissement avant de revenir au
+  firmware officiel. TiltoCore ne le configure pas encore. Nouveau canal connu : #be-alert.
 
 NOUVEAUTES 1.12.1 : Windows : premier appairage Bluetooth fait par TiltoCore, comme sous Linux
   (il demande le code PIN du compagnon, oublie un ancien appairage perime, et le redemande si

@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.1 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.2 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -17,6 +17,41 @@ def fw_version(v):
     """« v1.19.0-a292187 » -> (1, 19, 0) ; None si illisible."""
     m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", str(v or ""))
     return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)) if m else None
+
+
+def fw_zeph(v):
+    """Numéro de version si c'est un ZephCore (MeshCore réécrit sur Zephyr, non officiel) : « 1.19.1-zephcore » ->
+    « 1.19.1 » ; « ? » si la version est illisible ; None pour les autres firmwares."""
+    if "zephcore" not in str(v or "").lower():
+        return None
+    n = fw_version(v)
+    return ".".join(map(str, n)) if n else "?"
+
+
+def fw_label(v):
+    """Version à afficher : « ZephCore 1.19.1 (non officiel) », sinon le texte du module tel quel."""
+    z = fw_zeph(v)
+    return f"ZephCore {z} (non officiel)" if z else str(v or "?")
+
+
+def zeph_annonce(feat2):
+    """Marque ZephCore d'une annonce radio (champ FEAT2, hex) : 5A puis mineure (5 bits) et correctif (3 bits) d'une
+    version 1.x. « 5a99 » -> « 1.19.1 » ; None si ce n'est pas elle."""
+    try:
+        b = bytes.fromhex(str(feat2 or ""))
+    except ValueError:
+        return None
+    return f"1.{b[1] >> 3}.{b[1] & 7}" if len(b) == 2 and b[0] == 0x5A else None
+
+
+ZEPH_CONF = ("Ce module a le firmware ZephCore (non officiel). TiltoCore le reconnaît, mais ne le configure pas encore : "
+             "utilise l'application MeshCore ou sa console.")
+ZEPH_ESP32 = ("Ce module ESP32 a ZephCore, qui range la mémoire autrement : une simple mise à jour (ou le WiFi) ne "
+              "suffit pas pour revenir au firmware officiel.\n\nBranche-le en USB et choisis l'installation complète (« Effacer… » dans « Préparer "
+              "un module »). "
+              "Tous ses réglages seront perdus.")
+ZEPH_FLASH = ("\n\nATTENTION : ce module a ZephCore {v} (non officiel). Le firmware officiel le remplacera et TOUS ses "
+              "réglages seront perdus : il faudra le reconfigurer entièrement.")
 
 
 def fw_norm(x):
@@ -92,6 +127,74 @@ def fw_boards(assets, role=FW_ROLE):
         kind = "merged" if n.endswith("-merged.bin") else n.rsplit(".", 1)[-1]
         out.setdefault(board, {})[kind] = a
     return out
+
+
+# ---------------------------------------------------------------- ZephCore (MeshCore sur Zephyr, non officiel)
+ZEPH_REPO = "liquidraver/ZephCore"
+ZEPH_CARTES = {              # nom exact annoncé par le module (CONFIG_ZEPHCORE_BOARD_NAME) -> carte dans les fichiers publiés
+    "GAT562 30S Mesh Kit": "gat562_30s", "Heltec T096": "heltec_t096", "Heltec Mesh Node T1": "heltec_t1",
+    "Heltec T114": "heltec_t114", "Ikoka Nano-E22-30dBm (Xiao_nrf52)": "ikoka_nano_30dbm", "LilyGo T-Echo": "lilygo_techo",
+    "LilyGo T-Impulse Plus": "lilygo_timpulse_plus", "MeshTracker X1": "meshtracker_x1", "muzi works R1 Neo": "muziworks_r1neo",
+    "ProMicro SX1262": "promicro_sx1262", "RAK 3401": "rak3401_1watt", "RAK 4631": "rak4631",
+    "RAK WisMesh Tag": "rak_wismesh_tag", "SenseCAP Solar": "sensecap_solar", "T1000-E": "t1000_e",
+    "ThinkNode M1": "thinknode_m1", "ThinkNode M3": "thinknode_m3", "ThinkNode M6": "thinknode_m6",
+    "Wio Tracker L1": "wio_tracker_l1", "Wio Tracker L1 Pro 1W": "wio_tracker_l1_1w", "XIAO nRF52840": "xiao_nrf52840",
+    "Heltec V3": "heltec_wifi_lora32_v3", "Heltec V4": "heltec_wifi_lora32_v4", "Heltec V4.3": "heltec_wifi_lora32_v43",
+    "Heltec V4-R8": "heltec_wifi_lora32_v4_r8", "Heltec Tracker": "heltec_wireless_tracker",
+    "Heltec Tracker V2": "heltec_wireless_tracker_v2", "LilyGo T3S3 (SX1262)": "lilygo_t3s3",
+    "LilyGo TLoRa C6": "lilygo_tlora_c6", "Meshnology W12": "meshnology_w12", "Station G2": "station_g2",
+    "LilyGo T-Beam": "ttgo_tbeam", "XIAO ESP32-C3": "xiao_esp32c3", "XIAO ESP32-C6": "xiao_esp32c6",
+    "XIAO ESP32-S3": "xiao_esp32s3"}
+_ZEPH_NOM = re.compile(r"^(.+?)(?:-esp32\w*-(?:procpu|hpcore))?-(companion|repeater|room_server)(?:-([a-z]+))?-[0-9a-f]{7,}"
+                       r"(-merged\.bin|\.uf2|\.zip)$")
+
+
+def zeph_carte(model):
+    """Carte ZephCore du modèle annoncé : nom exact seulement (une carte voisine aurait un autre câblage), ou None."""
+    return ZEPH_CARTES.get(str(model or "").strip())
+
+
+def zeph_boards(assets, role):
+    """Comme fw_boards, pour les fichiers ZephCore : {carte: {"merged", "uf2", "zip"}}. Les « -update.bin » (WiFi) et les
+    programmes seuls ne servent pas : pour un ESP32, on écrit toujours le fichier complet, qui garde les réglages."""
+    out = {}
+    for a in assets:
+        m = _ZEPH_NOM.match(a["nom"])
+        if m and m.group(2) == role:
+            carte = m.group(1) + (f"-{m.group(3)}" if m.group(3) else "")
+            out.setdefault(carte, {})["merged" if "merged" in m.group(4) else m.group(4)[1:]] = a
+    return out
+
+
+def zeph_latest():
+    """Dernière version ZephCore publiée (même forme que fw_latest, avec "zeph": True) ; sans Internet, le stock."""
+    hit = _FW_CACHE.get("zephcore")
+    if hit and time.time() - hit[0] < 1800:
+        return hit[1]
+    page = f"https://github.com/{ZEPH_REPO}/releases"
+    try:
+        req = urllib.request.Request(f"https://api.github.com/repos/{ZEPH_REPO}/releases/latest",
+                                     headers={"User-Agent": "TiltoCore", "Accept": "application/vnd.github+json"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            rel = json.loads(r.read().decode("utf-8"))
+        ver = str(rel.get("tag_name", ""))
+        if not fw_version(ver):
+            raise RuntimeError("version ZephCore illisible sur GitHub")
+        assets = [{"nom": x["name"], "url": x["browser_download_url"], "taille": x.get("size", 0), "genre": "zephcore",
+                   "version": ver, "sha256": (x.get("digest") or "").replace("sha256:", "").lower()}
+                  for x in rel.get("assets") or []]
+        res = {"tag": ver, "version": ver, "page": rel.get("html_url") or page, "assets": assets, "zeph": True}
+    except Exception as e:
+        assets = _stock_recents("zephcore", lambda n: re.sub(r"-[0-9a-f]{7,}(?=[-.])", "", n))
+        if not assets:
+            raise
+        for a in assets:
+            a["genre"] = "zephcore"
+        log.info("ZephCore : GitHub injoignable (%s), stock local utilisé", e)
+        return {"tag": "", "version": max((a["version"] for a in assets), key=lambda v: fw_version(v) or (0,)), "page": page,
+                "assets": assets, "zeph": True, "hors_ligne": True, "raison": str(e)}
+    _FW_CACHE["zephcore"] = (time.time(), res)
+    return res
 
 
 FW_MARQUES = {"lilygo", "heltec", "seeed", "elecrow", "studio", "board", "dev"}
@@ -482,6 +585,19 @@ def _esptool_lance(args, attendu, titre, say, progres):
     return rc
 
 
+def esp_entete_puce(path):
+    """Puce d'après l'en-tête d'une image ESP32 complète (à 0x0, ou 0x1000 pour l'ESP32 d'origine), ou None."""
+    try:
+        with open(path, "rb") as fh:
+            d = fh.read(0x1010)
+    except OSError:
+        return None
+    for i in (0, 0x1000):
+        if d[i:i + 1] == b"\xe9" and len(d) >= i + 14:
+            return ESP_PUCES.get(int.from_bytes(d[i + 12:i + 14], "little"))
+    return None
+
+
 def esptool_flash(port, path, complet, say, effacer=False, guide=lambda t: None, progres=lambda pct, titre: None):
     """Écrit un firmware ESP32 par USB : à 0x0 s'il est complet, sinon à 0x10000 (programme seul), après un effacement si
     demandé. Vérifie que la puce est la bonne ; un 2e essai guide la manœuvre BOOT + RESET (texte donné à guide(),
@@ -490,8 +606,9 @@ def esptool_flash(port, path, complet, say, effacer=False, guide=lambda t: None,
     try:
         attendu = fw_local(path)["puce"]
     except Exception as e:                       # contenu non reconnu : esptool fera ses propres contrôles
-        log.info("Puce du firmware non reconnue : %s", e)
-        attendu = None
+        attendu = esp_entete_puce(path)          # image ZephCore (Zephyr) : l'en-tête suffit
+        if not attendu:
+            log.info("Puce du firmware non reconnue : %s", e)
     if attendu not in ESP_PUCES.values():
         attendu = None
     if effacer and not complet:
@@ -839,6 +956,11 @@ def struct_pack(fmt, *v):
     return struct.pack(fmt, *v)
 
 
+def a_zeph(b):
+    """Vrai si ces fichiers de carte sont ceux de ZephCore."""
+    return any(a.get("genre") == "zephcore" for a in (b or {}).values())
+
+
 class FirmwareWindow:
     """Mise à jour du firmware du module compagnon : dernière version officielle MeshCore (GitHub),
     choix de la carte, flash ESP32 par USB (esptool) ou copie UF2 (nRF52)."""
@@ -847,8 +969,9 @@ class FirmwareWindow:
     wins = {}
 
     @classmethod
-    def open(cls, app, dev, role="companion", repeater=None):
-        k = (role, (repeater or {}).get("key"))
+    def open(cls, app, dev, role="companion", repeater=None, usb=False):
+        """usb : module branché en USB, déjà lu par « Préparer un module » (rien à demander par la radio)."""
+        k = (role, (repeater or {}).get("key"), usb)
         w = cls.wins.get(k)
         try:
             if w and w.win.winfo_exists():
@@ -857,10 +980,12 @@ class FirmwareWindow:
                 return
         except Exception:
             pass
-        cls.wins[k] = FirmwareWindow(app, dev or {}, role, repeater)
+        cls.wins[k] = FirmwareWindow(app, dev or {}, role, repeater, usb)
 
-    def __init__(self, app, dev, role="companion", repeater=None):
-        self.app, self.dev, self.role, self.rep = app, dev, role, repeater
+    def __init__(self, app, dev, role="companion", repeater=None, usb=False):
+        self.app, self.dev, self.role, self.rep, self.usb = app, dev, role, repeater, usb
+        self.rel_off = self.rel_z = None       # versions officielle et ZephCore (la 2e seulement si le module en a un)
+        self._z_cherche = False
         self.mot = FW_ROLES[role][2] if repeater else "compagnon"     # nom de l'appareil dans les textes
         self.rel, self.boards, self.busy = None, {}, False
         w = self.win = tk.Toplevel(app.root)
@@ -887,7 +1012,7 @@ class FirmwareWindow:
         else:
             self.v_inst = dev.get("ver", "?") if dev else "…"
             self.lbl_inst = ttk.Label(inf, text=f"Modèle : {dev.get('model', '?')}      Firmware installé : "
-                                                f"{self.v_inst}")
+                                                f"{fw_label(self.v_inst)}")
         if not repeater:
             self.lbl_inst.pack(anchor="w")
         self.lbl_latest = ttk.Label(inf, text="Dernière version officielle : recherche sur GitHub…", foreground="#555")
@@ -901,8 +1026,15 @@ class FirmwareWindow:
 
         cf = ttk.LabelFrame(f, text=f"Firmware à installer ({FW_ROLES[role][2]})", padding=8)
         cf.pack(fill="x", pady=(8, 0))
+        self.src = tk.StringVar(value="zeph")    # module ZephCore : le mettre à jour, ou revenir au firmware officiel
+        self.srcf = ttk.Frame(cf)
+        ttk.Label(self.srcf, text="Firmware :").pack(side="left")
+        ttk.Radiobutton(self.srcf, text="ZephCore (mise à jour, réglages gardés)", variable=self.src, value="zeph",
+                        command=self.src_change).pack(side="left", padx=6)
+        ttk.Radiobutton(self.srcf, text="MeshCore officiel (réglages perdus)", variable=self.src, value="off",
+                        command=self.src_change).pack(side="left", padx=6)
         self.mode = tk.StringVar(value="usb")
-        mf = ttk.Frame(cf)
+        mf = self.modef = ttk.Frame(cf)
         mf.pack(fill="x", pady=(0, 6))
         ttk.Label(mf, text="Méthode :").pack(side="left")
         ttk.Radiobutton(mf, text="USB (répéteur branché au PC)" if repeater else
@@ -990,7 +1122,11 @@ class FirmwareWindow:
         self.out.tag_configure("err", foreground="#ff7b72")
         self.out.tag_configure("ok", foreground="#7ee787")
         self.out.tag_configure("warn", foreground="#f0a040")
-        if repeater:
+        if usb:                              # déjà lu par l'USB
+            self.v_inst = dev.get("ver") or "?"
+            self.lbl_inst.configure(text=("      " if repeater else "") + f"Modèle : {dev.get('model') or '?'}      "
+                                    f"Firmware installé : {fw_label(self.v_inst)}  (lu en USB)")
+        elif repeater:
             self.write("USB : répéteur branché au PC. À distance : après « start ota », un ESP32 ouvre un point "
                        "d'accès WiFi « MeshCore-OTA » et un nRF52 (RAK, T1000-E…) passe en mode DFU Bluetooth ; "
                        "le PC doit être à portée (WiFi : quelques dizaines de mètres, Bluetooth : souvent moins). "
@@ -1042,10 +1178,11 @@ class FirmwareWindow:
                 return
             self.dev.update(d)
             self.v_inst = d.get("ver", "?")
-            self.lbl_inst.configure(text=f"Modèle : {d.get('model', '?')}      Firmware installé : {self.v_inst}")
+            self.lbl_inst.configure(text=f"Modèle : {d.get('model', '?')}      Firmware installé : "
+                                         f"{fw_label(self.v_inst)}")
             self.read_done(True, "")
-            if self.rel:
-                self.loaded(self.rel, None)
+            if self.rel or self.rel_off or fw_zeph(self.v_inst):
+                self.loaded(self.rel_off or self.rel, None)
         self.ui(done)
 
     def _read_tick(self):
@@ -1108,9 +1245,9 @@ class FirmwareWindow:
                 if bt:
                     self.dev["model"] = bt
                 self.lbl_inst.configure(text=(f"   — carte : {bt}" if bt else "")
-                                             + f"      Firmware installé : {v[:60]}")
-                if self.rel:
-                    self.loaded(self.rel, None)
+                                             + f"      Firmware installé : {fw_label(v[:60])}")
+                if self.rel or self.rel_off or fw_zeph(self.v_inst):
+                    self.loaded(self.rel_off or self.rel, None)
             self.write(f"ver → {v[:120]}\n" + (f"board → {b[:80]}\n" if b else ""))
         self.ui(done)
 
@@ -1214,7 +1351,41 @@ class FirmwareWindow:
             ota = {"erreur": str(e)}
         self.ui(lambda: self.bl_loaded(ota))
 
-    def loaded(self, rel, err):
+    def est_zeph(self):
+        """Vrai si le module a ZephCore et qu'on reste dessus (mise à jour ZephCore)."""
+        return bool(fw_zeph(self.v_inst)) and self.src.get() == "zeph"
+
+    def src_change(self):
+        self.board.set("")
+        self.full.set(False)
+        self.loaded(self.rel_off, None if self.rel_off else "liste pas encore lue")
+
+    def load_zeph(self):
+        try:
+            rel, err = zeph_latest(), None
+        except Exception as e:
+            rel, err = None, str(e)
+
+        def done():
+            self._z_cherche, self.rel_z = False, rel
+            if self.est_zeph():
+                self.loaded(rel, err, zeph=True)
+        self.ui(done)
+
+    def loaded(self, rel, err, zeph=False):
+        if rel and not rel.get("zeph"):
+            self.rel_off = rel
+        if fw_zeph(self.v_inst) and not self.srcf.winfo_manager():
+            self.srcf.pack(fill="x", pady=(0, 6), before=self.modef)
+        if self.est_zeph() and not zeph:
+            if self.rel_z:
+                rel, err = self.rel_z, None
+            else:
+                self.lbl_latest.configure(text="Dernière version ZephCore : recherche sur GitHub…", foreground="#555")
+                if not self._z_cherche:
+                    self._z_cherche = True
+                    threading.Thread(target=self.load_zeph, daemon=True).start()
+                return
         self._fw_wait = False
         if not rel:
             self.lbl_latest.configure(text=f"Dernière version : vérification impossible ({err})", foreground="#c00000")
@@ -1226,9 +1397,19 @@ class FirmwareWindow:
             return
         self.lbl_file.configure(foreground="#1a5fb4")
         self.rel = rel
-        self.boards = fw_boards(rel["assets"], FW_ROLES[self.role][1])
+        ez = bool(rel.get("zeph"))
+        self.boards = zeph_boards(rel["assets"], self.role) if ez else fw_boards(rel["assets"], FW_ROLES[self.role][1])
         latest, inst = fw_version(rel["version"]), fw_version(self.v_inst)
-        if inst and latest and inst >= latest:
+        zeph = fw_zeph(self.v_inst)
+        if ez:
+            txt = f"Dernière version ZephCore (non officiel) : {fw_zeph(rel['version'])} — "
+            txt, col = (txt + f"ton {self.mot} est à jour", "#1a7f37") if inst and latest and inst >= latest else (
+                txt + "mise à jour disponible", "#a15c00")
+        elif zeph:
+            txt, col = (f"Ton {self.mot} a ZephCore {zeph}. Firmware officiel : v{rel['version']} (l'installer efface tous "
+                        "ses réglages)",
+                        "#a15c00")
+        elif inst and latest and inst >= latest:
             txt, col = f"Dernière version officielle : v{rel['version']} — ton {self.mot} est à jour", "#1a7f37"
         elif inst and latest:
             txt, col = f"Dernière version officielle : v{rel['version']} — mise à jour disponible", "#a15c00"
@@ -1236,7 +1417,8 @@ class FirmwareWindow:
             txt, col = f"Dernière version officielle : v{rel['version']}", "#555"
         self.btn_fw_retry.pack_forget()
         if rel.get("hors_ligne"):
-            txt = (f"GitHub injoignable : dernier firmware en stock (dossier firmware) : v{rel['version']}"
+            txt = (f"GitHub injoignable : dernier firmware en stock (dossier firmware) : v{fw_label(rel['version'])}".replace(
+                   "vZeph", "Zeph")
                    + (" — plus récent que celui installé" if inst and latest and inst < latest else ""))
             col = "#a15c00"
             self.btn_fw_retry.pack(side="left", padx=(8, 0))
@@ -1245,6 +1427,18 @@ class FirmwareWindow:
         names = [FW_LOCAL] + sorted(self.boards, key=str.lower)
         self.cb_board.configure(values=names)
         if self.board.get() == FW_LOCAL:         # déjà choisi : la lecture du modèle ne le remplace pas
+            self.update_choice()
+            return
+        if ez:
+            g = zeph_carte(self.dev.get("model"))
+            g = g if g in self.boards else None
+            if self.board.get() and self.board.get() not in self.boards:
+                self.board.set("")
+            if g and not self.board.get():
+                self.board.set(g)
+            self.lbl_guess.configure(text=f"(carte annoncée par le {self.mot})" if g else
+                                     "(carte pas trouvée : choisis-la, en étant sûr du modèle)",
+                                     foreground="#888" if g else "#c00000")
             self.update_choice()
             return
         pat = FW_ROLES[self.role][1]
@@ -1315,7 +1509,7 @@ class FirmwareWindow:
         if "bin" in b or "merged" in b:
             if self.mode.get() == "ota":
                 return ("ota", b["bin"]) if b.get("bin") and self.rep else (None, None)
-            a = b.get("merged") if self.full.get() else b.get("bin")
+            a = b.get("merged") if self.full.get() or a_zeph(b) else b.get("bin")
             return ("esp32", a) if a else (None, None)
         return None, None
 
@@ -1397,15 +1591,22 @@ class FirmwareWindow:
         b = self.boards_get()
         esp = ("bin" in b or "merged" in b) and "uf2" not in b
         nrf = ("zip" in b or self.local["puce"] == "nRF52") if local and b else "zip" in b and "uf2" in b
+        zeph = a_zeph(b) or (not local and self.est_zeph())
         ota_ok = (esp or nrf) if self.rep else nrf
+        if fw_zeph(self.v_inst) and not self.rep:  # le compagnon ZephCore n'a pas de mise à jour Bluetooth de ce type
+            ota_ok = False
+        if zeph:                                 # à distance : seulement un répéteur nRF52 (« start ota » puis Bluetooth)
+            ota_ok = nrf and bool(self.rep)
+        if self.usb:
+            ota_ok = False
         if local and b:
             ota_ok = "zip" in b or ("bin" in b and bool(self.rep))
             self.full.set("merged" in b)
-        self.rb_ota.configure(state="normal" if ota_ok or not b else "disabled")
+        self.rb_ota.configure(state="normal" if ota_ok or (not b and not zeph) else "disabled")
         if not ota_ok and b and self.mode.get() == "ota":
             self.mode.set("usb")
         self.usb_hint()
-        if esp or local:                         # OTAFIX : nRF52 officiels seulement (il réinstalle leur firmware)
+        if esp or local or zeph:                 # OTAFIX : nRF52 officiels seulement (il réinstalle leur firmware)
             self.blf.pack_forget()
         elif not self.blf.winfo_manager():
             self.blf.pack(fill="x", pady=(8, 0), before=self.lf_out)
@@ -1415,7 +1616,7 @@ class FirmwareWindow:
             if not self.btn_dfu_out.winfo_manager():
                 self.btn_dfu_out.pack(side="left", padx=(6, 0), after=self.btn_cancel)
         chip = "nrf" if nrf else "esp" if esp else None
-        if not self.rep and b and not local and chip != getattr(self, "_chip_said", None):
+        if not self.rep and b and not local and not fw_zeph(self.v_inst) and chip != getattr(self, "_chip_said", None):
             self._chip_said = chip
             if chip == "nrf":
                 self.write(f"\n{self.board.get()} est un nRF52 : la mise à jour est possible par Bluetooth "
@@ -1427,7 +1628,9 @@ class FirmwareWindow:
         kind, a = self.choice()
         if kind in ("ota", "dfu"):
             self.full.set(False)
-        self.chk_full.configure(state="normal" if "merged" in b and kind == "esp32" and not local else "disabled")
+        self.chk_full.configure(state="normal" if "merged" in b and kind == "esp32" and not local and not zeph else "disabled")
+        if zeph:
+            self.full.set(False)
         if not a and local:
             self.lbl_file.configure(text="Ce fichier ne convient pas à la méthode choisie." if b else "")
             self.btn_flash.configure(state="disabled")
@@ -1439,7 +1642,7 @@ class FirmwareWindow:
                                     "Pas de fichier installable ici pour cette carte : utilise le flasheur web officiel.")
             self.btn_flash.configure(state="disabled")
             return
-        where = ("à l'adresse 0x0 (complète)" if self.full.get() else "à l'adresse 0x10000 (programme seul)") \
+        where = ("à l'adresse 0x0 (réglages gardés)" if zeph else "à l'adresse 0x0 (complète)" if self.full.get() else "à l'adresse 0x10000 (programme seul)") \
             if kind == "esp32" else "par WiFi (point d'accès MeshCore-OTA du répéteur)" if kind == "ota" \
             else ("par Bluetooth (mode DFU du répéteur, PC à portée Bluetooth)" if self.rep else
                   f"par Bluetooth (le {self.mot} passe en mode DFU ; plus lent que l'USB)") if kind == "dfu" \
@@ -1471,10 +1674,21 @@ class FirmwareWindow:
                 (p["famille"] for p in usb_ports() if p["port"] == self.port.get().split(" — ")[0]), None)
             warn = fw_local_alertes(a, model, fam)
         else:
-            warn = "" if fw_guess_board(model, {board: 1}, self.tx_max()) else \
+            warn = "" if (zeph_carte(model) == board.split("-")[0] if a_zeph(self.boards_get()) else
+                          fw_guess_board(model, {board: 1}, self.tx_max())) else \
                 f"\n\nATTENTION : la carte choisie ({board}) ne correspond pas au modèle annoncé ({model})."
         if self.rep and model == "?" and not a.get("local"):
             warn = f"\n\nVérifie bien que le répéteur est une carte « {board} » : il n'a pas donné son modèle."
+        if a.get("genre") == "zephcore":
+            warn += ("\n\nZephCore est un firmware NON OFFICIEL. D'après son auteur, une mise à jour garde le nom, la clé, les "
+                     "réglages et les contacts.")
+            if (fw_version(self.v_inst) or (0,)) > (fw_version(self.rel["version"]) or (0,)):
+                warn += "\n\nATTENTION : la version installée est plus récente que celle-ci."
+        elif fw_zeph(self.v_inst) and not a.get("local"):
+            if kind == "ota" or (kind == "esp32" and not self.full.get()):
+                messagebox.showwarning("TiltoCore", ZEPH_ESP32, parent=self.win)
+                return
+            warn += ZEPH_FLASH.format(v=fw_zeph(self.v_inst))
         port = None
         if kind == "ota":
             msg = (f"Mettre à jour le répéteur {self.rep['name']} par WiFi avec {a['nom']} ?\n\n"
@@ -1534,7 +1748,7 @@ class FirmwareWindow:
     def run_flash(self, kind, a, port):
         import hashlib
         import subprocess
-        target = None if self.rep else self.app.worker.target
+        target = None if self.rep or self.usb else self.app.worker.target
         ok = False
         path = None
         try:
@@ -1577,7 +1791,7 @@ class FirmwareWindow:
                 ok = True
             else:
                 ensure_esptool(self.say)         # avant de couper la liaison avec le compagnon
-                if not self.rep:
+                if not self.rep and not self.usb:
                     self.say(f"Déconnexion Bluetooth du {self.mot}…\n")
                     try:
                         self.app.worker.submit(self.app.worker.stop_auto()).result(20)
@@ -1585,7 +1799,7 @@ class FirmwareWindow:
                         pass
                 self.say(f"{self.mot.capitalize()} ESP32 branché en USB sur " + port + " : aucun bouton à presser, sauf si on te "
                          "le demande ci-dessous.\n")
-                esptool_flash(port, path, self.full.get(), self.say,
+                esptool_flash(port, path, self.full.get() or a.get("genre") == "zephcore", self.say,
                               guide=lambda t: t and self.say("\n" + t + "\n", "warn"),
                               progres=lambda pct, titre: self.say(f"\r  {titre} : {pct} %\n"))
                 ok = True
@@ -1608,7 +1822,8 @@ class FirmwareWindow:
                     if kind in ("ota", "dfu"):
                         self.verify_later(a)
                 elif ok:
-                    self.write(f"\nFirmware installé. Le {self.mot} redémarre ; reconnexion Bluetooth dans 15 s.\n", "ok")
+                    self.write(f"\nFirmware installé. Le {self.mot} redémarre" + (
+                        "." if self.usb else " ; reconnexion Bluetooth dans 15 s.") + "\n", "ok")
                     if target:
                         self.app.root.after(15000, lambda: self.app.worker.submit(self.app.worker.start_auto(target)))
             self.ui(done)
@@ -1856,7 +2071,8 @@ class FirmwareWindow:
 
     def garder_carte(self):
         """Garde en stock tous les fichiers de la carte choisie, pour la reflasher sans Internet."""
-        stock_completer(fichiers_de_carte(self.boards, self.board_flash, self.otafix), self.say)
+        stock_completer(fichiers_de_carte(self.boards, self.board_flash, None if a_zeph(self.boards.get(self.board_flash))
+                                          else self.otafix), self.say)
 
     def run_bl(self, remote, bla, fwa):
         ok = False

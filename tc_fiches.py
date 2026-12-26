@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.1 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.2 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -544,6 +544,10 @@ class NodeInfoWindow:
                                           f"{fmt(round(moy, 1) if moy is not None else None, ' dB')} ({src})"))
         else:
             rows.append(("Voisin direct", "non observé"))
+        if n.get("firmware"):
+            rows.append(("Firmware", fw_label(n["firmware"]) + ("  (d'après son annonce radio)"
+                         if n.get("firmware_src") == "annonce" else f"  (lu le {date_fr(n['firmware_date'])})"
+                         if n.get("firmware_date") else "")))
         if n.get("proprio") is not None and "proprio_date" in n:
             rows.append(("Propriétaire", (" / ".join(x for x in str(n["proprio"]).splitlines() if x.strip())
                                           or "(vide)") + f"  (lu le {date_fr(n['proprio_date'])})"))
@@ -1267,6 +1271,9 @@ class MyNodeWindow:
         if not self.app.connected or not self.app.worker.mc:
             messagebox.showinfo("TiltoCore", "Le compagnon n'est pas connecté.", parent=self.win)
             return
+        if fw_zeph((getattr(self, "dev", None) or {}).get("ver")):
+            messagebox.showinfo("TiltoCore", ZEPH_CONF, parent=self.win)
+            return
         si = self.app.worker.mc.self_info or {}
         sel = conf_pour_bande(modeles_config(), "compagnon", bande_freq(si.get("radio_freq")),
                               self.app.cfg.get("modele_config_compagnon"))
@@ -1433,7 +1440,7 @@ class MyNodeWindow:
         rows = [("Nom", si.get("name", "?")),
                 ("Type", NODE_TYPES.get(si.get("adv_type"), "?")),
                 ("ID / clé", f"{key[:2 * self.app.worker.nb.hb]}   {key[:16]}…" if key else "?"),
-                ("Firmware", f"{dev.get('ver', '?')} (compilé le {dev.get('fw_build', '?')}), protocole "
+                ("Firmware", f"{fw_label(dev.get('ver', '?'))} (compilé le {dev.get('fw_build', '?')}), protocole "
                              f"{dev.get('fw ver', '?')}" if dev else "?"),
                 ("Modèle", dev.get("model", "?") if dev else "?")]
         if bat:

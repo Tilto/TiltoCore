@@ -202,7 +202,7 @@ DEFAULT_CONFIG = {
     "mes_repeteurs": {},           # répéteurs où je me suis connecté en admin : {clé: nom} (publiés sur la carte)
 }
 PUBLIC_KEY = "8b3387e9c5cdea6ac9e5edbaa115cd72"
-VERSION = "1.12.1"
+VERSION = "1.12.2"
 LICENCE = "Creative Commons BY-NC-SA 4.0"
 LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.fr"
 AUTEUR = "Tilto / Pascal Duc"
@@ -1381,6 +1381,12 @@ class Neighbours:
                 n = self._node(key, p.get("adv_name") or None)
                 if p.get("adv_type"):
                     n["type"] = p["adv_type"]
+                z = zeph_annonce(p.get("adv_feat2"))         # ZephCore signe ses annonces avec sa version
+                if z:
+                    n["firmware"], n["firmware_src"] = f"{z}-zephcore", "annonce"
+                elif n.get("firmware_src") == "annonce":     # plus de marque : il a changé de firmware
+                    n.pop("firmware", None)
+                    n.pop("firmware_src", None)
                 lat, lon = p.get("adv_lat"), p.get("adv_lon")
                 if lat and lon:
                     n["lat"], n["lon"] = lat, lon
@@ -1708,6 +1714,10 @@ class MeshWorker:
         self.radio = RadioLog(self)
         self.channels = []
         self.default_scope = None
+        self.fw_compagnon = ""                 # version du firmware annoncée à la connexion
+        self.essai = None                      # essai de connexion en cours (tâche)
+        self.essais_rapides = 0                # essais rapprochés restants après une coupure
+        self.coupure = None                    # moment de la dernière coupure non demandée
         self.pins = {}                         # Windows : code PIN tapé, pour un seul essai (jamais enregistré)
         self.adresses_random = {}              # adresse Bluetooth -> adresse « random » (nRF52) ou publique (ESP32)
         self.my_name = "?"
@@ -1738,7 +1748,17 @@ class MeshWorker:
         self.post("status", text="Recherche des compagnons Bluetooth (8 s)…")
         found = []
         try:
-            res = await BleakScanner.discover(timeout=8.0, return_adv=True)
+            for essai in range(6):
+                try:
+                    res = await BleakScanner.discover(timeout=8.0, return_adv=True)
+                    break
+                except Exception as e:
+                    # BlueZ (Linux) : une connexion ou une recherche se termine encore
+                    if "InProgress" not in str(e) or essai == 5:
+                        raise
+                    log.info("Recherche : Bluetooth encore occupé, nouvel essai dans 2 s")
+                    self.post("status", text="Bluetooth encore occupé — la recherche démarre dans un instant…")
+                    await asyncio.sleep(2)
             for addr, (dev, adv) in res.items():
                 name = adv.local_name or dev.name or ""
                 uuids = [u.lower() for u in (adv.service_uuids or [])]
@@ -1789,13 +1809,19 @@ class MeshWorker:
         return found
 
     async def scan_all(self):
-        """« Ajouter un module » : modules Bluetooth à portée + ports USB."""
+        """« Ajouter un module » : modules Bluetooth à portée + ports USB. La liaison en cours est arrêtée d'abord :
+        sinon la reconnexion automatique occupe le Bluetooth et la recherche ne trouve rien."""
+        if self.want or self.is_connected():
+            await self.stop_auto()
+            await asyncio.sleep(1)
         usb = await self.usb_scan()
         self._usb_found = usb
         await self.ble_scan()
 
     # ------------------------------------------------ reconnexion automatique
     RETRY_SECONDS = 60
+    RETRY_FAST = 5              # après une coupure : essais rapprochés, toutes les 5 s...
+    RETRY_FAST_N = 6            # ... 6 fois, puis toutes les minutes
 
     def is_connected(self):
         if self.mc is None:
@@ -1811,6 +1837,8 @@ class MeshWorker:
         log.info("Connexion demandée (reconnexion automatique activée)")
         self.target = target
         self.want = True
+        self.coupure = None
+        self.essais_rapides = self.RETRY_FAST_N
         if self.wake is None:
             self.wake = asyncio.Event()
         if self.supervisor_task is None or self.supervisor_task.done():
@@ -1825,6 +1853,10 @@ class MeshWorker:
         self.want = False
         self.nb.save(force=True)
         self.radio.save(force=True)
+        if self.essai is not None and not self.essai.done():
+            # un essai en cours garderait le Bluetooth occupé (jusqu'à 90 s) : on l'interrompt
+            self.essai.cancel()
+            await asyncio.wait({self.essai}, timeout=12)
         await self.obs.stop()
         if self.wake:
             self.wake.set()
@@ -1855,9 +1887,21 @@ class MeshWorker:
                     if last_bt in BT_MESSAGES:
                         log.info("Bluetooth du PC de nouveau disponible")
                     self.retry_soon = False
-                    ok = await self._try_connect(self.target)
+                    self.essais_rapides = max(0, self.essais_rapides - 1)
+                    self.essai = asyncio.ensure_future(self._try_connect(self.target))
+                    await asyncio.wait({self.essai})       # stop_auto peut l'interrompre
+                    ok = False
+                    if self.essai.cancelled():
+                        log.info("Essai de connexion interrompu")
+                    elif self.essai.exception() is not None:
+                        log.error("Essai de connexion", exc_info=self.essai.exception())
+                    else:
+                        ok = self.essai.result()
                     if self.retry_soon and self.want:
                         delay = 5
+                    elif not ok and self.want and self.coupure is not None and self.essais_rapides:
+                        delay = self.RETRY_FAST
+                        self.post("status", text=f"Connexion perdue — nouvel essai dans {delay} s")
                     elif not ok and self.want:
                         nxt = datetime.datetime.now() + datetime.timedelta(seconds=self.RETRY_SECONDS)
                         self.post("status", text=f"Compagnon occupé (téléphone connecté ?) ou hors de portée — "
@@ -2013,7 +2057,39 @@ class MeshWorker:
         log.info("Déconnexion : %s", getattr(event, "payload", None))
         self.post("link", up=False)
         if self.want:
-            self.post("status", text="Connexion perdue — nouvel essai dans 1 minute")
+            self.post("status", text=f"Connexion perdue — nouvel essai dans {self.RETRY_FAST} s")
+            if (getattr(event, "payload", None) or {}).get("reason") != "manual_disconnect":
+                self.coupure = time.monotonic()
+                self.essais_rapides = self.RETRY_FAST_N
+                asyncio.get_running_loop().call_later(self.RETRY_FAST, self._essai_rapide)
+
+    def _essai_rapide(self):
+        """Quelques secondes après une coupure : réveille la reconnexion sans attendre la minute."""
+        if self.want and self.wake and not self.is_connected():
+            self.wake.set()
+
+    async def bilan_coupure(self):
+        """Après une coupure non demandée : note dans le journal si le compagnon a redémarré entre-temps (batterie,
+        plantage) ou si seul le lien Bluetooth était tombé."""
+        t0, self.coupure = self.coupure, None
+        if t0 is None:
+            return
+        absent = time.monotonic() - t0
+        await asyncio.sleep(4)                    # laisse finir les lectures de la connexion
+        try:
+            core = await self._q(self.mc.commands.get_stats_core()) or {}
+        except Exception:
+            core = {}
+        if "uptime_secs" not in core:
+            log.info("Reconnecté après une coupure de %d s", absent)
+            return
+        up, mv = int(core["uptime_secs"]), core.get("battery_mv")
+        # allumé depuis moins longtemps que le début de la coupure : il a redémarré
+        redem = up < time.monotonic() - t0 + 5
+        log.info("Reconnecté après une coupure de %d s : %s (allumé depuis %d s, batterie %s mV)", absent,
+                 "LE COMPAGNON A REDÉMARRÉ" if redem else "lien perdu, le compagnon n'a pas redémarré", up, mv)
+        if redem:
+            self.post("status", text="Reconnecté — le compagnon avait redémarré (batterie, câble ?)")
 
     async def switch_module(self, info, address):
         """Données par module : charge le dossier modules/<id> du module qui vient de se connecter
@@ -2167,16 +2243,19 @@ class MeshWorker:
                 timeout=90 if pin else 40)
         except asyncio.TimeoutError:
             log.warning("Délai de connexion dépassé")
-            if IS_LINUX:
+            if IS_LINUX and self.essais_rapides:  # quelques essais rapprochés, puis toutes les minutes
                 self.retry_soon = True
             return False
         except Exception as e:
             log.warning("Connexion impossible : %s (%s)", e, type(e).__name__)
             if IS_LINUX and ("pair" in str(e).lower() or "auth" in str(e).lower()
                              or type(e).__name__ == "BlePairingError"):
-                self.post("error", text="Appairage Bluetooth refusé : vérifie le code PIN du compagnon "
-                                        "(Réglages > MeshCore > Code PIN Bluetooth).")
-            elif IS_LINUX:
+                if await bt_bonded_linux(target) is False:     # autre compagnon, autre PIN : on le redemande ici
+                    self._demander_pin(target, "Appairage refusé : code PIN incorrect, ou demande annulée.")
+                else:
+                    self.post("error", text="Appairage Bluetooth refusé : vérifie le code PIN du compagnon "
+                                            "(Réglages > MeshCore > Code PIN Bluetooth).")
+            elif IS_LINUX and self.essais_rapides:
                 self.retry_soon = True             # souvent : appairage du bureau qui vient de finir
             return False
         if mc is None:
@@ -2250,10 +2329,13 @@ class MeshWorker:
 
         name = (mc.self_info or {}).get("name", "?")
         self.my_name = name
+        self.fw_compagnon = ""
         try:
             r = await mc.commands.send_device_query()
             if r.type != EventType.ERROR:
                 self.max_channels = int(r.payload.get("max_channels", 8) or 8)
+                self.fw_compagnon = str(r.payload.get("ver") or "")
+                log.info("Firmware du compagnon : %s, modèle %s", fw_label(self.fw_compagnon), r.payload.get("model"))
         except Exception:
             pass
 
@@ -2289,6 +2371,7 @@ class MeshWorker:
         log.info("Connecté à %s", name)
         self.post("link", up=True, name=name)
         asyncio.ensure_future(self.heure_compagnon())
+        asyncio.ensure_future(self.bilan_coupure())
         asyncio.ensure_future(self.resend_interrupted())
         asyncio.ensure_future(self.regions_voisins_loop())
         self.post("status", text=f"Connecté à {name} — {datetime.datetime.now():%H:%M:%S}")
@@ -2670,6 +2753,7 @@ class MeshWorker:
             res = await asyncio.wait_for(cmds.req_owner_sync(key, min_timeout=8), timeout=45)
         if res is None:
             return None
+        self.note_firmware(key, res.get("firmware_version"))
         owner = str(res.get("owner") or "").strip("\x00").strip()
         if name and owner.split("\n", 1)[0].endswith(name):     # octets d'horloge contenant un \n : on recoupe
             owner = owner.split("\n", 1)[1] if "\n" in owner else ""
@@ -3014,7 +3098,21 @@ class MeshWorker:
         locks = self.__dict__.setdefault("_admin_locks", {})
         lock = locks.setdefault(key, asyncio.Lock())
         async with lock:                       # une commande à la fois par répéteur (sinon réponses mélangées)
-            return await self._admin_cmd1(key, cmd, name, typ)
+            rep = await self._admin_cmd1(key, cmd, name, typ)
+        if cmd.strip() == "ver":
+            self.note_firmware(key, rep)
+        return rep
+
+    def note_firmware(self, key, v):
+        """Version de firmware donnée par un nœud : retenue pour sa fiche."""
+        v = str(v or "").lstrip("> ").strip()
+        if not re.match(r"v?\d+\.\d+", v):
+            return
+        with self.nb.lock:
+            n = self.nb.nodes.get(key)
+            if n is not None:
+                n["firmware"], n["firmware_src"] = v[:60], "ver"
+                n["firmware_date"] = datetime.datetime.now().strftime(DT_FMT)
 
     async def _admin_cmd1(self, key, cmd, name="", typ=2):
         mc = self.mc
@@ -3852,8 +3950,11 @@ class Tray:
     def _run(self):
         try:
             self.icon.run()
-        except Exception:
-            log.exception("Icône de notification")
+        except Exception as e:
+            if getattr(self, "arret", False):    # pystray (Linux) : notification déjà disparue à la fermeture
+                log.info("Icône de notification fermée (%s)", e)
+            else:
+                log.exception("Icône de notification")
             self.ok = False
 
     def update(self, title, alert):
@@ -3901,6 +4002,7 @@ class Tray:
             return False
 
     def stop(self):
+        self.arret = True
         if self.ok:
             try:
                 self.icon.stop()

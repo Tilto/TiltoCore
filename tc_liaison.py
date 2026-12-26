@@ -3,7 +3,7 @@ déconnexion, ajout d'un module (recherche Bluetooth et USB).
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.1 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.2 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -49,6 +49,7 @@ class LiaisonWindow:
     def __init__(self, app):
         self.app = app
         self.found = []
+        self.reprise = False             # liaison coupée pour la recherche : à reprendre si on n'en choisit pas d'autre
         w = self.win = tk.Toplevel(app.root)
         w.title("TiltoCore — liaison compagnon")
         w.geometry("820x560")
@@ -106,11 +107,26 @@ class LiaisonWindow:
         self.ftree.bind("<Double-1>", lambda e: self.connect_found())
         fb = ttk.Frame(self.ff)
         fb.pack(fill="x", pady=(4, 0))
+        w.bind("<Destroy>", self._ferme, add="+")
         self.show_all = tk.BooleanVar(value=False)
         ttk.Checkbutton(fb, text="Afficher tous les appareils Bluetooth", variable=self.show_all,
                         command=self.fill_found).pack(side="left")
         ttk.Button(fb, text="Connecter ce compagnon", command=self.connect_found).pack(side="right")
         self.refresh()
+
+    def _ferme(self, ev):
+        """Fenêtre fermée après une recherche sans rien choisir : on se reconnecte au compagnon d'avant."""
+        if ev.widget is not self.win or not self.reprise:
+            return
+        self.reprise = False
+        try:                                # TiltoCore qui se ferme : la fenêtre principale n'existe plus, rien à faire
+            self.app.root.after(300, self._reprendre)
+        except tk.TclError:
+            pass
+
+    def _reprendre(self):
+        if not (self.app.connected or self.app.worker.want):
+            self.connect_current()
 
     # ------------------------------------------------------------ affichage
     def say(self, text, color="#555"):
@@ -174,6 +190,7 @@ class LiaisonWindow:
             return
         mid = sel[0]
         app, wk = self.app, self.app.worker
+        self.reprise = False
         if mid == MODULE_INFO.get("id"):
             if not (app.connected or wk.want):
                 self.connect_current()
@@ -264,12 +281,27 @@ class LiaisonWindow:
     def toggle(self):
         if self.app.connected or self.app.worker.want:
             self.say("Déconnexion du compagnon (son profil reste affiché)…")
+            self.reprise = False
             self.app.on_disconnect()
+            # le bouton devient « Se connecter » : bloqué un instant, sinon un 2e clic reconnecte aussitôt
+            self.btn_cx.configure(state="disabled")
+            self.win.after(2500, self._debloque)
         else:
+            self.reprise = False
             self.connect_current()
 
+    def _debloque(self):
+        try:
+            self.btn_cx.configure(state="normal")
+        except tk.TclError:
+            pass
+
     def add_module(self):
-        self.say("Recherche des compagnons : Bluetooth (8 s) et ports USB… Le téléphone doit être déconnecté du compagnon.")
+        coupe = self.app.connected or self.app.worker.want
+        self.reprise = self.reprise or coupe
+        self.say((f"{MODULE_INFO.get('nom') or 'Le compagnon actuel'} est déconnecté pendant la recherche. " if coupe
+                  else "") + "Recherche des compagnons : Bluetooth (8 s) et ports USB… Le téléphone doit être "
+                 "déconnecté du compagnon.")
         self.btn_add.configure(state="disabled")
         self._prefer = None
         self.app.worker.submit(self.app.worker.scan_all())
@@ -283,7 +315,7 @@ class LiaisonWindow:
         if not self.found:
             self.say("Aucun compagnon trouvé. Vérifie qu'il est allumé et proche du PC, déconnecté du téléphone "
                      "(coupe le Bluetooth du téléphone), que le Bluetooth du PC est activé — ou branche-le en "
-                     "USB puis recommence.", "#c00000")
+                     "USB puis recommence." + self._texte_reprise(), "#c00000")
             self.ff.pack_forget()
             return
         likely = [x for x in self.found if x.get("type", "meshcore") != "autre"]
@@ -291,7 +323,13 @@ class LiaisonWindow:
         self.ff.pack(fill="both", expand=True, padx=10, pady=(6, 10))
         self.fill_found()
         self.say(f"{len(likely)} compagnon(s) MeshCore possible(s). Double-clic ou « Connecter ce compagnon » : "
-                 "à la première connexion, son profil est créé.", "#1a7f37" if likely else "#b26b00")
+                 "à la première connexion, son profil est créé." + self._texte_reprise(),
+                 "#1a7f37" if likely else "#b26b00")
+
+    def _texte_reprise(self):
+        if not self.reprise:
+            return ""
+        return f" Pour revenir à {MODULE_INFO.get('nom') or 'ton compagnon'} : ferme cette fenêtre."
 
     def fill_found(self):
         self.ftree.delete(*self.ftree.get_children())
@@ -320,6 +358,7 @@ class LiaisonWindow:
         if not sel:
             return
         x = self._shown[int(sel[0])]
+        self.reprise = False
         app, wk = self.app, self.app.worker
         target = x["adresse"]
         app.cfg["adresse"] = target
