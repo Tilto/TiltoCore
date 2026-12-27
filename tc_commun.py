@@ -3,7 +3,7 @@
 Mêmes valeurs que dans tiltocore.pyw (le fichier à lancer). Chaque module tc_*.py fait
 « from tc_commun import * » ; les fonctions et classes de tiltocore.pyw (fenêtres, worker,
 config…) y sont reliées au démarrage par tiltocore.pyw (relier_modules).
-Fait partie de TiltoCore 1.12.4 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.5 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 import asyncio  # noqa: F401
@@ -170,7 +170,40 @@ def debrouiller(texte):
 
 MODULES_SEPARES = ("tc_carte", "tc_mqtt", "tc_firmware", "tc_localites", "tc_repeteur", "tc_reglages", "tc_fiches",
                    "tc_outils", "tc_radio", "tc_fenetres", "tc_liaison",
-                   "tc_preparation", "tc_extraits")
+                   "tc_preparation", "tc_extraits", "tc_moteur", "tc_voisins", "tc_maj", "tc_flash", "tc_modeles", "tc_liens")
+
+
+# ---------------------------------------------------------------- enregistrement des fichiers
+_ECRITURE = threading.RLock()          # un seul enregistrement à la fois (interface et fils de fond)
+
+
+def ecrire_octets(path, data, coupure=False):
+    """Écrit d'abord <fichier>.tmp puis le met à la place de l'ancien : si le programme s'arrête pendant l'écriture,
+    l'ancien fichier reste entier. coupure : attend aussi que tout soit sur le disque (coupure de courant)."""
+    tmp = path + ".tmp"
+    with _ECRITURE:
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+            if coupure:
+                fh.flush()
+                os.fsync(fh.fileno())
+        if not IS_WIN and os.path.exists(path):
+            shutil.copymode(path, tmp)             # droits du fichier gardés
+        for _ in range(10):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:                # Windows : fichier ouvert un instant ailleurs (antivirus…)
+                time.sleep(0.05)
+        log.info("%s : remplacement refusé par Windows, écriture directe", os.path.basename(path))
+        with open(path, "wb") as fh:               # dernier recours : mieux que de ne rien enregistrer
+            fh.write(data)
+
+
+def ecrire_json(path, data, indent=1, coupure=False, **options):
+    """Enregistre `data` en JSON (UTF-8, accents lisibles), comme ecrire_octets. `options` : celles de json.dumps."""
+    texte = json.dumps(data, indent=indent, **{"ensure_ascii": False, **options})
+    ecrire_octets(path, texte.replace("\n", os.linesep).encode("utf-8"), coupure)
 
 
 # ---------------------------------------------------------------- fichiers temporaires

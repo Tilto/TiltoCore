@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.4 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.5 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -159,12 +159,9 @@ def modeles_canaux():
 
 
 def _ecrire_canaux_perso(mods):
-    tmp = CANAUX_PERSO_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump({"_info": "Mes modèles de canaux et contacts. TiltoCore ne remplace jamais ce fichier. Il peut "
-                            "contenir des clés de canaux privés : ne le publie pas.", "modeles": mods},
-                  fh, ensure_ascii=False, indent=1)
-    os.replace(tmp, CANAUX_PERSO_FILE)
+    ecrire_json(CANAUX_PERSO_FILE, {
+        "_info": "Mes modèles de canaux et contacts. TiltoCore ne remplace jamais ce fichier. Il peut "
+                 "contenir des clés de canaux privés : ne le publie pas.", "modeles": mods})
 
 
 def sync_canaux_communs(timeout=15):
@@ -186,9 +183,7 @@ def sync_canaux_communs(timeout=15):
     except OSError:
         same = False
     if not same:
-        with open(CANAUX_FILE + ".tmp", "wb") as fh:
-            fh.write(raw)
-        os.replace(CANAUX_FILE + ".tmp", CANAUX_FILE)
+        ecrire_octets(CANAUX_FILE, raw)
         log.info("modeles_canaux.json mis à jour depuis GitHub")
     return len(mods)
 

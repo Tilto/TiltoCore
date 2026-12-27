@@ -1,5 +1,17 @@
-TiltoCore 1.12.4 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.12.5 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
 Site du projet : https://wiki.liegehacker.space/books/developpements/page/client-meshcore-tiltocore
+
+NOUVEAUTES 1.12.5 : Extraction par la radio : bouton "Stop", chaque element garde des qu'il est lu
+  avec sa date, reprise par ce qui manque, radio et USB completent la meme fiche ; lien vers
+  "Modules extraits...". Modele de configuration "Copie de ..." : configurer un repeteur comme un
+  module deja extrait (sans nom, cles ni position). Administration d'un repeteur : ce que tu
+  envoies passe avant la mise a l'heure et les lectures automatiques, jusqu'a 4 essais par
+  commande, barre d'avancement et "Stop" ; Echap ne ferme plus la fenetre pendant ce temps.
+  Voisins d'un repeteur : clic droit (infos, emetteurs, ping). Liens meshcore:// du navigateur
+  ouverts dans TiltoCore (Reglages > Affichage, decoche par defaut). Barre du bas : retour a
+  "Connecte a ..." apres 10 s. Reglages mieux proteges si le PC s'arrete pendant l'ecriture.
+  Changement MeshCore / ZephCore : bouton grise jusqu'a la fin de la detection. Code decoupe en
+  plus de fichiers (voir "FICHIERS DU PROGRAMME").
 
 NOUVEAUTES 1.12.4 : Generateur de nom (Outils, "Preparer un module", configuration d'un repeteur,
   "Renommer..." du compagnon) selon la regle https://tchiniss.net/nommage.html : pays, commune
@@ -919,7 +931,13 @@ VOISINS (bouton "Voisins...")
   branche...". Sur un ESP32, la memoire est entierement effacee avant. Les compagnons ne sont pas encore pris en charge.
 - "Modules extraits..." (modules_extraits.json) : par module, cle publique, nom, type, firmware, carte, date et reglages lus.
   La cle privee (lisible en USB seulement) est a part, dans cles_privees.json. Les mots de passe y sont seulement brouilles :
-  ne donne ces deux fichiers a personne.
+  ne donne ces deux fichiers a personne. Chaque element lu est garde aussitot, avec sa date et son origine (radio ou USB) :
+  une lecture arretee ("Stop", panne) reprend par ce qui manque puis par le plus ancien, sans relire ce qui a moins d'une
+  heure. Radio et USB completent la meme fiche, reconnue par la cle publique. "Detail..." donne la date de chaque element ;
+  un avertissement s'affiche si plus d'un jour les separe.
+- Modele de configuration "Copie de ..." : chaque module extrait est propose dans la liste des modeles (repeteur), pour
+  configurer un autre module comme lui : reglages, mots de passe invite et lecture, et regions, mais pas le nom, les cles,
+  la position, le proprietaire, les droits d'acces ni le mot de passe admin.
 - "Preparer un module" n'affiche que ce qui concerne le role : mot de passe, modele de region et
   proprietaire pour un repeteur / room server ; "Canaux et contacts" pour un compagnon (USB ou
   Bluetooth), envoyes avec la configuration.
@@ -1154,6 +1172,36 @@ MON COMPAGNON (bouton "Mon compagnon...")
   corrige.
   Toute autre commande est transmise telle quelle a la console du firmware, si le
   firmware en a une (sinon : message "commande inconnue").
+
+FICHIERS DU PROGRAMME (a garder ensemble dans le dossier, tous de la meme version)
+  tiltocore.pyw      fichier a lancer : reglages, messages enregistres, macros, fenetre principale
+  tc_commun.py       base commune : dates, mots de passe brouilles, enregistrement des fichiers
+  tc_moteur.py       liaison avec le compagnon (Bluetooth, USB), envoi et reception, serveur TCP
+  tc_liaison.py      fenetre "Liaison compagnon" : profils, choix Bluetooth ou USB
+  tc_voisins.py      noeuds entendus (voisins.json)
+  tc_radio.py        canaux detectes, noms de canaux et de regions, journal radio, regles radio
+  tc_mqtt.py         observateur MQTT
+  tc_carte.py        carte MeshCore, cles privees
+  tc_localites.py    localites, generateur de nom
+  tc_fiches.py       fiche d'un noeud, voisins, "Mon compagnon"
+  tc_repeteur.py     administration d'un repeteur, modeles de region
+  tc_fenetres.py     macros, canaux, chemins, paquets radio, notes
+  tc_outils.py       fenetre "Outils", modeles de canaux
+  tc_reglages.py     fenetre "Reglages"
+  tc_maj.py          mises a jour de TiltoCore et des librairies
+  tc_flash.py        recherche des firmwares, stock hors ligne, flash USB et Bluetooth
+  tc_firmware.py     fenetre "Firmware"
+  tc_modeles.py      module lu en USB, modeles de configuration
+  tc_preparation.py  fenetre "Preparer un module"
+  tc_liens.py        liens meshcore:// du navigateur
+  tc_extraits.py     modules extraits, changement MeshCore / ZephCore
+
+LIENS meshcore:// DU NAVIGATEUR (Windows et Linux)
+  Un clic sur un lien de canal ou de contact dans une page web ouvre TiltoCore (lance au besoin)
+  sur la fenetre d'ajout deja remplie ; rien n'est ajoute sans un clic. Le navigateur demande
+  d'abord l'autorisation. A activer dans Reglages > Affichage (case decochee par defaut), effet
+  des l'enregistrement. Si une autre application ouvre deja ces liens, TiltoCore demande avant
+  de prendre sa place ; decocher la case remet comme avant.
 
 REGLES RADIO (Belgique et France)
   Avant d'envoyer une frequence, une puissance ou un temps d'emission hors des bandes sans

@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.4 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.5 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -444,6 +444,11 @@ class RepeaterAdminWindow:
         self.avb.pack(side="left", fill="x", expand=True)
         self.avl = ttk.Label(self.avf, width=38, anchor="w")
         self.avl.pack(side="left", padx=(8, 0))
+        w.esc_busy = lambda: getattr(self, "seq_nb", 0) > 0 or getattr(self, "_extrait", False)     # Échap ignoré pendant ce temps
+        self.btn_stop = ttk.Button(self.avf, text="Stop", width=7, command=self.stop_extraction)
+        self.btn_stop.pack(side="right", padx=(6, 0), before=self.avb)
+        Tooltip(self.btn_stop, "Arrête la lecture ou l'envoi en cours. Extraction : ce qui est lu est gardé, « Extraire la config » "
+                               "reprendra par ce qui manque.")
         fr = ttk.Frame(tf)
         fr.pack(fill="both", expand=True)
         self.out = tk.Text(fr, bg="#0d1117", fg="#d0d7de", insertbackground="white", font=(MONO_FONT, 10),
@@ -456,6 +461,10 @@ class RepeaterAdminWindow:
         self.out.tag_configure("err", foreground="#ff7b72")
         self.out.tag_configure("info", foreground="#8b949e")
         self.out.tag_configure("tip", foreground="#ffd54f")
+        self.out.tag_configure("lien", foreground="#79c0ff", underline=True)
+        self.out.tag_bind("lien", "<ButtonRelease-1>", lambda e: self.voir_extraits())
+        self.out.tag_bind("lien", "<Enter>", lambda e: self.out.configure(cursor="hand2"))
+        self.out.tag_bind("lien", "<Leave>", lambda e: self.out.configure(cursor=""))
         self.out.bind("<Button-1>", lambda e: self.out.focus_set())
         cf = ttk.Frame(tf)
         cf.pack(fill="x", pady=(4, 0))
@@ -520,6 +529,12 @@ class RepeaterAdminWindow:
         except (tk.TclError, AttributeError):    # fenêtre fermée entre-temps
             pass
 
+    def stop_extraction(self):
+        fut = getattr(self, "_extr_fut", None)
+        if fut is not None and not fut.done():
+            self.btn_stop.configure(state="disabled")
+            fut.cancel()
+
     def not_connected(self):
         """Module non connecté : message en rouge dans le terminal (pas de boîte bloquante)."""
         self.write("Compagnon non connecté : « Liaison compagnon… » (fenêtre principale) pour le connecter.\n", "err")
@@ -582,12 +597,28 @@ class RepeaterAdminWindow:
                 if not self.__dict__.pop("heure_vue", False):
                     await self.heure_auto(ecart)
                 for c in REGION_READ + ("get owner.info",):
-                    try:
-                        res = await w.admin_cmd(self.key, c, self.name, self.typ)
-                    except Exception:
-                        return
-                    self.ui(lambda c=c, res=res: self.learn(c, res, quiet=True))
+                    self.ui(lambda c=c, res=await self.cmd_sure(c, discret=True): self.learn(c, res, quiet=True))
             w.submit(quiet())
+
+    async def cmd_sure(self, c, discret=False, dire=None):
+        """Commande redemandée si sa réponse se perd (seulement celles qu'on peut répéter sans risque). discret : travail
+        automatique, qui laisse toujours passer d'abord ce que l'utilisateur a demandé. « time » : heure du PC à l'envoi."""
+        sur = c == "time" or re.match(r"(get|set|ver|board|clock)\b|region( (put|allowf|denyf|home|default|save|list|get)\b.*)?$", c)
+        self._etiq = (getattr(self, "_etiq", 0) + 1) % 100
+        etiq, res = f"{self._etiq:02d}", "Erreur : pas de réponse"
+        for essai, delai in enumerate(EXTRAIT_ESSAIS if sur else (45,), 1):
+            while discret and (getattr(self, "seq_nb", 0) > 0 or getattr(self, "_extrait", False)):
+                await asyncio.sleep(1)
+            if dire:
+                dire(essai)
+            try:
+                res = await self.app.worker.admin_cmd(self.key, f"time {int(time.time())}" if c == "time" else c, self.name,
+                                                      self.typ, delai=delai, etiq=etiq if sur else "")
+            except Exception as e:
+                res = f"Erreur : {str(e) or 'pas de réponse'}"
+            if not res.startswith("Erreur :") or not self.app.connected:
+                break
+        return res
 
     async def heure_auto(self, ecart=None):
         """Connexion admin ou « Lire l'heure » : si l'horloge du répéteur retarde, la régler sur celle du PC (si c'est
@@ -599,10 +630,7 @@ class RepeaterAdminWindow:
             self.ui(lambda: self.write(txt + "\n\n", tag))
 
         async def cmd(c):
-            try:
-                return await w.admin_cmd(self.key, c, self.name, self.typ)
-            except Exception as e:
-                return f"Erreur : {str(e) or 'pas de réponse'}"
+            return await self.cmd_sure(c, discret=True)
         if ecart is None:                            # ancien firmware : l'heure n'est pas donnée à la connexion
             ecart = lire_horloge(await cmd("clock"))
             if ecart is None:
@@ -620,7 +648,7 @@ class RepeaterAdminWindow:
             dire(f"Horloge du répéteur en retard de {d}. Mise à l'heure automatique décochée (Réglages > MeshCore) : "
                  "bouton « Synchroniser l'heure (PC) » pour la corriger.")
             return
-        res = await cmd(f"time {int(time.time())}")
+        res = await cmd("time")
         if "clock set" in res.lower():
             dire(f"Horloge du répéteur en retard de {d} : mise à l'heure du PC, faite.")
         else:
@@ -1148,7 +1176,8 @@ class RepeaterAdminWindow:
                 self.not_connected()
                 return
             radio = next((c for c in cmds if re.match(r"set\s+radio\s", c)), None)
-            msg = (f"Appliquer « {label} » à {self.name} ?\n\n" + "\n".join(cmds)
+            msg = (f"Appliquer « {label} » à {self.name} ?\n\n" + "\n".join(cmds[:22])
+                   + (f"\n… et {len(cmds) - 22} autres" if len(cmds) > 22 else "")
                    + (f"\n\n+ modèle de région « {region} » ({len(rcmds)} commandes)" if rcmds else "")
                    + "\n\nLes commandes passent par la radio, une à la fois : compte quelques minutes au plus.")
             warn = (self.radio_differs(radio) if radio else "") + alerte_radio(self.app, cmds, radio_compagnon(self.app, False))
@@ -1156,8 +1185,9 @@ class RepeaterAdminWindow:
                                        icon="warning" if warn else "question",
                                        default="no" if warn else "yes"):
                 return
-            self.app.cfg["modele_config_choisi"] = label
-            save_config(self.app.cfg)
+            if not label.startswith("Copie de "):     # une copie se choisit à chaque fois, jamais proposée d'office
+                self.app.cfg["modele_config_choisi"] = label
+                save_config(self.app.cfg)
 
             def end(bad):
                 if bad:
@@ -1232,37 +1262,67 @@ class RepeaterAdminWindow:
         self.write("\n".join(out) + "\n\n")
 
     def extraire(self):
-        """Lit toute la configuration par la radio et la garde dans modules_extraits.json."""
+        """Lit la configuration par la radio (d'abord ce qui manque) et la garde, élément par élément, dans modules_extraits.json."""
         if not self.app.connected:
             self.not_connected()
             return
         if getattr(self, "_extrait", False):
             return
+        if getattr(self, "seq_nb", 0) > 0:
+            self.write("Un envoi est en cours : attends la fin, ou « Stop ».\n\n", "err")
+            return
         self._extrait = True
-        self.write("> extraction de la configuration par la radio (quelques minutes, une lecture perdue est redemandée)\n",
+        self.write("> extraction de la configuration par la radio (quelques minutes ; reprend par ce qui n'a pas encore été lu)\n",
                    "cmd")
         w = self.app.worker
+        self.btn_stop.configure(state="normal")
         self.avance(0, 1, "")
 
         def dire(fait, total, cmd, essai):
             self.ui(lambda: self.avance(fait, total, cmd + (f"  (essai {essai})" if essai > 1 else "")))
 
+        debut = datetime.datetime.now().strftime(DT_FMT)
+
+        def lus_ici():
+            x = extraits_lire().get(self.key.lower()) or {}
+            return [k for k, v in dates_de(x).items() if x.get("dates") and v[0] >= debut and v[1] == "radio"]
+
         async def seq():
             try:
                 x, manque, arret = await extraire_radio(self.app, self.key, self.name, self.typ, dire)
-                txt = ((f"Lecture INCOMPLÈTE : {arret}. Recommence plus tard, ce qui manque sera ajouté.\n" if arret else "")
+                txt = ((f"Lecture INCOMPLÈTE : {arret}. « Extraire la config » reprendra par ce qui manque.\n" if arret else "")
                        + f"Enregistré dans « Modules extraits… » (menu Outils) : {len(x['reglages'])} réglages, "
                        f"{max(0, len(x['regions']) - 1)} région(s), {len(x['acces'])} droit(s) d'accès."
-                       + (f" Pas de réponse pour : {', '.join(manque)}." if manque else "")
+                       + (f" Pas encore lu : {', '.join(manque)}." if manque else "")
                        + "\nLa clé privée ne se lit qu'en USB."), "err" if arret else None
+            except asyncio.CancelledError:       # bouton « Stop »
+                log.info("Extraction de %s arrêtée", self.name)
+                lus = lus_ici()
+                txt = ("Extraction arrêtée. " + (
+                    f"Gardé dans « Modules extraits… » : {len(lus)} élément(s) lu(s) cette fois. « Extraire la config » reprendra "
+                    "par ce qui manque." if lus else "Rien n'a été lu.")), "info"
             except Exception as e:
                 log.warning("Extraction de %s : %s", self.name, e)
-                txt = f"Extraction interrompue : {e or 'pas de réponse'}. Rien n'a été enregistré.", "err"
+                txt = f"Extraction interrompue : {e or 'pas de réponse'}." + (" Ce qui a été lu est gardé." if lus_ici() else " Rien n'a été enregistré."), "err"
             self._extrait = False
             self.ui(lambda: self.avance(None))
-            self.ui(lambda: self.write(txt[0] + "\n\n", txt[1]))
+
+            def montrer():                       # « Modules extraits… » est un lien vers la fenêtre
+                a, lien, b = txt[0].partition("Modules extraits…")
+                self.write(a, txt[1])
+                self.write(lien, "lien")
+                self.write(b + "\n\n", txt[1])
+            self.ui(montrer)
             self.ui(lambda: (self.app.__dict__.get("extraits_win") or None) and self.app.extraits_win.refresh())
-        w.submit(seq())
+        self._extr_fut = w.submit(seq())
+
+    def voir_extraits(self):
+        """Fenêtre « Modules extraits », sur la ligne de ce répéteur."""
+        t = ExtraitsWindow.open(self.app).t
+        k = self.key.lower()
+        if t.exists(k):
+            t.selection_set(k)
+            t.see(k)
 
     def adverts(self):
         """Annonces du répéteur : 0 saut (voisins directs), puis 3 s après, flood (tout le réseau)."""
@@ -1295,33 +1355,53 @@ class RepeaterAdminWindow:
         if not self.app.connected:
             self.not_connected()
             return
+        if getattr(self, "_extrait", False) or getattr(self, "seq_nb", 0) > 0:
+            self.write("Une extraction ou un envoi est en cours : attends la fin, ou « Stop ».\n\n", "err")
+            return
         if verifie and not self.radio_permise(cmds):
             return
         self.write(f"> {title} ({len(cmds)} commandes)\n", "cmd")
+        log.info("Administration %s : envoi « %s » (%d commandes)", self.name, title, len(cmds))
         w = self.app.worker
-        self.win.esc_busy = lambda: self.seq_nb > 0
+        self.btn_stop.configure(state="normal")
+        self.avance(0, len(cmds), "")
         self.seq_nb = getattr(self, "seq_nb", 0) + 1
 
         def fini():
             self.seq_nb -= 1
+            self.avance(None)
 
         async def seq():
-            bad = []
-            for c in cmds:
+            bad, muet, fait, fin = [], 0, 0, ""
+            for i, c in enumerate(cmds):
                 try:
-                    res = await w.admin_cmd(self.key, c, self.name, self.typ)
-                except Exception as e:
-                    res = f"Erreur : {e or 'pas de réponse'}"
+                    res = await self.cmd_sure(c, dire=lambda n, i=i, c=c: self.ui(
+                        lambda: self.avance(i, len(cmds), c[:30] + (f"  (essai {n})" if n > 1 else ""))))
+                except asyncio.CancelledError:       # bouton « Stop »
+                    fin = "Envoi arrêté"
+                    break
+                fait = i + 1
+                muet = muet + 1 if res.startswith("Erreur :") else 0
                 if re.search(r"\berr|unknown|invalid", res, re.I):
                     bad.append(c)
                 self.ui(lambda c=c, res=res: (self.write(f"  {c}  →  {res}\n",
                                                           "err" if res.startswith("Erreur") else None),
                                                self.learn(c, res)))
+                if muet and (muet >= 2 or i == 0):
+                    fin = "Le répéteur ne répond plus, envoi arrêté"
+                    break
+            reste = cmds[fait:]
+            if fin:
+                self.ui(lambda: self.write(f"{fin} : {len(reste)} commande(s) sur {len(cmds)} pas envoyée(s). Relance le même "
+                                           "envoi plus tard, le refaire en entier est sans risque.\n", "err"))
+            bad += reste
+            log.info("Administration %s : « %s » %s, %d commande(s) sans confirmation sur %d", self.name, title,
+                     fin or "terminé", len(bad), len(cmds))
             self.ui(fini)
             if on_end:
                 self.ui(lambda: on_end(bad))
             self.ui(lambda: self.write("\n"))
-        w.submit(seq())
+        self._extr_fut = w.submit(seq())
 
     def close(self):
         self.app.detail_wins.pop(("admin", self.key), None)
@@ -1519,12 +1599,9 @@ def modeles_perso(app=None):
 
 
 def save_modeles_perso(mods):
-    tmp = MODELES_PERSO_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump({"_info": "Mes modèles de régions (TiltoCore ne remplace jamais ce fichier). "
-                            "{region} = région attendue des réglages.", "modeles": mods},
-                  fh, ensure_ascii=False, indent=1)
-    os.replace(tmp, MODELES_PERSO_FILE)
+    ecrire_json(MODELES_PERSO_FILE, {
+        "_info": "Mes modèles de régions (TiltoCore ne remplace jamais ce fichier). "
+                 "{region} = région attendue des réglages.", "modeles": mods})
 
 
 def sync_modeles_communs(timeout=15):
@@ -1549,10 +1626,7 @@ def sync_modeles_communs(timeout=15):
     except OSError:
         same = False
     if not same:
-        tmp = MODELES_FILE + ".tmp"
-        with open(tmp, "wb") as fh:
-            fh.write(raw)
-        os.replace(tmp, MODELES_FILE)
+        ecrire_octets(MODELES_FILE, raw)
         log.info("modeles_region.json mis à jour depuis GitHub : %s", ", ".join(mods))
     return len(mods)
 
@@ -1668,10 +1742,12 @@ class RepeaterNeighboursWindow:
         sb.pack(side="right", fill="y")          # d'abord : jamais poussé hors de la fenêtre
         self.tree.pack(side="left", fill="both", expand=True)
         self.tree.bind("<Double-1>", self.open_node)
+        self.tree.bind("<Button-3>", self.popup)
+        self.menu = tk.Menu(w, tearoff=0)
         ttk.Label(w, foreground="#777", padding=(8, 0, 8, 6), wraplength=660, justify="left", text=(
             "Nœuds que ce répéteur entend en direct (sans relais), du plus récent au plus ancien, avec le SNR "
-            "de leur dernier paquet reçu par le répéteur. Double-clic : fiche du nœud (si TiltoCore le "
-            "connaît).")).pack(anchor="w")
+            "de leur dernier paquet reçu par le répéteur. Double-clic : fiche du nœud ; clic droit : "
+            "autres actions.")).pack(anchor="w")
         self.load()
 
     def adverts(self):
@@ -1794,8 +1870,33 @@ class RepeaterNeighboursWindow:
 
     def open_node(self, _e=None):
         sel = self.tree.selection()
-        if sel and sel[0] in self.keys:
-            NodeInfoWindow(self.app, self.keys[sel[0]])
+        if sel:
+            self.fiche(sel[0])
+
+    def fiche(self, iid):
+        """Fiche du nœud ; nœud inconnu de TiltoCore : fiche d'après son identifiant."""
+        k = self.keys.get(iid)
+        NodeInfoWindow(self.app, k, None if k else str(self.tree.set(iid, "id"))[:2 * self.app.worker.nb.hb])
+
+    def popup(self, event):
+        """Clic droit : fiche, émetteurs passés par ce relais, ping."""
+        iid = self.tree.identify_row(event.y)
+        if not iid:
+            return
+        self.tree.selection_set(iid)
+        app, m, k = self.app, self.menu, self.keys.get(iid)
+        n = app.worker.nb.snapshot()[0].get(k, {}) if k else {}
+        rid = k or str(self.tree.set(iid, "id"))
+        name = n.get("nom") or rid[:12]
+        m.delete(0, "end")
+        m.add_command(label="Infos…", command=lambda: self.fiche(iid))
+        if n.get("type") not in (1, 4):          # pas pour un compagnon ou un capteur
+            m.add_command(label="Émetteurs partis par ce relais…", command=lambda: open_repeater_senders(app, rid, name))
+            m.add_command(label="Ping (trace)…", command=lambda: open_ping(app, rid, name))
+        try:
+            m.tk_popup(event.x_root, event.y_root)
+        finally:
+            m.grab_release()
 
 
 def open_own_firmware(app):

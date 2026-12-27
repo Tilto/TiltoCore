@@ -147,14 +147,32 @@ Remarques, bugs et idées : ouvre une *issue* ici, ou passe au
 
 ### Fichiers du programme
 
-`tiltocore.pyw` est le fichier à lancer (fenêtre principale). Les autres parties sont dans des
-fichiers séparés du même dossier : `tc_commun.py` (base commune), `tc_carte.py` (carte MeshCore,
-clés privées), `tc_firmware.py` (mise à jour firmware, DFU), `tc_localites.py`, `tc_mqtt.py`
-(observateur MQTT), `tc_repeteur.py` (administration d'un répéteur), `tc_reglages.py` (réglages),
-`tc_fiches.py` (fiche d'un nœud, voisins, mon compagnon), `tc_outils.py` (fenêtre Outils),
-`tc_radio.py` (détection des canaux, noms, journal radio), `tc_fenetres.py` (fenêtres secondaires)
-`tc_liaison.py` (liaison compagnon : profils, connexion Bluetooth / USB), `tc_preparation.py`
-(assistant « Préparer un module »), `tc_extraits.py` (configurations extraites, changement de firmware).
+`tiltocore.pyw` est le fichier à lancer (réglages, macros, fenêtre principale). Chaque autre sujet a son fichier,
+dans le même dossier :
+
+| Fichier | Contenu |
+|---|---|
+| `tc_commun.py` | base commune : dates, mots de passe brouillés, enregistrement des fichiers |
+| `tc_moteur.py` | liaison avec le compagnon (Bluetooth, USB), envoi et réception, serveur TCP |
+| `tc_liaison.py` | fenêtre « Liaison compagnon » |
+| `tc_voisins.py` | nœuds entendus |
+| `tc_radio.py` | canaux détectés, noms de canaux et de régions, journal radio, règles radio |
+| `tc_mqtt.py` | observateur MQTT |
+| `tc_carte.py` | carte MeshCore, clés privées |
+| `tc_localites.py` | localités, générateur de nom |
+| `tc_fiches.py` | fiche d'un nœud, voisins, « Mon compagnon » |
+| `tc_repeteur.py` | administration d'un répéteur, modèles de région |
+| `tc_fenetres.py` | macros, canaux, chemins, paquets radio, notes |
+| `tc_outils.py` | fenêtre « Outils », modèles de canaux |
+| `tc_reglages.py` | fenêtre « Réglages » |
+| `tc_maj.py` | mises à jour de TiltoCore et des librairies |
+| `tc_flash.py` | recherche des firmwares, stock hors ligne, flash USB et Bluetooth |
+| `tc_firmware.py` | fenêtre « Firmware » |
+| `tc_modeles.py` | module lu en USB, modèles de configuration |
+| `tc_preparation.py` | assistant « Préparer un module » |
+| `tc_liens.py` | liens meshcore:// du navigateur |
+| `tc_extraits.py` | modules extraits, changement MeshCore / ZephCore |
+
 Chaque fichier indique dans son en-tête la version de TiltoCore dont il fait partie.
 
 ## Données utilisées

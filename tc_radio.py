@@ -3,9 +3,11 @@ et de régions (listes communes GitHub), journal des paquets radio (radio.json).
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.4 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.5 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
+import hmac
+
 from tc_commun import *  # noqa: F401,F403
 
 
@@ -44,10 +46,7 @@ def fetch_data_file(fname, timeout=15):
         elif fname.endswith(".gz"):
             import gzip
             json.loads(gzip.decompress(data).decode("utf-8"))
-        tmp = dest + ".tmp"
-        with open(tmp, "wb") as fh:
-            fh.write(data)
-        os.replace(tmp, dest)
+        ecrire_octets(dest, data)
         log.info("%s absent : repris sur GitHub (%s, %d octets)", fname, repo, len(data))
         return True
     except Exception as e:
@@ -141,10 +140,7 @@ def retire_name(name):
         if low not in {str(x).lower().lstrip("#") for x in ret}:
             ret.append(name.lower())
             ret.sort()
-        tmp = NAMES_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, NAMES_FILE)
+        ecrire_json(NAMES_FILE, data)
         log.info("noms_canaux.json : retiré %s", name)
         return True
     except Exception:
@@ -167,10 +163,7 @@ def prune_retired(common):
         data["retires"] = keep
         if not keep:
             del data["retires"]
-        tmp = NAMES_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, NAMES_FILE)
+        ecrire_json(NAMES_FILE, data)
         log.info("noms_canaux.json : %d nom(s) retiré(s) absent(s) de la liste commune, oublié(s)", gone)
         return gone
     except Exception:
@@ -212,10 +205,7 @@ def add_names_to_file(names, force=False):
             return
         lst.extend(new)
         lst.sort(key=lambda x: str(x).lower().lstrip("#"))      # liste gardée en ordre alphabétique
-        tmp = NAMES_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, NAMES_FILE)
+        ecrire_json(NAMES_FILE, data)
         log.info("noms_canaux.json : ajouté %s", ", ".join(new))
     except Exception:
         log.exception("Mise à jour de noms_canaux.json (fichier laissé tel quel)")
@@ -357,10 +347,7 @@ class ChannelScanner:
         self._last_save = time.time()
         with self.lock:
             try:
-                tmp = SCAN_FILE + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump({"canaux": self.det}, f, ensure_ascii=False, indent=1)
-                os.replace(tmp, SCAN_FILE)
+                ecrire_json(SCAN_FILE, {"canaux": self.det})
             except Exception:
                 log.exception("Sauvegarde canaux détectés")
 
@@ -551,10 +538,7 @@ class RadioLog:
             self._dirty = False
         self._last_save = time.time()
         try:
-            tmp = RADIO_FILE + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"total": total, "paquets": rows}, f, ensure_ascii=False, default=str)
-            os.replace(tmp, RADIO_FILE)
+            ecrire_json(RADIO_FILE, {"total": total, "paquets": rows}, indent=None, default=str)
         except Exception as e:
             log.warning("Sauvegarde de radio.json impossible : %s", e)
 
@@ -836,10 +820,7 @@ def add_region_bloc(bloc, vals):
 
 
 def _write_region_names(data):
-    tmp = REGIONS_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, REGIONS_FILE)
+    ecrire_json(REGIONS_FILE, data)
 
 
 def _regions_retirees(data):

@@ -4,7 +4,7 @@ gardant l'identité et un maximum de réglages (les commandes de la console sont
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de tiltocore.pyw et des autres
 modules (tc_preparation, tc_firmware, tc_carte…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.4 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.5 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -17,6 +17,8 @@ EXTRAIT_KEYS = ("name", "radio", "tx", "lat", "lon", "advert.loc", "owner.info",
                 "flood.max.unscoped", "flood.max.advert", "txdelay", "direct.txdelay", "rxdelay", "af", "int.thresh",
                 "agc.reset.interval", "multi.acks", "radio.rxgain")
 EXTRAIT_SECRETS = ("guest.password", "ro.password")
+EXTRAIT_ELEMENTS = ("carte",) + EXTRAIT_KEYS + ("régions", "droits d'accès")      # chacun a sa date et sa source
+EXTRAIT_FRAIS = 3600                             # s : un élément lu depuis moins longtemps n'est pas relu par la radio
 
 
 # ---------------------------------------------------------------- le fichier
@@ -41,16 +43,43 @@ def _extraits_ecrire(d):
         for k in EXTRAIT_SECRETS:
             if (x.get("reglages") or {}).get(k):
                 x["reglages"][k] = brouiller(x["reglages"][k])
-    tmp = EXTRAITS_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump({"_info": "Modules lus par TiltoCore (USB ou radio) : clé publique, nom, firmware, réglages. Les clés "
-                            "privées sont dans cles_privees.json. Fichier personnel : ne pas le publier.",
-                   "modules": d}, fh, ensure_ascii=False, indent=1)
-    os.replace(tmp, EXTRAITS_FILE)
+    ecrire_json(EXTRAITS_FILE, {
+        "_info": "Modules lus par TiltoCore (USB ou radio) : clé publique, nom, firmware, réglages. Les clés "
+                 "privées sont dans cles_privees.json. Fichier personnel : ne pas le publier.",
+        "modules": d})
+
+
+def dates_de(x):
+    """{élément: [date, "radio" ou "USB"]} : quand et comment chaque élément a été lu (anciens fichiers : date de l'ensemble)."""
+    if x.get("dates") is not None:
+        return dict(x["dates"])
+    lus = [k for k in x.get("reglages") or {}] + [n for n, k in (("carte", "carte"), ("régions", "regions"),
+                                                                 ("droits d'accès", "acces")) if x.get(k)]
+    if x and not x.get("manque"):                # lecture complète : le reste n'existe pas dans ce firmware
+        lus = EXTRAIT_ELEMENTS
+    return {k: [x.get("lu_le") or "", x.get("source") or "?"] for k in lus if k in EXTRAIT_ELEMENTS}
+
+
+def bilan_extrait(x):
+    """(nombre d'éléments lus, date la plus ancienne, la plus récente, sources)."""
+    d = [v for k, v in dates_de(x).items() if k in EXTRAIT_ELEMENTS]
+    t = sorted(v[0] for v in d if v[0]) or [""]
+    return len(d), t[0], t[-1], " + ".join(sorted({v[1] for v in d}))
+
+
+def ages_differents(x):
+    """Texte d'avertissement si les éléments n'ont pas à peu près le même âge (plus d'un jour d'écart), sinon ""."""
+    _n, a, b, _s = bilan_extrait(x)
+    try:
+        ecart = datetime.datetime.strptime(b, DT_FMT) - datetime.datetime.strptime(a, DT_FMT)
+    except ValueError:
+        return ""
+    return f"éléments lus à des dates différentes, du {date_fr(a)} au {date_fr(b)}" if ecart.total_seconds() > 86400 else ""
 
 
 def extrait_noter(x):
-    """Ajoute ou complète une extraction. Une lecture partielle (radio) n'efface pas ce qu'une autre avait lu."""
+    """Ajoute ou complète une extraction, reconnue par sa clé publique : radio et USB se complètent. Une lecture partielle
+    n'efface pas ce qu'une autre avait lu."""
     x = dict(x)
     pub, prive = x["cle"].lower(), x.pop("prive", None)      # la clé privée va dans cles_privees.json, brouillée
     with _EXTRAITS_LOCK:
@@ -58,8 +87,13 @@ def extrait_noter(x):
         o = d.get(pub) or {}
         n = dict(o, **{k: v for k, v in x.items() if v not in (None, "", {}, [])})
         n["reglages"] = dict(o.get("reglages") or {}, **(x.get("reglages") or {}))
-        lus = set(n["reglages"]) | {nom for nom, k in (("régions", "regions"), ("droits d'accès", "acces")) if n.get(k)}
-        n["manque"] = [k for k in x.get("manque") or [] if k not in lus]      # jamais lu, même une autre fois
+        dates = dates_de(o)
+        if o and x.get("version") and x["version"] != o.get("version"):       # autre firmware : il connaît peut-être plus de réglages
+            dates = {k: v for k, v in dates.items() if k not in EXTRAIT_KEYS or k in n["reglages"]}
+        n["dates"] = dict(dates, **(x.get("dates") or {}))
+        if "régions" in (x.get("dates") or {}):  # relues en entier : une région ou un défaut enlevé l'est ici aussi
+            n.update({k: x[k] for k in ("region_defaut", "region_maison") if k in x})
+        n["manque"] = [k for k in EXTRAIT_ELEMENTS if k not in n["dates"]]    # jamais lu, même une autre fois
         d[pub] = n
         _extraits_ecrire(d)
     if prive:
@@ -183,10 +217,11 @@ def extraire_usb(port, say=lambda *a: None):
         dft = parse_scope_reply(ask("region default"), "scope is")
         home = parse_scope_reply(ask("region home"), "home is")
         say(f"  {len(acces)} droit(s) d'accès, {max(0, len(regs) - 1)} région(s) lus\n")
-    v = ver.lstrip("> ").strip()
-    return {"cle": calc, "prive": prv, "nom": reg.get("name", ""), "type": "room server" if "room" in role else "répéteur",
+    v, le = ver.lstrip("> ").strip(), datetime.datetime.now().strftime(DT_FMT)
+    lus = [k for k in EXTRAIT_ELEMENTS if k != "régions" or regs]
+    return {"dates": {k: [le, "USB"] for k in lus}, "cle": calc, "prive": prv, "nom": reg.get("name", ""), "type": "room server" if "room" in role else "répéteur",
             "firmware": "ZephCore" if fw_zeph(v) else "MeshCore", "version": v.split()[0], "carte": carte,
-            "source": "USB", "lu_le": datetime.datetime.now().strftime(DT_FMT), "reglages": reg, "acces": acces,
+            "source": "USB", "lu_le": le, "reglages": reg, "acces": acces,
             "regions": regs, "region_defaut": dft or "", "region_maison": home or maison}
 
 
@@ -213,7 +248,7 @@ def garder_module_usb(q, port):
 
 
 async def extraire_radio(app, key, name, typ, dire):
-    """Même lecture à distance (connexion administrateur). La clé privée ne se lit pas par la radio, c'est voulu.
+    """Même lecture à distance (connexion administrateur), reprise là où une précédente s'était arrêtée. La clé privée ne se lit pas par la radio, c'est voulu.
     dire(fait, total, commande, essai) : avancement, appelé avant chaque envoi et une fois à la fin."""
     app.worker._extraction = True                # la lecture automatique des régions voisines attend
     try:
@@ -222,17 +257,26 @@ async def extraire_radio(app, key, name, typ, dire):
         app.worker._extraction = False
 
 
+def a_lire(o):
+    """Ordre de lecture par la radio : d'abord ce qui n'a jamais été lu, puis le plus ancien. Ce qui a moins d'une heure est
+    sauté (reprise d'une extraction arrêtée), sauf si tout est récent : relecture complète demandée."""
+    d = dates_de(o)
+    limite = (datetime.datetime.now() - datetime.timedelta(seconds=EXTRAIT_FRAIS)).strftime(DT_FMT)
+    return [k for k in sorted(EXTRAIT_ELEMENTS, key=lambda k: d.get(k, [""])[0]) if k not in d or d[k][0] < limite] \
+        or list(EXTRAIT_ELEMENTS)
+
+
 async def _extraire_radio(app, key, name, typ, dire):
-    w, rate = app.worker, 0
-    reg = {}
-    fait, total = 0, len(EXTRAIT_KEYS) + 6       # ver, board, region, region default, region home, droits d'accès
+    w, rate, pub = app.worker, 0, key.lower()
+    o = extraits_lire().get(pub) or {}
+    fait, total = 0, 1
 
     async def ask(c):
         nonlocal rate, fait
         r = ""
         for essai, delai in enumerate(EXTRAIT_ESSAIS, 1):     # lectures seules : les répéter est sans risque
             if not app.connected:
-                raise RuntimeError("compagnon déconnecté")
+                raise _Muet("compagnon déconnecté") if fait else RuntimeError("compagnon déconnecté")
             dire(fait, total, c, essai)
             try:                                 # même étiquette à chaque essai : une réponse tardive reste bonne
                 r = await w.admin_cmd(key, c, name, typ, delai=delai, etiq=f"{fait % 100:02d}")
@@ -252,62 +296,72 @@ async def _extraire_radio(app, key, name, typ, dire):
     if not re.match(r"v?\d+\.\d+", ver):
         raise RuntimeError(f"réponse inattendue à « ver » : « {ver[:80]} »")
     w.note_firmware(key, ver)
-    carte, regs, maison, dft, home, acces, arret = "", [], "", None, None, [], ""
-    manque = list(EXTRAIT_KEYS) + ["régions", "droits d'accès"]
+    tete = {"cle": pub, "type": "room server" if typ == 3 else "répéteur", "firmware": "ZephCore" if fw_zeph(ver) else "MeshCore",
+            "version": ver.split()[0], "source": "radio"}
+    plan = a_lire(o) if o.get("version") in (None, "", tete["version"]) else list(EXTRAIT_ELEMENTS)
+    total += len(plan) + (2 if "régions" in plan else 0)      # régions : arbre, défaut, maison
+    n = None
 
-    async def lire(k):
+    def noter(quoi, **champs):
+        """Chaque élément est enregistré dès qu'il est lu, avec son heure."""
+        nonlocal n
+        le = datetime.datetime.now().strftime(DT_FMT)
+        n = extrait_noter(dict(tete, nom=(champs.get("reglages") or {}).get("name") or o.get("nom") or name, lu_le=le,
+                               dates={quoi: [le, "radio"]}, **champs))
+        o.update(n)
+
+    async def lire_reglage(k):
         r = await ask(f"get {k}")
-        v = _valeur(r)
-        if v is not None:
-            reg[k] = v
         if not r.startswith("Erreur :"):         # lu, ou réglage inconnu de ce firmware
-            manque.remove(k)
+            v = _valeur(r)
+            noter(k, reglages={} if v is None else {k: v})
+
+    async def lire_carte():
+        r = await ask("board")
+        if not r.startswith("Erreur :"):
+            r = r.lstrip("> ").strip()
+            noter("carte", carte="" if _refus(r) else r)
 
     async def lire_regions():
         nonlocal total
         r = await ask("region")
         if r.startswith("Erreur :"):
-            return [], ""
+            return
         regs, maison, complet = lire_arbre(r)
-        if complet:
-            return regs, maison
-        total += 2
-        allowed, denied = await ask("region list allowed"), await ask("region list denied")
-        det = {}
-        connus = {r["nom"] for r in regs}
-        noms = [n for n in dict.fromkeys(re.split(r"[,\s>]+", allowed + "," + denied))
-                if n and n != "*" and n not in connus and not n.startswith("-")]
-        total += len(noms)
-        for n in noms:
-            det[n] = await ask(f"region get {n}")
-        for n in [n for n in noms if det[n].startswith("Erreur :")]:
-            total += 1
-            det[n] = await ask(f"region get {n}")
-        if any(t.startswith("Erreur :") for t in (allowed, denied, *det.values())):
-            return [], ""                        # arbre incomplet : un parent faux serait pire que rien
-        completer_regions(regs, allowed, denied, det.get)
-        return regs, maison
-    try:
-        carte = (await ask("board")).lstrip("> ").strip()
-        for k in EXTRAIT_KEYS:
-            await lire(k)
-        regs, maison = await lire_regions()
-        if regs:
-            manque.remove("régions")
-        dft = parse_scope_reply(await ask("region default"), "scope is")
-        home = parse_scope_reply(await ask("region home"), "home is")
-        perdus = [k for k in manque if k in EXTRAIT_KEYS]        # une 2e chance pour les lectures perdues
-        total += len(perdus)
-        for k in perdus:
-            await lire(k)
-    except _Muet as e:
-        arret = str(e)
-    dire(fait, total, "droits d'accès", 1)
-    try:
-        if arret:
-            raise RuntimeError("pas demandés")
-        nodes = w.nb.snapshot()[0]
-        for e in await w.admin_acl(key, name, typ) or []:
+        if not complet:
+            total += 2
+            allowed, denied = await ask("region list allowed"), await ask("region list denied")
+            det = {}
+            connus = {r["nom"] for r in regs}
+            noms = [n for n in dict.fromkeys(re.split(r"[,\s>]+", allowed + "," + denied))
+                    if n and n != "*" and n not in connus and not n.startswith("-")]
+            total += len(noms)
+            for n in noms:
+                det[n] = await ask(f"region get {n}")
+            for n in [n for n in noms if det[n].startswith("Erreur :")]:
+                total += 1
+                det[n] = await ask(f"region get {n}")
+            if any(t.startswith("Erreur :") for t in (allowed, denied, *det.values())):
+                return                           # arbre incomplet : un parent faux serait pire que rien
+            completer_regions(regs, allowed, denied, det.get)
+        d, h = await ask("region default"), await ask("region home")
+        if regs and not d.startswith("Erreur :") and not h.startswith("Erreur :"):
+            noter("régions", regions=regs, region_defaut=parse_scope_reply(d, "scope is") or "",
+                  region_maison=parse_scope_reply(h, "home is") or maison)
+
+    async def lire_acces():
+        nonlocal fait
+        dire(fait, total, "droits d'accès", 1)
+        fait += 1
+        try:
+            lus = await w.admin_acl(key, name, typ)
+        except Exception as e:
+            log.info("Extraction par radio, droits d'accès : %s", e)
+            return
+        if lus is None:
+            return
+        nodes, acces = w.nb.snapshot()[0], []
+        for e in lus:
             k = str(e["key"]).lower()
             if len(k) < 64:                      # le répéteur ne donne que le début : complété si ce nœud est connu
                 mine = ((w.mc.self_info or {}).get("public_key") or "").lower() if w.mc else ""
@@ -315,16 +369,24 @@ async def _extraire_radio(app, key, name, typ, dire):
                         if len(x) == 64 and x.startswith(k)}
                 k = hits.pop() if len(hits) == 1 else k
             acces.append({"cle": k, "droit": int(e["perm"])})
-        manque.remove("droits d'accès")
-    except Exception as e:
-        log.info("Extraction par radio, droits d'accès : %s", e)
+        noter("droits d'accès", acces=acces)
+
+    async def lire(k):
+        await {"carte": lire_carte, "régions": lire_regions, "droits d'accès": lire_acces}.get(k, lambda: lire_reglage(k))()
+    arret, debut = "", datetime.datetime.now().strftime(DT_FMT)
+    try:
+        for k in plan:
+            await lire(k)
+        perdus = [k for k in plan if k in EXTRAIT_KEYS and dates_de(o).get(k, [""])[0] < debut]    # une 2e chance
+        total += len(perdus)
+        for k in perdus:
+            await lire(k)
+    except _Muet as e:
+        arret = str(e)
+    if n is None:
+        raise RuntimeError(arret or "aucun élément lu")
     dire(total, total, "", 1)
-    x = {"cle": key.lower(), "nom": reg.get("name") or name, "type": "room server" if typ == 3 else "répéteur",
-         "firmware": "ZephCore" if fw_zeph(ver) else "MeshCore", "version": ver.split()[0], "carte": "" if _refus(carte) else carte,
-         "source": "radio", "lu_le": datetime.datetime.now().strftime(DT_FMT), "reglages": reg, "acces": acces,
-         "regions": regs, "region_defaut": dft or "", "region_maison": home or maison, "manque": manque}
-    extrait_noter(x)
-    return x, manque, arret
+    return {"reglages": {}, "regions": [], "acces": [], **n}, n["manque"], arret
 
 
 # ---------------------------------------------------------------- remise
@@ -348,6 +410,26 @@ def commandes_remise(x, prive="", pwd=""):
         if x.get("region_defaut"):
             c.append(f"region default {x['region_defaut']}")
     return c
+
+
+COPIE_SANS = ("name", "lat", "lon", "owner.info")        # propres à chaque module : jamais dans une copie
+
+
+def modeles_copies():
+    """Modèles de configuration tirés des modules extraits : {"Copie de <nom>": modèle}. Sans nom, clés, position, propriétaire,
+    droits d'accès ni mot de passe admin ; régions comprises."""
+    out = {}
+    for pub, x in sorted(extraits_lire().items(), key=lambda kv: kv[1].get("lu_le") or "", reverse=True):
+        reg = {k: v for k, v in (x.get("reglages") or {}).items() if k not in COPIE_SANS}
+        if not reg:
+            continue
+        manque = [k for k in x.get("manque") or [] if k not in COPIE_SANS + ("carte", EXTRAIT_ELEMENTS[-1])]
+        n = f"Copie de {x.get('nom') or pub[:8]}"
+        out[n if n not in out else f"{n} [{pub[:4]}]"] = {
+            "type": "repeteur", "copie": f"Copie de la configuration lue le {date_fr(x.get('lu_le'))}, sans nom, clés, position, "
+            "propriétaire ni droits d'accès." + (f" INCOMPLÈTE, jamais lu : {', '.join(manque)}." if manque else ""),
+            "commandes": commandes_remise(dict(x, reglages=reg, acces=[]))}
+    return out
 
 
 def _pareil(a, b):
@@ -608,6 +690,7 @@ def lancer(q, fn):
                 q.update_ui()
                 q.btn_det.configure(state="normal")
                 if ok:
+                    q.btn_marque.configure(state="disabled")     # sens périmé jusqu'à la fin de la détection qui suit
                     q.write("\n✔ Terminé.\n", "ok")
                     threading.Thread(target=q.run_detect, daemon=True).start()
             q.ui(done)
@@ -637,16 +720,16 @@ class ExtraitsWindow:
         self.app, self.q = app, q
         w = self.win = tk.Toplevel(app.root)
         w.title("TiltoCore — modules extraits")
-        w.geometry("900x420")
+        w.geometry("960x420")
         f = ttk.Frame(w, padding=10)
         f.pack(fill="both", expand=True)
         ttk.Label(f, wraplength=860, justify="left", text=(
             "Répéteurs dont TiltoCore a gardé la configuration : lus en USB (« Extraire le module branché »), ou par la radio "
-            "(Configuration (admin)… > « Extraire la config »). La clé privée ne se lit qu'en USB.")).pack(anchor="w", pady=(0, 6))
+            "(Configuration (admin)… > « Extraire la config »). Les deux se complètent. La clé privée ne se lit qu'en USB.")).pack(anchor="w", pady=(0, 6))
         tf = ttk.Frame(f)
         tf.pack(fill="both", expand=True)
-        cols = (("nom", "Nom", 210), ("type", "Type", 80), ("fw", "Firmware", 180), ("carte", "Carte", 130), ("lu", "Lu le", 120),
-                ("src", "Par", 50), ("cle", "Clé privée", 70))
+        cols = (("nom", "Nom", 190), ("type", "Type", 70), ("fw", "Firmware", 150), ("carte", "Carte", 120), ("lu", "Lu le", 115),
+                ("src", "Par", 80), ("etat", "Lecture", 110), ("cle", "Clé privée", 70))
         self.t = ttk.Treeview(tf, columns=[c[0] for c in cols], show="headings", selectmode="browse")
         for c, t, wd in cols:
             self.t.heading(c, text=t)
@@ -684,7 +767,9 @@ class ExtraitsWindow:
         for k, x in sorted(self.d.items(), key=lambda kv: kv[1].get("lu_le") or "", reverse=True):
             self.t.insert("", "end", iid=k, values=(
                 x.get("nom"), x.get("type"), fw_label(x.get("version")) if x.get("firmware") == "ZephCore" else
-                f"MeshCore {x.get('version')}", x.get("carte") or "—", date_fr(x.get("lu_le")), x.get("source"),
+                f"MeshCore {x.get('version')}", x.get("carte") or "—", date_fr(x.get("lu_le")), bilan_extrait(x)[3],
+                f"incomplète {bilan_extrait(x)[0]}/{len(EXTRAIT_ELEMENTS)}" if x.get("manque") else "dates diff."
+                if ages_differents(x) else "complète",
                 "oui" if cle_privee_de(k) else "non"))
         if sel and self.t.exists(sel[0]):
             self.t.selection_set(sel[0])
@@ -747,6 +832,8 @@ class ExtraitsWindow:
                     "Si c'est un AUTRE appareil, il prendra l'identité de celui-ci : ne laisse jamais les deux allumés en même "
                     "temps.\n\n" if prive else "Sa clé privée n'est pas connue : le module gardera sa propre "
                     "identité et recevra seulement les réglages.\n\n")
+                + (f"INCOMPLÈTE, jamais lu : {', '.join(x['manque'])}.\n\n" if x.get("manque") else "")
+                + (f"Attention, {ages_differents(x)}.\n\n" if ages_differents(x) else "")
                 + "La configuration actuelle du module branché est d'abord enregistrée ici."), parent=self.win, icon="warning"):
             return
 
@@ -769,13 +856,19 @@ class ExtraitsWindow:
         t = tk.Text(d, width=92, height=30, font=(MONO_FONT, 9), wrap="word")
         t.pack(fill="both", expand=True, padx=8, pady=8)
         li = [f"{x.get('nom')}  ({x.get('type')})", f"clé publique : {sel[0]}", f"firmware : {fw_label(x.get('version'))}   carte : "
-              f"{x.get('carte') or '?'}", f"lu le {date_fr(x.get('lu_le'))} par {x.get('source')}", ""]
+              f"{x.get('carte') or '?'}", f"lu le {date_fr(x.get('lu_le'))} par {bilan_extrait(x)[3]}", ""]
+        if ages_differents(x):
+            li += [f"ATTENTION : {ages_differents(x)}", ""]
+        dt = dates_de(x)
+
+        def quand(k):
+            return f"{date_fr(dt[k][0])}  {dt[k][1]:<6}" if k in dt else ""
         if x.get("manque"):
-            li += [f"PAS LU (à redemander) : {', '.join(x['manque'])}", ""]
-        li += [f"{k} = {'••••' if k in EXTRAIT_SECRETS and v else v}" for k, v in (x.get("reglages") or {}).items()]
-        li += ["", "Régions :"] + [f"  {r['nom']} (parent {r['parent'] or '-'}) : {'relayée' if r['flood'] else 'bloquée'}"
+            li += [f"PAS LU (« Extraire la config » le lira en premier) : {', '.join(x['manque'])}", ""]
+        li += [f"{quand(k)} {k} = {'••••' if k in EXTRAIT_SECRETS and v else v}" for k, v in (x.get("reglages") or {}).items()]
+        li += ["", f"Régions :  {quand('régions')}"] + [f"  {r['nom']} (parent {r['parent'] or '-'}) : {'relayée' if r['flood'] else 'bloquée'}"
                                    for r in x.get("regions") or []]
-        li += [f"  par défaut : {x.get('region_defaut') or 'aucune'}, maison : {x.get('region_maison') or '?'}", "", "Droits d'accès :"]
+        li += [f"  par défaut : {x.get('region_defaut') or 'aucune'}, maison : {x.get('region_maison') or '?'}", "", f"Droits d'accès :  {quand(EXTRAIT_ELEMENTS[-1])}"]
         li += [f"  {a['cle']} : {ACL_ROLES[a['droit'] & 3]}" + ("" if len(a["cle"]) == 64 else "  (clé incomplète : ne pourra pas être remise)")
                for a in x.get("acces") or []] or ["  (aucun)"]
         t.insert("1.0", "\n".join(li))

@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.4 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.5 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -108,10 +108,7 @@ def priv_keys_load():
 def priv_keys_save(d):
     """Enregistre les clés privées brouillées (jamais en clair dans le fichier)."""
     disk = {k: (dict(v, prive=brouiller(v.get("prive", ""))) if isinstance(v, dict) else v) for k, v in d.items()}
-    tmp = PRIV_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(disk, fh, indent=1)
-    os.replace(tmp, PRIV_FILE)
+    ecrire_json(PRIV_FILE, disk, coupure=True, ensure_ascii=True)
 
 
 def priv_key_garder(pub, prive, nom="", typ=None):

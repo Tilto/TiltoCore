@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.4 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.5 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -113,6 +113,15 @@ class SettingsWindow:
         check(sf, "demarrage_reduit", "réduit près de l'horloge" if IS_WIN else "réduit dans le Dock" if IS_MAC
               else "réduit").pack(side="left", padx=12)
         row(f, 5, "Démarrage", sf, "à l'ouverture de ta session")
+        try:                                        # l'état réel est celui du système
+            self.liens = liens_get()
+        except Exception:
+            self.liens = None
+        if self.liens is not None:
+            cfg["liens_meshcore"] = liens_a_nous(self.liens)
+            row(f, 6, "Liens meshcore://", check(f, "liens_meshcore", "ouvrir avec TiltoCore les liens cliqués dans le "
+                                                                      "navigateur"),
+                "" if not self.liens or cfg["liens_meshcore"] else "ouverts maintenant par une autre application")
 
         # ---- Réseau
         f = page("MeshCore")
@@ -473,6 +482,28 @@ class SettingsWindow:
         w.esc_attend = lambda: self.values() != self.saved
         self.fit_window()
 
+    def regler_liens(self):
+        """Case « Liens meshcore:// » : demande avant de prendre la place d'une autre application."""
+        if self.liens is None:
+            return
+        cfg, var = self.app.cfg, self.v["liens_meshcore"]
+        want = bool(cfg.get("liens_meshcore"))
+        try:
+            cur = liens_get()
+            if want == liens_a_nous(cur):
+                return
+            if want and cur and not messagebox.askyesno(
+                    "TiltoCore", "Les liens meshcore:// sont ouverts par une autre application :\n\n" + cur
+                    + "\n\nLes ouvrir avec TiltoCore à la place ? (décocher la case remet comme avant)", parent=self.win):
+                var.set(False)
+                cfg["liens_meshcore"] = False
+                save_config(cfg)
+                return
+            liens_set(want)
+        except Exception as e:
+            log.exception("Liens meshcore://")
+            messagebox.showerror("TiltoCore", f"Liens meshcore:// impossibles à régler : {e}", parent=self.win)
+
     def values(self):
         """Valeurs affichées dans la fenêtre (pour savoir si quelque chose a changé depuis l'enregistrement)."""
         return {(n, k): str(var.get()).strip() for n, d in (("v", self.v), ("ov", self.ov)) for k, var in d.items()}
@@ -639,6 +670,7 @@ class SettingsWindow:
                 except OSError as e:
                     messagebox.showerror("TiltoCore", f"Démarrage automatique impossible à régler : {e}",
                                          parent=self.win)
+        self.regler_liens()
         self.saved = self.values()
         restart = any(cfg.get(k) != v for k, v in before.items())
         self.msg.configure(text="Enregistré." + (" Certains changements demandent de relancer TiltoCore."

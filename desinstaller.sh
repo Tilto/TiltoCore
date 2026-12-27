@@ -78,6 +78,7 @@ rm -rf __pycache__
 # --- 4. raccourcis (menu des applications et bureau)
 BUREAU="$(xdg-user-dir DESKTOP 2>/dev/null)"
 for f in "$HOME/.local/share/applications/tiltocore.desktop" \
+         "$HOME/.local/share/applications/tiltocore-liens.desktop" \
          "$BUREAU/tiltocore.desktop" "$HOME/Desktop/tiltocore.desktop" "$HOME/Bureau/tiltocore.desktop" \
          "$HOME/Escritorio/tiltocore.desktop" "$HOME/Schreibtisch/tiltocore.desktop" \
          "$HOME/Bureaublad/tiltocore.desktop"; do

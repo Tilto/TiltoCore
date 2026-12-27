@@ -3,7 +3,7 @@ paquets radio, notes, positions (PC, distances), bulles d'aide (Tooltip), liens 
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.4 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.5 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -499,10 +499,7 @@ def save_note(note_key, name, text, replaces=()):
                            "modifiee": datetime.datetime.now().strftime(DT_FMT)}
     else:
         notes.pop(note_key, None)
-    tmp = NOTES_FILE + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"notes": notes}, f, indent=1, ensure_ascii=False)
-    os.replace(tmp, NOTES_FILE)
+    ecrire_json(NOTES_FILE, {"notes": notes})
 
 
 def channel_observations(app):

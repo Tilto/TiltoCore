@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.4 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.5 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -264,12 +264,13 @@ class NomWindow:
         self.libre = tk.StringVar(value=lu.get("libre", ""))
         self.ent_libre = ttk.Entry(rf, textvariable=self.libre, width=44)
         self.ent_libre.grid(row=5, column=1, sticky="we", padx=(6, 0), pady=(8, 0))
+        ttk.Label(rf, text="Pseudo, quartier, lieu", foreground="#666").grid(row=6, column=1, sticky="w", padx=(6, 0))
         self.lbl_libre = ttk.Label(rf, foreground="#666")
-        self.lbl_libre.grid(row=6, column=1, sticky="w", padx=(6, 0))
-        ttk.Label(rf, text="Bridge :").grid(row=7, column=0, sticky="w", pady=(8, 0))
+        self.lbl_libre.grid(row=7, column=1, sticky="w", padx=(6, 0))
+        ttk.Label(rf, text="Bridge :").grid(row=8, column=0, sticky="w", pady=(8, 0))
         self.bridge = ttk.Combobox(rf, values=[b[0] for b in NOM_BRIDGES], state="readonly", width=26)
         self.bridge.current(next((i for i, b in enumerate(NOM_BRIDGES) if b[1] == lu.get("bridge", "")), 0))
-        self.bridge.grid(row=7, column=1, sticky="w", padx=(6, 0), pady=(8, 0))
+        self.bridge.grid(row=8, column=1, sticky="w", padx=(6, 0), pady=(8, 0))
         self.bridge.bind("<<ComboboxSelected>>", lambda e: self.maj())
 
         cf = self.cf = ttk.Frame(f)
@@ -290,7 +291,11 @@ class NomWindow:
         qf = ttk.Frame(f)
         qf.grid(row=3, column=0, columnspan=2, sticky="w", pady=(12, 0))
         self.tchs = tk.StringVar(value=rep)
-        ttk.Label(qf, text="Veux-tu participer au groupe tchiniss.net ?").pack(side="left", padx=(0, 10))
+        ttk.Label(qf, text="Veux-tu participer au groupe").pack(side="left")
+        web = tk.Label(qf, text="tchiniss.net", fg="#0645ad", cursor="hand2", font=(UI_FONT, 9, "underline"))
+        web.pack(side="left")
+        web.bind("<Button-1>", lambda e: app.open_url("https://tchiniss.net/"))
+        ttk.Label(qf, text="?").pack(side="left", padx=(0, 10))
         for v, t in (("oui", "Oui (ajoute .tchs.be)"), ("non", "Non")):
             ttk.Radiobutton(qf, text=t, value=v, variable=self.tchs, command=self.maj).pack(side="left", padx=(0, 10))
 
@@ -307,9 +312,6 @@ class NomWindow:
         self.b_cop = ttk.Button(bf, text="Copier", command=self.copier)
         self.b_cop.pack(side="left")
         ttk.Button(bf, text="Fermer", command=w.destroy).pack(side="right")
-        web = tk.Label(bf, text="règle du réseau (tchiniss.net)", fg="#0645ad", cursor="hand2", font=(UI_FONT, 9, "underline"))
-        web.pack(side="right", padx=12)
-        web.bind("<Button-1>", lambda e: app.open_url(NOMMAGE_URL))
 
         self.communes, self.vues, self.code, self.nom = nom_communes(self.cc()), [], "", ""
         self.cles = [nom_cle(c[0]) for c in self.communes]
