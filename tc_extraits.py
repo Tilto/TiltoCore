@@ -4,7 +4,7 @@ gardant l'identité et un maximum de réglages (les commandes de la console sont
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de tiltocore.pyw et des autres
 modules (tc_preparation, tc_firmware, tc_carte…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.5 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.6 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -34,6 +34,8 @@ def extraits_lire():
         for k in EXTRAIT_SECRETS:
             if (x.get("reglages") or {}).get(k):
                 x["reglages"][k] = debrouiller(x["reglages"][k])
+        for c in x.get("canaux") or []:
+            c["cle"] = debrouiller(c.get("cle") or "")
     return d
 
 
@@ -43,6 +45,8 @@ def _extraits_ecrire(d):
         for k in EXTRAIT_SECRETS:
             if (x.get("reglages") or {}).get(k):
                 x["reglages"][k] = brouiller(x["reglages"][k])
+        for c in x.get("canaux") or []:          # la clé d'un canal privé donne accès à ses messages
+            c["cle"] = brouiller(c.get("cle") or "")
     ecrire_json(EXTRAITS_FILE, {
         "_info": "Modules lus par TiltoCore (USB ou radio) : clé publique, nom, firmware, réglages. Les clés "
                  "privées sont dans cles_privees.json. Fichier personnel : ne pas le publier.",
@@ -99,6 +103,107 @@ def extrait_noter(x):
     if prive:
         priv_key_garder(pub, prive, x.get("nom") or "", 3 if x.get("type") == "room server" else 2)
     return n
+
+
+def noter_compagnon(x):
+    """Extraction d'un compagnon : lue d'un coup. Ce qui n'a pas pu être lu cette fois garde l'ancienne valeur."""
+    x = dict(x)
+    prive = x.pop("prive", None)
+    with _EXTRAITS_LOCK:
+        d = extraits_lire()
+        o = d.get(x["cle"]) or {}
+        d[x["cle"]] = dict(o if o.get("type") == "compagnon" else {}, **{k: v for k, v in x.items() if v is not None})
+        _extraits_ecrire(d)
+    if prive:
+        priv_key_garder(x["cle"], prive, x.get("nom") or "", 1)
+    return d[x["cle"]]
+
+
+def _simple(v):
+    """Valeur enregistrable en JSON (octets en hexadécimal)."""
+    if isinstance(v, (bytes, bytearray)):
+        return bytes(v).hex()
+    if isinstance(v, dict):
+        return {str(k): _simple(y) for k, y in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_simple(y) for y in v]
+    return v if v is None or isinstance(v, (str, int, float, bool)) else str(v)
+
+
+async def extraire_compagnon(app, dire=lambda quoi, fait, total: None):
+    """Lit toute la configuration du compagnon connecté, sans passer par la radio, et la garde. dire : avancement."""
+    w = app.worker
+    mc = w.mc
+    if mc is None or not w.is_connected():
+        raise RuntimeError("compagnon non connecté")
+    c, si, manque = mc.commands, _simple(dict(mc.self_info or {})), []
+    pub = str(si.get("public_key") or "").lower()
+    if len(pub) != 64:
+        raise RuntimeError("clé publique du compagnon inconnue")
+
+    async def lire(quoi, nom, *a, delai=8, **k):
+        fn = getattr(c, nom, None)
+        r = await w._q(fn(*a, **k), timeout=delai) if fn else None
+        if r is None and quoi:
+            manque.append(quoi)
+        return _simple(r)
+    dire("réglages", 0, 0)
+    dev = await lire("firmware", "send_device_query") or {}
+    reg = {k: v for k, v in si.items() if k not in ("public_key", "max_tx_power")}
+    if isinstance(dev.get("path_hash_mode"), int):
+        reg["path_hash_mode"] = dev["path_hash_mode"]
+    for nom, pre in (("get_autoadd_config", "autoadd_"), ("get_tuning", ""), ("get_custom_vars", "")):     # selon le firmware
+        reg.update({pre + k: v for k, v in (await lire("", nom) or {}).items()})
+    canaux, fini = [], False
+    nb = int(dev.get("max_channels") or w.max_channels or 40)
+    for i in range(nb):
+        dire("canaux", i + 1, nb)
+        try:
+            r = await asyncio.wait_for(c.get_channel(i), timeout=6)
+        except Exception:
+            break
+        if r is None or r.type == EventType.ERROR:
+            fini = i > 0 and r is not None
+            break
+        n, k = r.payload.get("channel_name", ""), _simple(r.payload.get("channel_secret") or b"")
+        if n or k.strip("0"):
+            canaux.append({"place": i, "nom": n, "cle": k})
+    else:
+        fini = True
+    if not fini:
+        manque.append("canaux")
+    recus = 0
+
+    def un_contact(_ev):
+        nonlocal recus
+        recus += 1
+        dire("contacts", recus, int(getattr(getattr(mc, "_reader", None), "contact_nb", 0) or 0))
+    dire("contacts", 0, 0)
+    abo = mc.subscribe(EventType.NEXT_CONTACT, un_contact) if hasattr(mc, "subscribe") else None
+    try:
+        cts = await lire("contacts", "get_contacts", delai=60, timeout=30)
+    finally:
+        if abo is not None:
+            abo.unsubscribe()
+    dire("clé privée", 0, 0)
+    prive = None
+    try:
+        r = await asyncio.wait_for(c.export_private_key(), timeout=10)
+        if r is not None and r.type == EventType.PRIVATE_KEY:
+            prive = bytes(r.payload["private_key"]).hex()
+            if ed_expand(prive)[2].hex() != pub:
+                prive = None
+    except Exception as e:
+        log.info("Extraction du compagnon, clé privée : %s", e or "pas de réponse")
+    if not prive:
+        manque.append("clé privée")
+    ver = str(dev.get("ver") or w.__dict__.get("fw_compagnon") or "")
+    x = {"cle": pub, "nom": si.get("name") or "", "type": "compagnon", "firmware": "ZephCore" if fw_zeph(ver) else "MeshCore",
+         "version": ver or None, "carte": dev.get("model") or None, "lu_le": datetime.datetime.now().strftime(DT_FMT),
+         "source": "USB" if str(getattr(w, "target", "")).startswith("serial:") else "Bluetooth",
+         "reglages": reg, "region_defaut": str(w.default_scope or "").lstrip("#"), "canaux": canaux if fini else None,
+         "contacts": None if cts is None else list(cts.values()), "manque": manque, "prive": prive}
+    return noter_compagnon(x)
 
 
 def extrait_supprimer(pub):
@@ -417,9 +522,40 @@ COPIE_SANS = ("name", "lat", "lon", "owner.info")        # propres à chaque mod
 
 def modeles_copies():
     """Modèles de configuration tirés des modules extraits : {"Copie de <nom>": modèle}. Sans nom, clés, position, propriétaire,
-    droits d'accès ni mot de passe admin ; régions comprises."""
+    droits d'accès ni mot de passe admin ; régions comprises. Compagnon : tous ses réglages."""
     out = {}
     for pub, x in sorted(extraits_lire().items(), key=lambda kv: kv[1].get("lu_le") or "", reverse=True):
+        if x.get("type") == "compagnon":
+            r, c = x.get("reglages") or {}, []
+            rd = [r.get(k) for k in ("radio_freq", "radio_bw", "radio_sf", "radio_cr")]
+            if all(isinstance(v, (int, float)) for v in rd):
+                c.append("radio " + " ".join(f"{v:.6g}" for v in rd))
+            if isinstance(r.get("tx_power"), int):
+                c.append(f"tx {r['tx_power']}")
+            if x.get("region_defaut"):
+                c.append(f"region {x['region_defaut']}")
+            if isinstance(r.get("path_hash_mode"), int):
+                c.append(f"hash {r['path_hash_mode'] + 1}")
+            if r.get("adv_loc_policy") is not None:
+                c.append("partage " + ("oui" if r["adv_loc_policy"] else "non"))
+            if isinstance(r.get("multi_acks"), int):
+                c.append(f"multiacks {r['multi_acks']}")
+            tm = [r.get("telemetry_mode_" + k) for k in ("base", "loc", "env")]
+            if all(isinstance(v, int) for v in tm):
+                c.append("acces-telemetrie " + " ".join(map(str, tm)))
+            if r.get("manual_add_contacts") is not None:
+                c.append("ajout-manuel " + ("oui" if r["manual_add_contacts"] else "non"))
+            if isinstance(r.get("autoadd_config"), int):
+                c.append(f"ajout-auto {r['autoadd_config']}" + (f" {r['autoadd_max_hops']}" if isinstance(
+                    r.get("autoadd_max_hops"), int) else ""))
+            if isinstance(r.get("rx_delay"), int) and isinstance(r.get("airtime_factor"), int):
+                c.append(f"delais {r['rx_delay']} {r['airtime_factor']}")
+            if c:
+                n = f"Copie de {x.get('nom') or pub[:8]}"
+                out[n if n not in out else f"{n} [{pub[:4]}]"] = {
+                    "type": "compagnon", "module": pub, "commandes": c, "copie": f"Copie des réglages lus le {date_fr(x.get('lu_le'))}, sans nom, "
+                    "clés, position, canaux ni contacts."}
+            continue
         reg = {k: v for k, v in (x.get("reglages") or {}).items() if k not in COPIE_SANS}
         if not reg:
             continue
@@ -429,6 +565,36 @@ def modeles_copies():
             "type": "repeteur", "copie": f"Copie de la configuration lue le {date_fr(x.get('lu_le'))}, sans nom, clés, position, "
             "propriétaire ni droits d'accès." + (f" INCOMPLÈTE, jamais lu : {', '.join(manque)}." if manque else ""),
             "commandes": commandes_remise(dict(x, reglages=reg, acces=[]))}
+    return out
+
+
+def canaux_copies(par_module=None):
+    """Modèles « Canaux et contacts » tirés des compagnons extraits : {"Canaux de <nom>": lignes} et {"Canaux et contacts de
+    <nom>": lignes}. par_module (dict) reçoit {clé du compagnon: "Canaux de <nom>"}. Contacts : favoris puis plus récents d'abord, au cas où la liste du compagnon d'arrivée se remplit."""
+    out = {}
+    for pub, x in sorted(extraits_lire().items(), key=lambda kv: kv[1].get("lu_le") or "", reverse=True):
+        if x.get("type") != "compagnon":
+            continue
+        ch, ct = [], []
+        for c in x.get("canaux") or []:
+            n, k = str(c.get("nom") or "").strip(), str(c.get("cle") or "").lower()
+            if n.startswith("#"):
+                ch.append(f"canal {n}")
+            elif n and re.fullmatch(r"[0-9a-f]{32}", k):
+                ch.append(f"canal {n} {k}")
+        for c in sorted(x.get("contacts") or [], key=lambda c: (-(int(c.get("flags") or 0) & 1), -int(c.get("lastmod") or 0))):
+            k = str(c.get("public_key") or "").lower()
+            if re.fullmatch(r"[0-9a-f]{64}", k):
+                ct.append(_ligne_contact(c.get("type"), c.get("adv_name"), k, "")["ligne"])
+        n = x.get("nom") or pub[:8]
+        if f"Canaux de {n}" in out or f"Canaux et contacts de {n}" in out:
+            n = f"{n} [{pub[:4]}]"
+        if ch:
+            out[f"Canaux de {n}"] = ch
+            if par_module is not None:
+                par_module[pub] = f"Canaux de {n}"
+        if ct:
+            out[f"Canaux et contacts de {n}"] = ch + ct
     return out
 
 
@@ -557,7 +723,7 @@ class ChangerFirmware:
         f.pack(fill="both", expand=True)
         ttk.Label(f, font=(UI_FONT, 10, "bold"), text=f"{d.get('nom') or 'Répéteur'} : "
                   f"{fw_label((d.get('ver') or '').split(' ')[0])}  →  {self.cible}").pack(anchor="w")
-        ttk.Label(f, wraplength=600, justify="left", text=(
+        ttk.Label(f, wraplength=ech(600), justify="left", text=(
             "\nGardés : la clé (même identité sur le réseau), le nom, la radio, la position, le propriétaire, les annonces, les "
             "délais, les régions et les droits d'accès.\nPerdus : le mot de passe admin (illisible : à retaper ici) et les "
             "réglages qui n'existent que dans le firmware actuel.\n\nTout est d'abord lu et enregistré sur ce PC "
@@ -569,7 +735,7 @@ class ChangerFirmware:
         self.cb = ttk.Combobox(g, textvariable=self.board, width=36, state="readonly")
         self.cb.grid(row=0, column=1, sticky="w", padx=6, pady=2)
         self.cb.bind("<<ComboboxSelected>>", lambda e: self.etat())
-        self.lbl = ttk.Label(g, text="recherche sur GitHub…", foreground="#a15c00", wraplength=300, justify="left")
+        self.lbl = ttk.Label(g, text="recherche sur GitHub…", foreground="#a15c00", wraplength=ech(300), justify="left")
         self.lbl.grid(row=0, column=2, sticky="w")
         ttk.Label(g, text="Mot de passe admin :").grid(row=1, column=0, sticky="w")
         self.pwd = tk.StringVar(value=q.pwd.get().strip())
@@ -698,6 +864,36 @@ def lancer(q, fn):
 
 
 # ---------------------------------------------------------------- fenêtre
+def detail_compagnon(pub, x):
+    """Texte de « Détail… » pour un compagnon (les clés des canaux privés ne sont pas affichées)."""
+    li = [f"{x.get('nom')}  (compagnon)", f"clé publique : {pub}", f"firmware : {fw_label(x.get('version'))}   carte : "
+          f"{x.get('carte') or '?'}", f"lu le {date_fr(x.get('lu_le'))} par {x.get('source')}", ""]
+    if x.get("manque"):
+        li += [f"PAS LU : {', '.join(x['manque'])}", ""]
+    li += [f"région par défaut = {x.get('region_defaut') or 'aucune'}"]
+    li += [f"{k} = {v}" for k, v in (x.get("reglages") or {}).items()]
+    li += ["", f"Canaux ({len(x.get('canaux') or [])}) :"] + [f"  {c['place']:>2}  {c['nom'] or '(sans nom)'}" for c in x.get("canaux") or []]
+    cts = sorted(x.get("contacts") or [], key=lambda c: str(c.get("adv_name") or "").lower())
+    typ = {1: "compagnon", 2: "répéteur", 3: "room server", 4: "capteur"}
+    return li + ["", f"Contacts ({len(cts)}) :"] + [
+        f"  {c.get('adv_name') or '?'}  ({typ.get(c.get('type'), '?')}, {str(c.get('public_key') or '')[:12]}…)" for c in cts]
+
+
+def texte_extrait(parent, x, li):
+    d = tk.Toplevel(parent)
+    d.title(f"Module extrait — {x.get('nom')}")
+    d.transient(parent)
+    f = ttk.Frame(d, padding=8)
+    f.pack(fill="both", expand=True)
+    t = tk.Text(f, width=92, height=30, font=(MONO_FONT, 9), wrap="word")
+    sb = ttk.Scrollbar(f, command=t.yview)
+    t.configure(yscrollcommand=sb.set)
+    sb.pack(side="right", fill="y")
+    t.pack(side="left", fill="both", expand=True)
+    t.insert("1.0", "\n".join(li))
+    t.configure(state="disabled")
+
+
 class ExtraitsWindow:
     """Liste des modules extraits (modules_extraits.json). q : fenêtre Préparer un module, pour lire ou remettre en USB."""
 
@@ -720,11 +916,11 @@ class ExtraitsWindow:
         self.app, self.q = app, q
         w = self.win = tk.Toplevel(app.root)
         w.title("TiltoCore — modules extraits")
-        w.geometry("960x420")
+        w.geometry(taille(960, 420))
         f = ttk.Frame(w, padding=10)
         f.pack(fill="both", expand=True)
-        ttk.Label(f, wraplength=860, justify="left", text=(
-            "Répéteurs dont TiltoCore a gardé la configuration : lus en USB (« Extraire le module branché »), ou par la radio "
+        ttk.Label(f, wraplength=ech(860), justify="left", text=(
+            "Modules dont TiltoCore a gardé la configuration. Compagnon : « Mon compagnon » > « Extraire la config ». Répéteurs : lus en USB (« Extraire le module branché »), ou par la radio "
             "(Configuration (admin)… > « Extraire la config »). Les deux se complètent. La clé privée ne se lit qu'en USB.")).pack(anchor="w", pady=(0, 6))
         tf = ttk.Frame(f)
         tf.pack(fill="both", expand=True)
@@ -733,13 +929,15 @@ class ExtraitsWindow:
         self.t = ttk.Treeview(tf, columns=[c[0] for c in cols], show="headings", selectmode="browse")
         for c, t, wd in cols:
             self.t.heading(c, text=t)
-            self.t.column(c, width=wd, anchor="w")
+            self.t.column(c, width=ech(wd), anchor="w")
         sb = ttk.Scrollbar(tf, command=self.t.yview)
         self.t.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
         self.t.pack(side="left", fill="both", expand=True)
         self.t.bind("<<TreeviewSelect>>", lambda e: self.boutons())
         self.t.bind("<Double-1>", lambda e: self.detail())
+        self.t.bind("<Button-3>", self.popup)
+        self.menu = tk.Menu(w, tearoff=0)
         b = ttk.Frame(f)
         b.pack(fill="x", pady=(8, 0))
         self.b_lire = ttk.Button(b, text="Extraire le module branché", command=self.extraire)
@@ -749,7 +947,7 @@ class ExtraitsWindow:
         for x in (self.b_lire, self.b_rem, self.b_det, self.b_sup):
             x.pack(side="left", padx=(0, 6))
         ttk.Button(b, text="Fermer", command=w.destroy).pack(side="right")
-        self.info = ttk.Label(f, foreground="#555", wraplength=860, justify="left")
+        self.info = ttk.Label(f, foreground="#555", wraplength=ech(860), justify="left")
         self.info.pack(anchor="w", pady=(6, 0))
         self.refresh()
 
@@ -767,13 +965,34 @@ class ExtraitsWindow:
         for k, x in sorted(self.d.items(), key=lambda kv: kv[1].get("lu_le") or "", reverse=True):
             self.t.insert("", "end", iid=k, values=(
                 x.get("nom"), x.get("type"), fw_label(x.get("version")) if x.get("firmware") == "ZephCore" else
-                f"MeshCore {x.get('version')}", x.get("carte") or "—", date_fr(x.get("lu_le")), bilan_extrait(x)[3],
+                f"MeshCore {x.get('version')}", x.get("carte") or "—", date_fr(x.get("lu_le")),
+                x.get("source") if x.get("type") == "compagnon" else bilan_extrait(x)[3],
+                ("incomplète" if x.get("manque") else "complète") if x.get("type") == "compagnon" else
                 f"incomplète {bilan_extrait(x)[0]}/{len(EXTRAIT_ELEMENTS)}" if x.get("manque") else "dates diff."
                 if ages_differents(x) else "complète",
                 "oui" if cle_privee_de(k) else "non"))
         if sel and self.t.exists(sel[0]):
             self.t.selection_set(sel[0])
         self.boutons()
+
+    def popup(self, event):
+        """Clic droit : détail, fiche du nœud (si TiltoCore le connaît), suppression."""
+        k = self.t.identify_row(event.y)
+        if not k:
+            return
+        self.t.selection_set(k)
+        m, mc = self.menu, self.app.worker.mc
+        moi = str(((mc.self_info or {}) if mc else {}).get("public_key") or "").lower()
+        m.delete(0, "end")
+        m.add_command(label="Détail…", command=self.detail)
+        m.add_command(label="Infos…", command=lambda: NodeInfoWindow(self.app, k),
+                      state="normal" if k == moi or k in self.app.worker.nb.snapshot()[0] else "disabled")
+        m.add_separator()
+        m.add_command(label="Supprimer…", command=self.supprimer)
+        try:
+            m.tk_popup(event.x_root, event.y_root)
+        finally:
+            m.grab_release()
 
     def port_usb(self):
         """Port d'un répéteur branché et reconnu par Préparer un module, sinon ""."""
@@ -787,8 +1006,9 @@ class ExtraitsWindow:
 
     def boutons(self):
         s, p = bool(self.t.selection()), bool(self.port_usb())
+        rep = s and self.d.get(self.t.selection()[0], {}).get("type") != "compagnon"      # la remise ne concerne que les répéteurs
         self.b_lire.configure(state="normal" if p else "disabled")
-        self.b_rem.configure(state="normal" if p and s else "disabled")
+        self.b_rem.configure(state="normal" if p and rep else "disabled")
         self.b_det.configure(state="normal" if s else "disabled")
         self.b_sup.configure(state="normal" if s else "disabled")
         if self.d or p:
@@ -850,11 +1070,9 @@ class ExtraitsWindow:
         if not sel:
             return
         x = self.d[sel[0]]
-        d = tk.Toplevel(self.win)
-        d.title(f"Module extrait — {x.get('nom')}")
-        d.transient(self.win)
-        t = tk.Text(d, width=92, height=30, font=(MONO_FONT, 9), wrap="word")
-        t.pack(fill="both", expand=True, padx=8, pady=8)
+        if x.get("type") == "compagnon":
+            texte_extrait(self.win, x, detail_compagnon(sel[0], x))
+            return
         li = [f"{x.get('nom')}  ({x.get('type')})", f"clé publique : {sel[0]}", f"firmware : {fw_label(x.get('version'))}   carte : "
               f"{x.get('carte') or '?'}", f"lu le {date_fr(x.get('lu_le'))} par {bilan_extrait(x)[3]}", ""]
         if ages_differents(x):
@@ -871,8 +1089,7 @@ class ExtraitsWindow:
         li += [f"  par défaut : {x.get('region_defaut') or 'aucune'}, maison : {x.get('region_maison') or '?'}", "", f"Droits d'accès :  {quand(EXTRAIT_ELEMENTS[-1])}"]
         li += [f"  {a['cle']} : {ACL_ROLES[a['droit'] & 3]}" + ("" if len(a["cle"]) == 64 else "  (clé incomplète : ne pourra pas être remise)")
                for a in x.get("acces") or []] or ["  (aucun)"]
-        t.insert("1.0", "\n".join(li))
-        t.configure(state="disabled")
+        texte_extrait(self.win, x, li)
 
     def supprimer(self):
         sel = self.t.selection()

@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.5 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.6 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -46,10 +46,10 @@ class AclWindow:
         self.rows = []
         w = self.win = tk.Toplevel(adm.win)
         w.title(f"TiltoCore — accès à {adm.name}")
-        w.geometry("780x460")
+        w.geometry(taille(780, 460))
         f = ttk.Frame(w, padding=8)
         f.pack(fill="both", expand=True)
-        ttk.Label(f, wraplength=740, justify="left", foreground="#555", text=(
+        ttk.Label(f, wraplength=ech(740), justify="left", foreground="#555", text=(
             "Compagnons autorisés sur ce répéteur (clé publique, droit). Un compagnon qui s'est connecté avec le "
             "mot de passe admin y est ajouté automatiquement. Droits : Invité, Lecture seule, Lecture-écriture "
             "(room server : peut poster), Administrateur (configuration à distance).")).pack(anchor="w")
@@ -59,7 +59,7 @@ class AclWindow:
         self.t = ttk.Treeview(tf, columns=cols, show="headings", height=12, selectmode="browse")
         for c, txt, wd in (("cle", "Clé (début)", 130), ("nom", "Nom", 360), ("droit", "Droit", 180)):
             self.t.heading(c, text=txt)
-            self.t.column(c, width=wd, anchor="w")
+            self.t.column(c, width=ech(wd), anchor="w")
         sb = ttk.Scrollbar(tf, command=self.t.yview)
         self.t.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")          # d'abord : jamais poussé hors de la fenêtre
@@ -310,7 +310,7 @@ class RepeaterAdminWindow:
         self.logged = False
         w = self.win = tk.Toplevel(app.root)
         w.title(f"TiltoCore — configuration de {name}")
-        w.geometry("960x720")
+        w.geometry(taille(960, 720))
         w.protocol("WM_DELETE_WINDOW", self.close)
         top = ttk.Frame(w, padding=8)
         top.pack(fill="x")
@@ -1446,7 +1446,7 @@ def region_model_dialog(app, parent, wkey, reg, select, default_cmds, on_apply, 
     d.transient(parent)
     f = ttk.Frame(d, padding=10)
     f.pack(fill="both", expand=True)
-    ttk.Label(f, wraplength=480, justify="left", text=(
+    ttk.Label(f, wraplength=ech(480), justify="left", text=(
         "Commandes envoyées au répéteur, une par ligne, dans l'ordre. Les modèles communs viennent de "
         "GitHub (mis à jour avec les noms de canaux) ; tes modifications s'enregistrent comme modèle "
         "perso.")).pack(anchor="w")
@@ -1718,7 +1718,7 @@ class RepeaterNeighboursWindow:
         w = self.win = tk.Toplevel(app.root)
         register_window(app, ("voisins_rep", key), w)
         w.title(f"TiltoCore — voisins de {name}")
-        w.geometry("700x420")
+        w.geometry(taille(700, 420))
         top = ttk.Frame(w, padding=(8, 8, 8, 0))
         top.pack(fill="x")
         self.info = ttk.Label(top, foreground="#555", text="")
@@ -1736,7 +1736,7 @@ class RepeaterNeighboursWindow:
         self.tree = ttk.Treeview(f, columns=[c[0] for c in self.COLS], show="headings")
         for c, t, wd in self.COLS:
             self.tree.heading(c, text=t)
-            self.tree.column(c, width=wd, anchor="w" if c in ("nom", "id", "type") else "center")
+            self.tree.column(c, width=ech(wd), anchor="w" if c in ("nom", "id", "type") else "center")
         sb = ttk.Scrollbar(f, command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")          # d'abord : jamais poussé hors de la fenêtre
@@ -1744,7 +1744,7 @@ class RepeaterNeighboursWindow:
         self.tree.bind("<Double-1>", self.open_node)
         self.tree.bind("<Button-3>", self.popup)
         self.menu = tk.Menu(w, tearoff=0)
-        ttk.Label(w, foreground="#777", padding=(8, 0, 8, 6), wraplength=660, justify="left", text=(
+        ttk.Label(w, foreground="#777", padding=(8, 0, 8, 6), wraplength=ech(660), justify="left", text=(
             "Nœuds que ce répéteur entend en direct (sans relais), du plus récent au plus ancien, avec le SNR "
             "de leur dernier paquet reçu par le répéteur. Double-clic : fiche du nœud ; clic droit : "
             "autres actions.")).pack(anchor="w")

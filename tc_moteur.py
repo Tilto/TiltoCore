@@ -3,7 +3,7 @@ la console et le serveur de commandes TCP. Tout tourne dans un fil à part (Mesh
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, config…) et des autres modules y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.5 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.6 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -92,6 +92,42 @@ async def bt_bonded_linux(address):
     if "not available" in txt or "Device " not in txt:
         return False
     return bool(re.search(r"(Paired|Bonded):\s*yes", txt))
+
+
+REGLAGES_COMPAGNON = {
+    "multiacks": "multiacks <0-255>", "acces-telemetrie": "acces-telemetrie <base> <position> <environnement>   (0, 1 ou 2)",
+    "ajout-manuel": "ajout-manuel <oui|non>", "ajout-auto": "ajout-auto <0-31> [sauts 0-64]",
+    "delais": "delais <rx_delay> <airtime_factor>   (en millièmes)"}
+
+
+def reglage_compagnon(c, a):
+    """Commande de console a (liste de mots) → appel à attendre sur c (mc.commands), ou None si elle est mal écrite.
+    Sert à la console et à « Préparer un module » par l'USB."""
+    k, v = a[0].lower(), [x.lower() for x in a[1:]]
+    if k in ("ajout-manuel", "partage"):
+        if v not in (["oui"], ["non"]):
+            return None
+        return c.set_manual_add_contacts(v == ["oui"]) if k == "ajout-manuel" else c.set_advert_loc_policy(int(v == ["oui"]))
+    if k not in REGLAGES_COMPAGNON or not v or not all(re.fullmatch(r"[0-9]{1,9}", x) for x in v):
+        return None
+    n = [int(x) for x in v]
+    if k == "multiacks" and len(n) == 1 and n[0] <= 255:
+        return c.set_multi_acks(n[0])
+    if k == "ajout-auto" and len(n) <= 2 and n[0] <= 255 and (len(n) == 1 or n[1] <= 64) and hasattr(c, "set_autoadd_config"):
+        return c.set_autoadd_config(*n)
+    if k == "delais" and len(n) == 2:
+        return c.set_tuning(*n)
+    if k == "acces-telemetrie" and len(n) == 3 and max(n) <= 2:
+        async def tout():
+            r = None
+            for f, x in zip((c.set_telemetry_mode_base, c.set_telemetry_mode_loc, c.set_telemetry_mode_env), n):
+                r = await f(x)
+                if r is None or r.type == EventType.ERROR:
+                    break
+            return r
+        return tout()
+    return None
+
 
 
 # ---------------------------------------------------------------- appairage Bluetooth sous Windows
@@ -1813,6 +1849,12 @@ class MeshWorker:
         "  gps <oui|non>            allumer ou éteindre la puce GPS (si le compagnon en a une)",
         "  region <nom>             région par défaut (ex. region be ; region aucune)",
         "  hash <1|2|3>             taille des identifiants de nœud dans les chemins (octets)",
+        "  multiacks <n>            accusés de réception en plus (0 = aucun)",
+        "  acces-telemetrie <base> <position> <environnement>   qui peut la lire : 0 = personne, 1 = contacts choisis, 2 = tous",
+        "  ajout-manuel <oui|non>   oui = seuls les types choisis par ajout-auto deviennent contacts ; non = tous",
+        "  ajout-auto <n> [sauts]   types ajoutés d'office : 2 compagnons + 4 répéteurs + 8 rooms + 16 capteurs, + 1 = remplacer",
+        "                           les plus anciens quand c'est plein (31 = tout) ; sauts maximum (0 = pas de limite)",
+        "  delais <rx> <airtime>    rx_delay et airtime_factor, en millièmes (0 1000 = valeurs de MeshCore)",
         "  contacts [n]             derniers contacts (n = nombre, 20 par défaut)",
         "  channels                 canaux du compagnon",
         "  reboot                   redémarrer le compagnon",
@@ -2006,6 +2048,15 @@ class MeshWorker:
             if r is None:
                 return "Erreur : réglage refusé (firmware trop ancien ?)."
             return f"Identifiants des chemins réglés sur {args[0]} octet(s)."
+        if cmd in REGLAGES_COMPAGNON:
+            f = reglage_compagnon(c, [cmd] + args)
+            if f is None:
+                return "Usage : " + REGLAGES_COMPAGNON[cmd]
+            if await self._q(f) is None:
+                return "Erreur : réglage refusé (firmware trop ancien ?)."
+            if cmd in ("multiacks", "acces-telemetrie", "ajout-manuel"):
+                await self._q(c.send_appstart())
+            return "Réglé : " + " ".join([cmd] + args)
         if cmd == "reboot":
             r = await self._q(c.reboot(), timeout=4)
             return "Redémarrage demandé : TiltoCore se reconnectera automatiquement (≈ 1 min)."

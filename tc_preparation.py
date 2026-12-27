@@ -6,7 +6,7 @@ BOOT + RESET), flashe, puis configure le module : il est prêt à l'emploi.
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) et des autres modules (tc_firmware, tc_repeteur…) y sont
 reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.5 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.6 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -32,8 +32,8 @@ class PrepareWindow:
         self.boards = {}
         w = self.win = tk.Toplevel(app.root)
         w.title("TiltoCore — préparer un module")
-        h = min(820, max(500, app.root.winfo_screenheight() - 120))
-        w.geometry(f"900x{h}")          # pas de transient : la fenêtre principale peut passer devant
+        h = min(ech(820), max(500, app.root.winfo_screenheight() - 120))
+        w.geometry(f"{min(ech(900), max(900, w.winfo_screenwidth() - 40))}x{h}")          # pas de transient : la fenêtre principale peut passer devant
         # bas de fenêtre fixe, le reste défile (ascenseur, et défilement automatique à chaque étape)
         bot = ttk.Frame(w)
         bot.pack(side="bottom", fill="x")
@@ -57,7 +57,7 @@ class PrepareWindow:
                 self.canvas.yview_scroll(step * (1 if IS_MAC else 3), "units")
         for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             w.bind(seq, wheel, add="+")          # la fenêtre est dans les bindtags de tous ses widgets
-        ttk.Label(body, padding=(10, 10, 10, 4), wraplength=830, justify="left", text=(
+        ttk.Label(body, padding=(10, 10, 10, 4), wraplength=ech(830), justify="left", text=(
             "Branche le module (neuf ou à recycler) au PC avec un câble USB de données, puis « Détecter ». "
             "Choisis ensuite le rôle, le firmware et la configuration : TiltoCore te guide pour les "
             "manipulations (double appui sur RESET…), installe le tout et règle le module.")).pack(anchor="w")
@@ -67,7 +67,7 @@ class PrepareWindow:
         f1.pack(fill="x", padx=10, pady=(4, 4))
         self.btn_det = ttk.Button(f1, text="Détecter", command=self.detect)
         self.btn_det.grid(row=0, column=0, sticky="nw")
-        self.lbl_det = ttk.Label(f1, text="Pas encore détecté.", wraplength=700, justify="left")
+        self.lbl_det = ttk.Label(f1, text="Pas encore détecté.", wraplength=ech(700), justify="left")
         self.lbl_det.grid(row=0, column=1, sticky="w", padx=10)
         ttk.Label(f1, text="Port USB :").grid(row=1, column=0, sticky="w", pady=(6, 0))
         self.port = tk.StringVar()
@@ -85,10 +85,10 @@ class PrepareWindow:
                    ("position", "Position"), ("proprio", "Propriétaire"))
         for i, (k, lab) in enumerate(AN_ROWS):
             ttk.Label(fa, text=lab, foreground="#555").grid(row=i // 2, column=(i % 2) * 2, sticky="nw", padx=(0, 6))
-            lb = ttk.Label(fa, text="—", wraplength=300, justify="left")
+            lb = ttk.Label(fa, text="—", wraplength=ech(300), justify="left")
             lb.grid(row=i // 2, column=(i % 2) * 2 + 1, sticky="nw", padx=(0, 18))
             self.an[k] = lb
-        self.lbl_bilan = ttk.Label(fa, text="", wraplength=640, justify="left", font=(UI_FONT, 9, "bold"))
+        self.lbl_bilan = ttk.Label(fa, text="", wraplength=ech(640), justify="left", font=(UI_FONT, 9, "bold"))
         self.lbl_bilan.grid(row=5, column=0, columnspan=4, sticky="w", pady=(6, 0))
         self.btn_bl = ttk.Button(fa, text="Lire le bootloader", command=self.read_bootloader, state="disabled")
         self.btn_bl.grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
@@ -158,7 +158,7 @@ class PrepareWindow:
         self.locf = ttk.Frame(f2)
         self.locf.grid(row=r, column=1, columnspan=3, sticky="w", padx=8, pady=(0, 3))
         ttk.Button(self.locf, text="Sélectionner le fichier…", command=self.choisir_local).pack(side="left")
-        self.lbl_local = ttk.Label(self.locf, text="", wraplength=520, justify="left")
+        self.lbl_local = ttk.Label(self.locf, text="", wraplength=ech(520), justify="left")
         self.lbl_local.pack(side="left", padx=8)
         self.locf.grid_remove()
         r += 1
@@ -174,7 +174,7 @@ class PrepareWindow:
         self.repl_gdfu = tk.BooleanVar(value=False)
         self.chk_gdfu = ttk.Checkbutton(f2, text="Remplacer le bootloader GDFU par OTAFIX", variable=self.repl_gdfu,
                                         command=self.update_ui)
-        self.lbl_gdfu = ttk.Label(f2, foreground="#555", wraplength=640, justify="left", text=(
+        self.lbl_gdfu = ttk.Label(f2, foreground="#555", wraplength=ech(640), justify="left", text=(
             "GDFU et OTAFIX viennent du même bootloader Adafruit et s'installent tous deux par USB (lecteur UF2). "
             "Ils diffèrent par la mise à jour SANS FIL : OTAFIX = par Bluetooth (TiltoCore ou l'appli, à "
             "quelques mètres) ; GDFU = par une radio séparée GFSK (868 MHz ici), avec un relais ESP32 « GDFU proxy » "
@@ -192,7 +192,7 @@ class PrepareWindow:
                                                  "remis après)", variable=self.keep, command=self.update_ui)
         self.chk_keep.grid(row=r, column=1, columnspan=3, sticky="w", padx=8)
         r += 1
-        self.lbl_warn = ttk.Label(f2, text="", foreground="#c62828", wraplength=640, justify="left")
+        self.lbl_warn = ttk.Label(f2, text="", foreground="#c62828", wraplength=ech(640), justify="left")
         self.lbl_warn.grid(row=r, column=1, columnspan=3, sticky="w", padx=8)
         r += 1
         self.btn_go = ttk.Button(f2, text="Installer le firmware", command=self.go, state="disabled")
@@ -225,7 +225,7 @@ class PrepareWindow:
         self.btn_sel_conf = ttk.Button(f4, text="Sélectionner configuration…", command=self.choose_conf)
         self.btn_sel_conf.grid(row=r, column=2, sticky="w")
         r += 1
-        self.lbl_conf_cmds = ttk.Label(f4, text="", foreground="#555", wraplength=640, justify="left",
+        self.lbl_conf_cmds = ttk.Label(f4, text="", foreground="#555", wraplength=ech(640), justify="left",
                                        font=(MONO_FONT, 8))
         self.lbl_conf_cmds.grid(row=r, column=1, columnspan=3, sticky="w", padx=8)
         r += 1
@@ -235,7 +235,7 @@ class PrepareWindow:
         ttk.Button(f4, text="Sélectionner canaux et contacts…", command=self.choose_canaux).grid(
             row=r, column=2, sticky="w")
         r += 1
-        self.lbl_canaux = ttk.Label(f4, text="", foreground="#555", wraplength=640, justify="left",
+        self.lbl_canaux = ttk.Label(f4, text="", foreground="#555", wraplength=ech(640), justify="left",
                                     font=(MONO_FONT, 8))
         self.lbl_canaux.grid(row=r, column=1, columnspan=3, sticky="w", padx=8)
         self.w_compagnon = f4.grid_slaves(row=r - 1) + f4.grid_slaves(row=r)      # visibles pour un compagnon
@@ -247,7 +247,7 @@ class PrepareWindow:
         self.btn_sel_reg = ttk.Button(f4, text="Sélectionner modèle de région…", command=self.choose_region)
         self.btn_sel_reg.grid(row=r, column=2, sticky="w")
         r += 1
-        self.lbl_reg_cmds = ttk.Label(f4, text="", foreground="#555", wraplength=640, justify="left",
+        self.lbl_reg_cmds = ttk.Label(f4, text="", foreground="#555", wraplength=ech(640), justify="left",
                                       font=(MONO_FONT, 8))
         self.lbl_reg_cmds.grid(row=r, column=1, columnspan=3, sticky="w", padx=8)
         self.w_repeteur += f4.grid_slaves(row=r - 1) + f4.grid_slaves(row=r)
@@ -297,14 +297,14 @@ class PrepareWindow:
         r += 1
         self.btn_conf = ttk.Button(f4, text="Envoyer la configuration", command=self.send_config, state="disabled")
         self.btn_conf.grid(row=r, column=0, columnspan=2, sticky="w", pady=(8, 0))
-        self.lbl_conf_hint = ttk.Label(f4, text="", foreground="#555", wraplength=520, justify="left")
+        self.lbl_conf_hint = ttk.Label(f4, text="", foreground="#555", wraplength=ech(520), justify="left")
         self.lbl_conf_hint.grid(row=r, column=2, columnspan=2, sticky="w", pady=(8, 0))
 
         # 5. suivi
         f3 = self.sec_f3 = ttk.LabelFrame(body, text="  5. Suivi  ", padding=8)
         f3.pack(fill="both", expand=True, padx=10, pady=4)
         self.banner = tk.Label(f3, text="", bg="#fff3cd", fg="#7a4b00", font=(UI_FONT, 12, "bold"),
-                               wraplength=800, justify="left", padx=8, pady=6)
+                               wraplength=ech(800), justify="left", padx=8, pady=6)
         self.ready_banner = tk.Label(f3, text="", bg="#e6f4ea", fg="#1a7f37", font=(UI_FONT, 12, "bold"),
                                      padx=8, pady=6, anchor="w", justify="left")
         self.progf = ttk.Frame(f3)
@@ -466,8 +466,8 @@ class PrepareWindow:
 
     def show_canaux(self):
         ch, ct, err = lire_lignes_canaux(self.canaux_lignes())
-        txt = [("canaux : " + "   ".join(c["name"] for c in ch)) if ch else "",
-               ("contacts : " + "   ".join(c.get("name") or c["key"][:8] for c in ct)) if ct else "",
+        txt = [("canaux : " + noms_courts((c["name"] for c in ch), 40)) if ch else "",
+               (f"contacts ({len(ct)}) : " + noms_courts(c.get("name") or c["key"][:8] for c in ct)) if ct else "",
                f"{len(err)} ligne(s) non comprise(s)" if err else ""]
         self.lbl_canaux.configure(text="\n".join(x for x in txt if x) or "aucun canal ni contact ajouté")
 
@@ -693,7 +693,7 @@ class PrepareWindow:
         lb.selection_set(0)
         lb.activate(0)
         cb.update_idletasks()
-        t.geometry(f"{max(cb.winfo_width(), 260)}x{min(10, len(items)) * 18 + 6}+{cb.winfo_rootx()}+"
+        t.geometry(f"{max(cb.winfo_width(), 260)}x{max(min(10, len(items)) * 18 + 6, lb.winfo_reqheight() if ECHELLE[0] > 1 else 0)}+{cb.winfo_rootx()}+"
                    f"{cb.winfo_rooty() + cb.winfo_height()}")
         t.deiconify()
         t.lift()
@@ -1743,6 +1743,8 @@ class PrepareWindow:
                     elif a and a[0] == "hash" and len(a) == 2 and a[1] in ("1", "2", "3") and \
                             hasattr(c, "set_path_hash_mode"):
                         res.append((cmd, await c.set_path_hash_mode(int(a[1]) - 1)))
+                    elif a and (f := reglage_compagnon(c, a)) is not None:
+                        res.append((cmd, await f))
                     elif a:
                         self.say(f"  {cmd} : pas envoyable par l'USB (seulement en Bluetooth)\n", "warn")
                 rd = conf_radio or (p["radio"] if all(p["radio"]) else None)
@@ -2128,7 +2130,8 @@ class PrepareWindow:
                 r = await wk.console(ln)
                 self.say(f"  {ln}  ->  {r}\n")
             if bil:
-                for what, r in await installer_canaux(self.app, bil):
+                for what, r in await installer_canaux(
+                        self.app, bil, lambda i, n: self.say(f"  contacts : {i} / {n}\n")):
                     self.say(f"  {what}  ->  {r}\n", "warn" if r.startswith("Erreur") else None)
             self.say("Terminé.\n", "ok")
         wk.submit(seq())

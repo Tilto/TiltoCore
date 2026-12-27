@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.5 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.6 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -242,7 +242,7 @@ class SettingsWindow:
                 on8ar_lk.pack_forget()
         self.ov["serveur"].trace_add("write", show_on8ar)
         show_on8ar()
-        ttk.Label(f, foreground="#888", wraplength=560, justify="left", text=(
+        ttk.Label(f, foreground="#888", wraplength=ech(560), justify="left", text=(
             "Seuls les paquets radio bruts sont envoyés (ce que n'importe quel récepteur capte) : les messages "
             "privés restent chiffrés. Format compatible meshcoretomqtt / CoreScope / LetsMesh : topics "
             "meshcore/{IATA}/{clé publique}/packets et …/status. Le jeton est signé par ton compagnon : sa clé "
@@ -251,7 +251,7 @@ class SettingsWindow:
 
         # ---- Archives
         f = page("Archives")
-        ttk.Label(f, foreground="#555", wraplength=600, justify="left", text=(
+        ttk.Label(f, foreground="#555", wraplength=ech(600), justify="left", text=(
             "Durée de conservation des données (0 = garder tout). Le nettoyage se fait automatiquement "
             "à la fréquence choisie, ou tout de suite avec le bouton.")).grid(row=0, column=0, columnspan=3,
                                                                            sticky="w", pady=(0, 6))
@@ -307,7 +307,7 @@ class SettingsWindow:
         ttk.Button(fa, text="Rechercher une nouvelle version maintenant",
                    command=lambda: app.app_update_tick(force=True)).grid(row=4, column=0, columnspan=2,
                                                                         sticky="w", pady=(8, 4))
-        ttk.Label(fa, foreground="#777", wraplength=600, justify="left", text=(
+        ttk.Label(fa, foreground="#777", wraplength=ech(600), justify="left", text=(
             "Une nouvelle version est proposée, jamais installée sans ton accord : « Mettre à jour et "
             "redémarrer » télécharge le zip publié sur GitHub, garde une copie de la version actuelle "
             "(dossier « sauvegardes ») et ne touche pas à tes données.")).grid(row=5, column=0, columnspan=2,
@@ -327,7 +327,7 @@ class SettingsWindow:
         sync_lbl.grid(row=1, column=1, sticky="w", padx=6)
         ttk.Button(fd, text="Synchroniser maintenant",
                    command=lambda: app.names_sync_now(sync_lbl)).grid(row=2, column=0, sticky="w", pady=(6, 2))
-        ttk.Label(fd, foreground="#777", wraplength=600, justify="left", text=(
+        ttk.Label(fd, foreground="#777", wraplength=ech(600), justify="left", text=(
             "Fichiers noms_canaux.json et noms_regions.json : les noms qui manquent sont ajoutés, tes noms ne sont "
             "jamais retirés ; les canaux inconnus sont réessayés avec les nouveaux noms. modeles_region.json, "
             "modeles_config.json et modeles_canaux.json : remplacés par la version de GitHub (tes modèles perso sont dans "
@@ -354,7 +354,7 @@ class SettingsWindow:
         map_lbl.grid(row=7, column=1, sticky="w", padx=6)
         ttk.Button(fd, text="Synchroniser les clés maintenant",
                    command=lambda: app.map_keys_now(map_lbl)).grid(row=8, column=0, sticky="w", pady=(6, 2))
-        ttk.Label(fd, foreground="#777", wraplength=600, justify="left", text=(
+        ttk.Label(fd, foreground="#777", wraplength=ech(600), justify="left", text=(
             "Lecture seule (rien n'est envoyé) ; environ 60 Mo téléchargés. Une clé n'est rattachée que si le nom "
             "correspond à un seul nœud de la carte (ou un seul à moins de 150 km). Seuls les nœuds ajoutés à la "
             "carte par leur propriétaire y figurent.")).grid(row=9, column=0, columnspan=2, sticky="w")
@@ -398,7 +398,7 @@ class SettingsWindow:
             app.map_publish_now(pub_lbl)
         ttk.Button(fm, text="Publier maintenant", command=publier).grid(
             row=4, column=0, sticky="w", pady=(6, 2))
-        ttk.Label(fm, foreground="#777", wraplength=600, justify="left", text=(
+        ttk.Label(fm, foreground="#777", wraplength=ech(600), justify="left", text=(
             "Comme « Add me to the Map » de l'appli mobile : l'annonce signée de chaque module (nom, type, "
             "position, clé publique) est envoyée avec les réglages radio, la demande étant signée par ce compagnon. "
             "« Mes répéteurs » = ceux où tu t'es connecté en administrateur. La position de tes modules devient "
@@ -407,7 +407,7 @@ class SettingsWindow:
         f = fmaj
         fl = ttk.LabelFrame(f, text="  Composants techniques : Python et librairies (avancé)  ", padding=10)
         fl.grid(row=1, column=0, sticky="we", pady=(12, 0))
-        ttk.Label(fl, foreground="#555", wraplength=600, justify="left", text=(
+        ttk.Label(fl, foreground="#555", wraplength=ech(600), justify="left", text=(
             "TiltoCore utilise des librairies Python (meshcore, bleak, pystray, pillow, qrcode, paho-mqtt) dans "
             "des versions testées. Leurs nouvelles versions sont seulement signalées, pour information : rien "
             "n'est installé, et tant que tout fonctionne il n'y a rien à faire. Les versions testées "
@@ -539,7 +539,7 @@ class SettingsWindow:
         high = max(f.winfo_reqheight() for _, f in self.pages)
         sw, sh = w.winfo_screenwidth(), w.winfo_screenheight()
         for cv, _ in self.pages:
-            cv.configure(width=min(wide, sw - 80), height=max(200, min(high, 460, sh - 260)))
+            cv.configure(width=min(wide, sw - 80), height=max(200, min(high, ech(460), sh - 260)))
         w.update_idletasks()
         ww, wh = w.winfo_reqwidth(), w.winfo_reqheight()
         w.minsize(ww, min(300, wh))                 # plus étroite, la fenêtre couperait les textes

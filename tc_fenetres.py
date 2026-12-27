@@ -3,7 +3,7 @@ paquets radio, notes, positions (PC, distances), bulles d'aide (Tooltip), liens 
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.5 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.6 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -17,9 +17,9 @@ class MacrosWindow:
         w = self.win = tk.Toplevel(app.root)
         w.title("TiltoCore — Macros")
         w.transient(app.root)                    # reste devant la fenêtre principale après un clic
-        w.geometry("960x500")
+        w.geometry(taille(960, 500))
         w.protocol("WM_DELETE_WINDOW", self.close)
-        ttk.Label(w, padding=(8, 8, 8, 2), justify="left", wraplength=860, text=(
+        ttk.Label(w, padding=(8, 8, 8, 2), justify="left", wraplength=ech(860), text=(
             "Écris une macro dans un message (ex. « Salut &user, météo : &meteo ») : elle est remplacée par "
             "sa valeur au moment de l'envoi, y compris pour les messages envoyés par le serveur TCP. "
             "Clic sur une macro ci-dessous : sa valeur actuelle est insérée directement dans la zone de saisie. "
@@ -29,7 +29,7 @@ class MacrosWindow:
         self.tree = ttk.Treeview(fr, columns=("m", "d", "v"), show="headings", height=13)
         for c, t, wd in (("m", "Macro", 90), ("d", "Description", 470), ("v", "Valeur maintenant", 280)):
             self.tree.heading(c, text=t, anchor="w")
-            self.tree.column(c, width=wd, anchor="w", stretch=(c != "m"))
+            self.tree.column(c, width=ech(wd), anchor="w", stretch=(c != "m"))
         sb = ttk.Scrollbar(fr, orient="vertical", command=self.tree.yview)
         sb.pack(side="right", fill="y")          # d'abord : jamais poussé hors de la fenêtre
         self.tree.pack(side="left", fill="both", expand=True)
@@ -253,9 +253,9 @@ class DetectedInfoWindow:
         for k, v in rows:
             r += 1
             ttk.Label(f, text=k + " :", foreground="#555").grid(row=r, column=0, sticky="nw", pady=1)
-            SelLabel(f, text=v, wraplength=420).grid(row=r, column=1, sticky="nw", padx=6, pady=1)
+            SelLabel(f, text=v, wraplength=ech(420)).grid(row=r, column=1, sticky="nw", padx=6, pady=1)
         r += 1
-        ttk.Label(f, foreground="#888", wraplength=520, text=(
+        ttk.Label(f, foreground="#888", wraplength=ech(520), text=(
             "Les canaux sont identifiés par leur clé, pas par leur nom : deux canaux "
             "peuvent porter le même nom avec des clés différentes. Un canal # a pour clé "
             "les 16 premiers octets du SHA-256 de son nom.")).grid(row=r, column=0, columnspan=2,
@@ -334,7 +334,7 @@ class InfoWindow:
         ]
         for i, (k, v) in enumerate(rows):
             ttk.Label(left, text=k + " :", foreground="#555").grid(row=i, column=0, sticky="nw", pady=1)
-            SelLabel(left, text=v, wraplength=380).grid(row=i, column=1, sticky="nw", padx=6, pady=1)
+            SelLabel(left, text=v, wraplength=ech(380)).grid(row=i, column=1, sticky="nw", padx=6, pady=1)
         r = len(rows)
         ttk.Label(left, text="Région du canal :", foreground="#555").grid(row=r, column=0, sticky="w", pady=(8, 1))
         rf = ttk.Frame(left)
@@ -732,7 +732,7 @@ class Tooltip:
         tw.wm_overrideredirect(True)
         tw.wm_geometry(f"+{x}+{y}")
         tk.Label(tw, text=self.text, justify="left", background="#ffffe1", relief="solid", borderwidth=1,
-                 wraplength=360, font=(UI_FONT, 9), padx=6, pady=4).pack()
+                 wraplength=ech(360), font=(UI_FONT, 9), padx=6, pady=4).pack()
 
     def hide(self, _e=None):
         self.cancel()
@@ -794,7 +794,7 @@ class AddChannelDialog:
         register_window(app, wkey, w)
         w.title("TiltoCore — ajouter un canal")
         w.transient(app.root)
-        w.geometry("620x440")
+        w.geometry(taille(620, 440))
         f = ttk.Frame(w, padding=10)
         f.pack(fill="both", expand=True)
         ttk.Label(f, text="Nom du canal (ex. #namur) ou lien de partage meshcore://channel/add?…").pack(anchor="w")
@@ -1199,14 +1199,14 @@ class PathWindow:
         f.pack(fill="both", expand=True)
         when = m["envoi"].strftime("%d/%m %H:%M")
         ttk.Label(f, text=f"{m['de']} — {when}", font=(UI_FONT, 10, "bold")).pack(anchor="w")
-        ttk.Label(f, text=m["texte"][:120], foreground="#555", wraplength=520).pack(anchor="w", pady=(0, 8))
+        ttk.Label(f, text=m["texte"][:120], foreground="#555", wraplength=ech(520)).pack(anchor="w", pady=(0, 8))
         cols = (("n", "#", 30), ("id", "ID", 60), ("nom", "Nœud", 240), ("type", "Type", 80),
                 ("dist", "Distance", 80), ("info", "", 280))
         t = self.tree = ttk.Treeview(f, columns=[c[0] for c in cols], show="headings",
                                      height=min(12, len(m["chemin"]) + 2))
         for cid, title, width in cols:
             t.heading(cid, text=title)
-            t.column(cid, width=width, anchor="center" if cid in ("n", "id") else "w")
+            t.column(cid, width=ech(width), anchor="center" if cid in ("n", "id") else "w")
         t.pack(fill="both", expand=True)
         self.keys = {}
 
@@ -1281,7 +1281,7 @@ class PathWindow:
         ttk.Label(f, text="\n".join(lines), font=(UI_FONT, 9, "bold")).pack(anchor="w", pady=(6, 0))
         t.bind("<Double-1>", self.open_node)
         t.bind("<Button-3>", self.popup)
-        ttk.Label(f, foreground="#888", wraplength=560, text=(
+        ttk.Label(f, foreground="#888", wraplength=ech(560), text=(
             "Ordre : du premier répéteur (près de l'expéditeur) au dernier (près de toi). "
             "Double-clic sur l'expéditeur, un répéteur connu ou ton compagnon : sa fiche. Clic droit : menu "
             "(infos, message privé, émetteurs partis par ce relais, même inconnu…).")).pack(anchor="w", pady=(6, 0))
@@ -1398,7 +1398,7 @@ class PingWindow:
         self.app, self.rid, self.name = app, rid, name
         w = self.win = tk.Toplevel(app.root)
         w.title(f"TiltoCore — ping {name}")
-        w.geometry("640x480")
+        w.geometry(taille(640, 480))
         w.minsize(420, 340)
         f = ttk.Frame(w, padding=10)
         f.pack(fill="both", expand=True)
@@ -1427,7 +1427,7 @@ class PingWindow:
         self.champ.bind("<FocusOut>", lambda e: self.poser(self.lire_route()))      # ajoute les noms
         inf = ttk.Frame(f)
         inf.pack(fill="x")
-        self.info = ttk.Label(inf, foreground="#777", justify="left", wraplength=560)
+        self.info = ttk.Label(inf, foreground="#777", justify="left", wraplength=ech(560))
         self.info.pack(side="left")
         self.lien = tk.Label(inf, fg="#0645ad", cursor="hand2", font=(UI_FONT, 9, "underline"))
         self.lien.bind("<Button-1>", lambda e: self.voir_paquets())
@@ -1595,7 +1595,7 @@ class PacketWindow:
         d = self.win = tk.Toplevel(app.root)
         register_window(app, wkey, d)
         d.title(f"TiltoCore — paquet #{r['n']} — {r['type_nom'][1]}")
-        d.geometry("760x520")
+        d.geometry(taille(760, 520))
         bf = ttk.Frame(d)
         bf.pack(side="bottom", fill="x")
         ttk.Button(bf, text="Copier le paquet brut",
@@ -1670,7 +1670,7 @@ class RadioWindow:
         self.app = app
         w = self.win = tk.Toplevel(app.root)
         w.title("TiltoCore — paquets radio reçus")
-        w.geometry("1150x560")
+        w.geometry(taille(1150, 560))
         w.protocol("WM_DELETE_WINDOW", self.close)
         bar = ttk.Frame(w, padding=(8, 6))
         bar.pack(fill="x")
@@ -1697,7 +1697,7 @@ class RadioWindow:
         self.bandeau = tk.Frame(w, bg="#fff3cd")
         ttk.Button(self.bandeau, text="Tout afficher", command=self.tout_afficher).pack(side="right", padx=8, pady=4)
         self.bandeau_txt = tk.Label(self.bandeau, bg="#fff3cd", fg="#7a4b00", justify="left", anchor="w",
-                                    font=(UI_FONT, 9), wraplength=950)
+                                    font=(UI_FONT, 9), wraplength=ech(950))
         self.bandeau_txt.pack(side="left", fill="x", expand=True, padx=8, pady=4)
 
         fr = self.cadre = ttk.Frame(w, padding=(8, 0, 8, 4))
@@ -1707,7 +1707,7 @@ class RadioWindow:
         t = self.tree = ttk.Treeview(fr, columns=[c[0] for c in cols], show="headings")
         for cid, title, width in cols:
             t.heading(cid, text=title, anchor="w")
-            t.column(cid, width=width, anchor="w", stretch=(cid == "d"))
+            t.column(cid, width=ech(width), anchor="w", stretch=(cid == "d"))
         sb = ttk.Scrollbar(fr, orient="vertical", command=t.yview)
         sbx = ttk.Scrollbar(fr, orient="horizontal", command=t.xview)
         sbx.pack(side="bottom", fill="x")

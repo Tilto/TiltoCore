@@ -3,7 +3,7 @@
 Mêmes valeurs que dans tiltocore.pyw (le fichier à lancer). Chaque module tc_*.py fait
 « from tc_commun import * » ; les fonctions et classes de tiltocore.pyw (fenêtres, worker,
 config…) y sont reliées au démarrage par tiltocore.pyw (relier_modules).
-Fait partie de TiltoCore 1.12.5 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.6 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 import asyncio  # noqa: F401
@@ -35,6 +35,45 @@ IS_LINUX = sys.platform.startswith("linux")
 UI_FONT = "Segoe UI" if IS_WIN else "Helvetica Neue" if IS_MAC else "DejaVu Sans"
 MONO_FONT = "Consolas" if IS_WIN else "Menlo" if IS_MAC else "DejaVu Sans Mono"
 DT_FMT = "%Y-%m-%d %H:%M:%S"
+ECHELLE = [1.0, 0, 0]              # agrandissement des tailles en pixels, largeur et hauteur de l'écran
+
+
+def regler_echelle(root):
+    """Linux et macOS : la police du système peut être bien plus grande que celle de Windows (écran agrandi à 150 ou 200 %, option
+    « Grands textes »), alors que les colonnes et les fenêtres sont prévues en pixels. Mesure la police, règle l'agrandissement
+    et la hauteur des lignes de tous les tableaux."""
+    from tkinter import font as tkfont
+    ECHELLE[1:] = [root.winfo_screenwidth(), root.winfo_screenheight()]
+    if IS_WIN:                      # Windows agrandit lui-même la fenêtre
+        return
+    try:
+        st = ttk.Style()
+        haut = 0
+        for nom in {str(st.lookup("Treeview", "font") or "TkDefaultFont"), "TkDefaultFont"}:
+            try:
+                p = tkfont.nametofont(nom)
+            except tk.TclError:
+                p = tkfont.Font(font=nom)
+            ECHELLE[0] = min(4.0, max(ECHELLE[0], p.measure("0123456789") / 65))
+            haut = max(haut, p.metrics("linespace"))
+        st.configure("Treeview", rowheight=max(20, haut + 4))
+        logging.getLogger("app").info("Affichage : écran %sx%s, échelle %.2f, lignes de %s pixels", ECHELLE[1], ECHELLE[2],
+                                      ECHELLE[0], max(20, haut + 4))
+    except Exception:
+        logging.getLogger("app").exception("Échelle de l'affichage")
+
+
+def ech(n):
+    """Taille en pixels prévue pour Windows → taille pour cet écran."""
+    return int(round(n * ECHELLE[0]))
+
+
+def taille(larg, haut):
+    """« LxH » agrandi pour cet écran, sans le dépasser."""
+    lx, hx = ech(larg), ech(haut)
+    if ECHELLE[0] > 1 and ECHELLE[1]:
+        lx, hx = max(larg, min(lx, ECHELLE[1] - 40)), max(haut, min(hx, ECHELLE[2] - 100))
+    return f"{lx}x{hx}"
 log = logging.getLogger("app")
 
 

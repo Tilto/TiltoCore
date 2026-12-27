@@ -195,7 +195,7 @@ DEFAULT_CONFIG = {
     "mes_repeteurs": {},           # répéteurs où je me suis connecté en admin : {clé: nom} (publiés sur la carte)
 }
 PUBLIC_KEY = "8b3387e9c5cdea6ac9e5edbaa115cd72"
-VERSION = "1.12.5"
+VERSION = "1.12.6"
 LICENCE = "Creative Commons BY-NC-SA 4.0"
 LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.fr"
 AUTEUR = "Tilto / Pascal Duc"
@@ -1307,7 +1307,7 @@ class App(MajApp):
         self.new_floor = 0          # messages > ce numéro = nouveaux (surlignés)
 
         root.title(f"TiltoCore {VERSION}")
-        root.geometry("1050x600")
+        root.geometry(taille(1050, 600))
         root.minsize(650, 400)
 
         # --- barre du haut
@@ -2166,7 +2166,7 @@ class App(MajApp):
         d.transient(self.root)
         f = ttk.Frame(d, padding=10)
         f.pack(fill="both", expand=True)
-        ttk.Label(f, wraplength=560, justify="left", text=(
+        ttk.Label(f, wraplength=ech(560), justify="left", text=(
             "Colle le lien du contact (meshcore://contact/add?name=…&public_key=…), sa carte de visite "
             "(meshcore://…) ou sa clé publique (64 caractères hexadécimaux) :")).pack(anchor="w")
         var = tk.StringVar(value=preset)
@@ -2177,7 +2177,7 @@ class App(MajApp):
         ttk.Label(nm_f, text="Nom :").pack(side="left")
         nvar = tk.StringVar()
         ttk.Entry(nm_f, textvariable=nvar, width=40).pack(side="left", padx=4)
-        hint = ttk.Label(f, foreground="#555", wraplength=560, justify="left")
+        hint = ttk.Label(f, foreground="#555", wraplength=ech(560), justify="left")
         hint.pack(anchor="w", pady=(6, 0))
         pv = tk.BooleanVar(value=True)
         chk_pv = ttk.Checkbutton(f, text="Ouvrir ensuite la conversation privée", variable=pv)
@@ -2562,7 +2562,7 @@ class App(MajApp):
         register_window(self, ("profils",), w)
         w.title("TiltoCore — consulter un profil")
         w.transient(self.root)
-        ttk.Label(w, padding=(10, 10, 10, 4), wraplength=520, justify="left", text=(
+        ttk.Label(w, padding=(10, 10, 10, 4), wraplength=ech(520), justify="left", text=(
             "Relire les messages d'un compagnon sans le connecter. Chaque compagnon a ses propres données "
             "(historique, voisins, radio…). À la connexion d'un compagnon, TiltoCore reprend automatiquement "
             "ses données à lui.")).pack(anchor="w")
@@ -2572,7 +2572,7 @@ class App(MajApp):
                          selectmode="browse")
         for c, txt, wd in (("nom", "Compagnon", 240), ("id", "Dossier", 80), ("dernier", "Dernier message", 150)):
             t.heading(c, text=txt)
-            t.column(c, width=wd, anchor="w" if c == "nom" else "center")
+            t.column(c, width=ech(wd), anchor="w" if c == "nom" else "center")
         cur = MODULE_INFO.get("id")
         for p in profs:
             last = datetime.datetime.fromtimestamp(p["dernier"]).strftime("%d/%m/%Y %H:%M") if p["dernier"] else "—"
@@ -2906,7 +2906,7 @@ class App(MajApp):
                 lk.pack(side="left")
                 ttk.Label(row, text=f" — {res}", foreground="#1a7f37").pack(side="left")
             else:
-                ttk.Label(row, text=f"{name} — {res}", foreground="#c00000", wraplength=520).pack(side="left")
+                ttk.Label(row, text=f"{name} — {res}", foreground="#c00000", wraplength=ech(520)).pack(side="left")
 
     def map_publish_now(self, lbl=None):
         """Publie ce compagnon et mes répéteurs sur la carte publique MeshCore."""
@@ -3111,7 +3111,7 @@ class App(MajApp):
         where = ("dans la zone de notification (près de l'horloge)"
                  if self.tray.ok and self.cfg.get("reduire_dans_zone_notif", True)
                  else "dans le Dock" if IS_MAC else "dans la barre des tâches")
-        ttk.Label(d, padding=(16, 14, 16, 6), justify="left", wraplength=380, text=(
+        ttk.Label(d, padding=(16, 14, 16, 6), justify="left", wraplength=ech(380), text=(
             f"Réduire TiltoCore {where} ? Il reste connecté et continue de recevoir les messages.\n\n"
             "Ou quitter complètement l'application ?\n\n« Fermer les boîtes » ferme toutes les fenêtres "
             "secondaires et revient à la fenêtre principale.")).pack()
@@ -3483,6 +3483,7 @@ def main():
         ttk.Style().theme_use("vista" if IS_WIN else "aqua" if IS_MAC else "clam")
     except Exception:
         pass
+    regler_echelle(root)
     app = App(root)
     if IS_MAC:                      # macOS : Cmd+Q / menu « Quitter » et clic sur l'icône du Dock
         try:

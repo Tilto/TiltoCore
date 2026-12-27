@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.5 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.6 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -21,8 +21,8 @@ class ToolsWindow:
          "configuration, installation guidée (double RESET…) : le module est prêt à l'emploi.",
          lambda app: open_prepare(app)),
         ("Module", "Modules extraits…",
-         "Clé, nom, firmware et réglages des répéteurs lus en USB ou par la radio, gardés sur ce PC pour les "
-         "remettre dans un module.", lambda app: ExtraitsWindow.open(app)),
+         "Configurations gardées sur ce PC : répéteurs lus en USB ou par la radio (à remettre dans un module), et "
+         "compagnons.", lambda app: ExtraitsWindow.open(app)),
         ("Réseau", "Générateur de nom…",
          "Nom de répéteur ou de compagnon selon la règle du réseau (pays-commune-libre, .tchs.be en option), avec la "
          "recherche de la commune et le contrôle de la longueur.", lambda app: NomWindow(app, pos=ma_pos(app))),
@@ -48,7 +48,7 @@ class ToolsWindow:
             row = len(lf.grid_slaves()) // 2
             ttk.Button(lf, text=label, width=24, command=lambda fn=fn: self.launch(fn)).grid(
                 row=row, column=0, sticky="w", pady=2)
-            ttk.Label(lf, text=info, foreground="#555", wraplength=380, justify="left").grid(
+            ttk.Label(lf, text=info, foreground="#555", wraplength=ech(380), justify="left").grid(
                 row=row, column=1, sticky="w", padx=(10, 0))
         ttk.Button(f, text="Fermer", command=w.destroy).pack(side="right")
         w.bind("<Escape>", lambda e: w.destroy())
@@ -155,7 +155,17 @@ def modeles_canaux():
         out.update({f"{n} (perso)": m for n, m in _canaux_perso().items()})
     except Exception:
         log.exception("Lecture de modeles_canaux_perso.json")
+    try:
+        out.update({n: m for n, m in canaux_copies().items() if n not in out})
+    except Exception:
+        log.exception("Canaux et contacts des compagnons extraits")
     return out
+
+
+def noms_courts(noms, maxi=15):
+    """Noms séparés par des virgules ; au-delà de maxi, « … et n autres »."""
+    noms = list(noms)
+    return ", ".join(noms[:maxi]) + (f"… et {len(noms) - maxi} autres" if len(noms) > maxi else "")
 
 
 def _ecrire_canaux_perso(mods):
@@ -227,11 +237,11 @@ def comparer_canaux(lignes, channels, a_contact, moi=""):
 def bilan_texte(b):
     out = []
     if b["canaux"]:
-        out.append("canaux à ajouter : " + ", ".join(c["name"] for c in b["canaux"]))
+        out.append("canaux à ajouter : " + noms_courts((c["name"] for c in b["canaux"]), 40))
     if b["contacts"]:
-        out.append("contacts à ajouter : " + ", ".join(c.get("name") or c["key"][:8] for c in b["contacts"]))
+        out.append(f"contacts à ajouter ({len(b['contacts'])}) : " + noms_courts(c.get("name") or c["key"][:8] for c in b["contacts"]))
     if b["deja"]:
-        out.append("déjà dans le compagnon : " + ", ".join(b["deja"]))
+        out.append("déjà dans le compagnon : " + noms_courts(b["deja"]))
     if b["autre"]:
         out.append("pas touché (un canal du même nom a une autre clé) : " + ", ".join(b["autre"]))
     if b["manque"]:
@@ -264,7 +274,11 @@ async def installer_canaux_usb(mc, lignes, max_canaux=40):
         if ok:
             libres.pop(0)
         res.append((f"canal {x['name']}", "ajouté" if ok else "Erreur : refusé par le compagnon."))
-    for x in b["contacts"]:
+    refus = 0
+    for i, x in enumerate(b["contacts"]):
+        if refus >= 3:
+            res.append(("contacts", f"Erreur : arrêté, la liste du compagnon est sans doute pleine ({len(b['contacts']) - i} pas envoyés)."))
+            break
         nom = (x.get("name") or x["key"][:8])[:31]
         if x.get("advert"):
             r = await c.import_contact(x["advert"])
@@ -274,16 +288,18 @@ async def installer_canaux_usb(mc, lignes, max_canaux=40):
                 "out_path_hash_mode": 0, "adv_name": nom, "last_advert": int(time.time()), "adv_lat": 0.0,
                 "adv_lon": 0.0})
         ok = r is not None and r.type != EventType.ERROR
+        refus = 0 if ok else refus + 1
         res.append((f"contact {nom}", "ajouté" if ok else "Erreur : refusé par le compagnon."))
     if b["deja"]:
-        res.append(("déjà dans le compagnon", ", ".join(b["deja"])))
+        res.append(("déjà dans le compagnon", noms_courts(b["deja"])))
     if b["autre"]:
         res.append(("pas touché (même nom, autre clé)", ", ".join(b["autre"])))
     return res
 
 
-async def installer_canaux(app, b):
-    """Ajoute au compagnon les canaux et contacts d'un bilan. Rien n'est jamais effacé. Renvoie [(texte, réponse)]."""
+async def installer_canaux(app, b, dire=None):
+    """Ajoute au compagnon les canaux et contacts d'un bilan. Rien n'est jamais effacé. Renvoie [(texte, réponse)].
+    dire(fait, total) : appelé tous les 25 contacts."""
     w, res = app.worker, []
     for c in b["canaux"]:
         slot = next((x["idx"] for x in w.channels if x["empty"] and x["idx"] != 0), None)
@@ -296,11 +312,19 @@ async def installer_canaux(app, b):
             res.append((f"canal {c['name']}", "ajouté" if ok else "Erreur : refusé par le compagnon."))
         except Exception as e:
             res.append((f"canal {c['name']}", f"Erreur : {e or 'pas de réponse'}"))
-    for c in b["contacts"]:
+    refus = 0
+    for i, c in enumerate(b["contacts"]):
+        if dire and i and i % 25 == 0:
+            dire(i, len(b["contacts"]))
+        if refus >= 3:
+            res.append(("contacts", f"Erreur : arrêté, la liste du compagnon est sans doute pleine ({len(b['contacts']) - i} pas envoyés)."))
+            break
         nom = c.get("name") or c["key"][:8]
         try:
             res.append((f"contact {nom}", await w.add_contact_link(c)))
+            refus = 0
         except Exception as e:
+            refus += 1
             res.append((f"contact {nom}", f"Erreur : {e or 'pas de réponse'}"))
     return res
 
@@ -382,7 +406,7 @@ def choisir_du_compagnon(app, parent, ajouter):
     d = tk.Toplevel(parent)
     d.title("Ajouter depuis mon compagnon")
     d.transient(parent)
-    d.geometry("720x560")
+    d.geometry(taille(720, 560))
     f = ttk.Frame(d, padding=10)
     f.pack(fill="both", expand=True)
     top = ttk.Frame(f)
@@ -408,7 +432,7 @@ def choisir_du_compagnon(app, parent, ajouter):
     for c, t, wd, ext in (("x", "", 34, False), ("type", "Type", 90, False), ("nom", "Nom", 280, True),
                           ("de", "Compagnon", 240, True)):
         tv.heading(c, text=t)
-        tv.column(c, width=wd, stretch=ext, anchor="center" if c == "x" else "w")
+        tv.column(c, width=ech(wd), stretch=ext, anchor="center" if c == "x" else "w")
     tv.tag_configure("autre", foreground="#1a5fb4", background="#eef4fc")
     tv.tag_configure("ici", foreground="#000000")
     sb = ttk.Scrollbar(lf, command=tv.yview)
@@ -496,7 +520,7 @@ def canaux_model_dialog(app, parent, select, on_use):
     d.transient(parent)
     f = ttk.Frame(d, padding=10)
     f.pack(fill="both", expand=True)
-    ttk.Label(f, wraplength=620, justify="left", text=(
+    ttk.Label(f, wraplength=ech(620), justify="left", text=(
         "Une ligne par canal ou contact. Rien n'est jamais effacé du compagnon : seul ce qui manque est ajouté.\n"
         "    canal #liege\n"
         "    canal NomDuCanalPrivé <clé de 32 caractères>\n"
@@ -526,8 +550,10 @@ def canaux_model_dialog(app, parent, select, on_use):
         t.insert("1.0", "\n".join(st["mods"].get(lab) or []))
         st["shown"] = lignes()
         perso = lab.endswith(" (perso)")
+        copie = lab in canaux_copies()
         kind.configure(text="Aucun canal ni contact ajouté. Tape des lignes pour créer ton modèle." if lab == "Aucun"
                        else "Modèle perso (modeles_canaux_perso.json) : jamais remplacé, jamais publié." if perso else
+                       "Tiré d'un compagnon extrait (Outils, « Modules extraits… »). Clés des canaux privés comprises." if copie else
                        "Modèle commun (GitHub) : une nouvelle version publiée le remplace.")
         btn_del.configure(state="normal" if perso else "disabled")
 

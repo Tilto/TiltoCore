@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.5 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.6 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -112,7 +112,7 @@ def priv_keys_save(d):
 
 
 def priv_key_garder(pub, prive, nom="", typ=None):
-    """Garde la clé privée lue en USB sur un module (vérifiée). Un nouveau nœud est marqué "auto" : clé gardée, mais nœud pas
+    """Garde la clé privée lue sur un module (vérifiée). Un nouveau nœud est marqué "auto" : clé gardée, mais nœud pas
     publié sur la carte tant que ce n'est pas demandé dans sa fiche. Une clé déjà enregistrée garde son choix."""
     pub, prive = pub.lower(), prive.lower()
     if ed_expand(prive)[2].hex() != pub:

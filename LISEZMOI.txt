@@ -1,5 +1,13 @@
-TiltoCore 1.12.5 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.12.6 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
 Site du projet : https://wiki.liegehacker.space/books/developpements/page/client-meshcore-tiltocore
+
+NOUVEAUTES 1.12.6 : Linux et macOS : ecran agrandi (150 ou 200 %) ou grands textes, les lignes, les
+  colonnes et les fenetres suivent la taille de la police (elles etaient coupees). "Extraire la
+  config" aussi dans "Mon compagnon" : reglages, canaux et contacts, avec compteur. "Modules
+  extraits..." : clic droit (Detail, Infos, Supprimer). Modele de configuration "Copie de ..." pour
+  un compagnon : tous ses reglages, sans nom, cles, position ni contacts ; ses canaux sont
+  preselectionnes, ses contacts proposes a part. Nouvelles commandes de la console du compagnon :
+  multiacks, acces-telemetrie, ajout-manuel, ajout-auto, delais (tape help).
 
 NOUVEAUTES 1.12.5 : Extraction par la radio : bouton "Stop", chaque element garde des qu'il est lu
   avec sa date, reprise par ce qui manque, radio et USB completent la meme fiche ; lien vers
@@ -935,9 +943,16 @@ VOISINS (bouton "Voisins...")
   une lecture arretee ("Stop", panne) reprend par ce qui manque puis par le plus ancien, sans relire ce qui a moins d'une
   heure. Radio et USB completent la meme fiche, reconnue par la cle publique. "Detail..." donne la date de chaque element ;
   un avertissement s'affiche si plus d'un jour les separe.
+- Compagnon : "Mon compagnon" > "Extraire la config" lit en Bluetooth ou USB (jamais par la radio) reglages, region, canaux
+  avec leurs cles, contacts et cle privee, et les garde dans "Modules extraits...". Lecture seule pour l'instant : pas de
+  remise dans un compagnon.
+- Linux et macOS, ecran agrandi (150 ou 200 %) ou grands textes : la hauteur des lignes, les colonnes et les fenetres suivent
+  la taille de la police du systeme. La ligne "Affichage : ecran..., echelle..." du journal donne ce qui a ete mesure.
 - Modele de configuration "Copie de ..." : chaque module extrait est propose dans la liste des modeles (repeteur), pour
   configurer un autre module comme lui : reglages, mots de passe invite et lecture, et regions, mais pas le nom, les cles,
-  la position, le proprietaire, les droits d'acces ni le mot de passe admin.
+  la position, le proprietaire, les droits d'acces ni le mot de passe admin. Pour un compagnon extrait : tous ses
+  reglages (radio, puissance, region, hash, partage de la position, accuses, telemetrie, ajout des contacts, delais). Ses canaux et ses contacts sont proposes a part, dans "Canaux et contacts" : "Canaux de ..."
+  (preselectionne quand tu choisis sa copie) ou "Canaux et contacts de ..." (cles des canaux prives comprises ; rien n'est efface du compagnon d'arrivee).
 - "Preparer un module" n'affiche que ce qui concerne le role : mot de passe, modele de region et
   proprietaire pour un repeteur / room server ; "Canaux et contacts" pour un compagnon (USB ou
   Bluetooth), envoyes avec la configuration.
@@ -1155,7 +1170,9 @@ MON COMPAGNON (bouton "Mon compagnon...")
   remplissent la ligne de commande avec les commandes courantes.
     info, ver, bat, stats, telemetry, time, clock sync, advert, floodadv,
     contacts [n], channels, name <nom>, tx <dBm>, coords <lat> <lon>,
-    radio <MHz> <kHz> <SF> <CR>, region <nom>, hash <1|2|3>, reboot, cli <commande>, help
+    radio <MHz> <kHz> <SF> <CR>, region <nom>, hash <1|2|3>, multiacks <n>,
+    acces-telemetrie <base> <position> <environnement>, ajout-manuel <oui|non>, ajout-auto <n> [sauts],
+    delais <rx> <airtime>, reboot, cli <commande>, help
   reboot, radio, tx, region et hash demandent une confirmation.
   Survole un bouton pour voir son explication.
 - Region et hash des chemins s'affichent en ROUGE s'ils different des valeurs attendues

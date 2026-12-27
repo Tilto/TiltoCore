@@ -3,7 +3,7 @@ remplacement) et versions des librairies Python.
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, config…) et des autres modules y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.5 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.6 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -268,7 +268,7 @@ class MajApp:
         t.pack(fill="both", expand=True, pady=8)
         t.insert("1.0", re.sub(r"\*\*(.+?)\*\*", r"\1", info["notes"]) or "(pas de notes)")
         t.configure(state="disabled")
-        ttk.Label(f, foreground="#555", wraplength=560, justify="left", text=(
+        ttk.Label(f, foreground="#555", wraplength=ech(560), justify="left", text=(
             "La mise à jour télécharge le zip publié sur GitHub, vérifie son empreinte, sauvegarde la version "
             "actuelle (dossier « sauvegardes »), remplace les fichiers du programme puis redémarre TiltoCore. "
             "Tes données (réglages, modules, notes, historique) ne sont pas touchées ; tes noms de canaux "
@@ -342,13 +342,13 @@ class MajApp:
         ttk.Label(f, foreground="#777", text=f"Dernière vérification : {date_fr(self.cfg.get('derniere_verif_maj'))}"
                   ).pack(anchor="w", pady=(4, 8))
         if libs:
-            ttk.Label(f, wraplength=520, justify="left", foreground="#a15c00", text=(
+            ttk.Label(f, wraplength=ech(520), justify="left", foreground="#a15c00", text=(
                 "Ces versions n'ont pas encore été testées avec TiltoCore. Tant que tout fonctionne, tu peux les "
                 "ignorer. Si tu les installes, TiltoCore se ferme, une fenêtre montre l'installation, puis "
                 "TiltoCore redémarre. En cas de problème : « Revenir aux versions testées »."
             )).pack(anchor="w")
         if py:
-            ttk.Label(f, wraplength=520, justify="left", foreground="#c00000", text=(
+            ttk.Label(f, wraplength=ech(520), justify="left", foreground="#c00000", text=(
                 "Python : la branche installée n'est plus supportée. Il faudra installer une version plus récente "
                 f"de Python puis relancer {INSTALLER} (cela ne se fait pas d'ici).")).pack(anchor="w", pady=(6, 0))
         bf = ttk.Frame(f)

@@ -3,7 +3,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, config…) et des autres modules y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.5 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.6 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -445,20 +445,20 @@ def config_model_dialog(app, parent, select, ctype, region_labels, on_use, wkey=
     d.transient(parent)
     f = ttk.Frame(d, padding=10)
     f.pack(fill="both", expand=True)
-    ttk.Label(f, wraplength=480, justify="left", text=(
+    ttk.Label(f, wraplength=ech(480), justify="left", text=(
         ("Type répéteur / room server : commandes de la console du répéteur (set tx 22, set radio …), une par "
          "ligne, envoyées dans l'ordre avant le modèle de région." if ctype == "repeteur" else
          "Type compagnon : commandes de la console TiltoCore (radio 869.618 62.5 8 8, tx 22, coords …), une par "
          "ligne.") + " Les modèles communs viennent de GitHub (modeles_config.json) ; tes modifications "
         "s'enregistrent comme modèle perso (du même type)."
-        + (" « Copie de … » : configuration d'un module extrait." if ctype == "repeteur" else ""))).pack(anchor="w")
+        + " « Copie de … » : réglages d'un module extrait.")).pack(anchor="w")
     top = ttk.Frame(f)
     top.pack(fill="x", pady=(6, 0))
     ttk.Label(top, text="Modèle :").pack(side="left")
     var = tk.StringVar()
     cb = ttk.Combobox(top, textvariable=var, state="readonly", width=40)
     cb.pack(side="left", padx=4)
-    kind = ttk.Label(f, foreground="#888", wraplength=480, justify="left")
+    kind = ttk.Label(f, foreground="#888", wraplength=ech(480), justify="left")
     kind.pack(anchor="w")
     t = tk.Text(f, width=56, height=14, font=(MONO_FONT, 10))
     t.pack(fill="both", expand=True, pady=6)
@@ -577,7 +577,22 @@ def config_model_dialog(app, parent, select, ctype, region_labels, on_use, wkey=
     btn_del.pack(side="left", padx=4)
     ttk.Button(bf, text="Annuler", command=d.destroy).pack(side="right")
     ttk.Button(bf, text=apply_label, command=use).pack(side="right", padx=6)
-    cb.bind("<<ComboboxSelected>>", lambda e: show(var.get()))
+
+    def choisi(_e=None):
+        """Modèle choisi à la main : une copie de compagnon présélectionne ses canaux ; en la quittant, le choix d'avant revient."""
+        show(var.get())
+        if canaux is None:
+            return
+        auto, avant = st.pop("auto", (None, None))
+        if auto and canvar.get() == auto:
+            canvar.set(avant)
+        par = {}
+        canaux_copies(par)
+        lab = par.get((st["mods"].get(st["cur"]) or {}).get("module"))
+        if lab and lab in ccb.cget("values"):
+            st["auto"] = (lab, canvar.get())
+            canvar.set(lab)
+    cb.bind("<<ComboboxSelected>>", choisi)
     load_list()
     d.esc_dirty = lambda: (text_cmds(), regvar.get()) != st.get("shown")
     d.grab_set()

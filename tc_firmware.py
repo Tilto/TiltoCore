@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.5 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.6 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -37,7 +37,7 @@ class FirmwareWindow:
         self.rel, self.boards, self.busy = None, {}, False
         w = self.win = tk.Toplevel(app.root)
         w.title("TiltoCore — firmware " + (f"de {repeater['name']} ({FW_ROLES[role][2]})" if repeater else "du compagnon"))
-        w.geometry("860x640")
+        w.geometry(taille(860, 640))
         w.protocol("WM_DELETE_WINDOW", self.close)
         w.esc_busy = lambda: self.busy
         f = ttk.Frame(w, padding=10)
@@ -67,7 +67,7 @@ class FirmwareWindow:
         if True:                             # état de l'interrogation du module (radio ou Bluetooth)
             self.rdf = ttk.Frame(inf)
             self.rdf.pack(anchor="w", fill="x", pady=(4, 0))
-            self.rd_lbl = ttk.Label(self.rdf, foreground="#555", wraplength=640, justify="left")
+            self.rd_lbl = ttk.Label(self.rdf, foreground="#555", wraplength=ech(640), justify="left")
             self.rd_lbl.pack(side="left")
             self.rd_btn = ttk.Button(self.rdf, text="Réessayer", command=self.start_read)
 
@@ -91,7 +91,7 @@ class FirmwareWindow:
                                       if repeater else "Bluetooth (nRF52 seulement, plus lent)",
                                       variable=self.mode, value="ota", command=self.update_choice)
         self.rb_ota.pack(side="left", padx=6)
-        self.lbl_usb = ttk.Label(cf, text="", wraplength=780, justify="left", font=(UI_FONT, 9, "bold"))
+        self.lbl_usb = ttk.Label(cf, text="", wraplength=ech(780), justify="left", font=(UI_FONT, 9, "bold"))
         r1 = self.r1 = ttk.Frame(cf)
         r1.pack(fill="x")
         ttk.Label(r1, text="Carte :").pack(side="left")
@@ -104,7 +104,7 @@ class FirmwareWindow:
         self.lbl_guess.pack(side="left")
         self.locf = ttk.Frame(cf)                # visible seulement pour « -- Fichier local -- »
         ttk.Button(self.locf, text="Sélectionner le fichier…", command=self.choisir_local).pack(side="left")
-        self.lbl_local = ttk.Label(self.locf, text="", wraplength=600, justify="left")
+        self.lbl_local = ttk.Label(self.locf, text="", wraplength=ech(600), justify="left")
         self.lbl_local.pack(side="left", padx=8)
         r2 = self.r2 = ttk.Frame(cf)
         r2.pack(fill="x", pady=(6, 0))
@@ -146,7 +146,7 @@ class FirmwareWindow:
         self.blf = ttk.LabelFrame(f, text="Bootloader OTAFIX (nRF52 : mises à jour Bluetooth plus sûres)", padding=8)
         self.blf.pack(fill="x", pady=(8, 0))
         self.lbl_bl = ttk.Label(self.blf, text="Recherche de la dernière version sur GitHub…", foreground="#555",
-                                wraplength=760, justify="left")
+                                wraplength=ech(760), justify="left")
         self.lbl_bl.pack(anchor="w")
         bb = ttk.Frame(self.blf)
         bb.pack(fill="x", pady=(6, 0))
@@ -189,7 +189,7 @@ class FirmwareWindow:
             else:
                 self.start_read()
         w.update_idletasks()                 # polices plus larges (Linux) : tous les boutons doivent rester visibles
-        w.geometry(f"{min(max(860, w.winfo_reqwidth()), w.winfo_screenwidth() - 20)}x640")
+        w.geometry(f"{min(max(ech(860), w.winfo_reqwidth()), w.winfo_screenwidth() - 20)}x{taille(860, 640).split('x')[1]}")
         self.refresh_ports()
         self.win.after(2000, self._port_tick)
         threading.Thread(target=self.load, daemon=True).start()

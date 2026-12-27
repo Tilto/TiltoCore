@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.5 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.6 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -160,7 +160,7 @@ class SenderRelaysWindow:
         w = self.win = tk.Toplevel(app.root)
         sender = app.worker.nb.alias_map().get(sender.lower(), sender)     # ancien nom → nom actuel
         w.title(f"TiltoCore — relais utilisés par {sender}")
-        w.geometry("820x400")
+        w.geometry(taille(820, 400))
         first = {}                     # (texte) -> set des 1ers relais vus pour ce message
         dates = {}
         for de, texte, hops, date, canal in channel_observations(app):
@@ -175,7 +175,7 @@ class SenderRelaysWindow:
                 stats[h] = stats.get(h, 0) + 1
         rows = sorted(stats.items(), key=lambda kv: -kv[1])
         total = len(first)
-        ttk.Label(w, padding=(8, 8, 8, 4), wraplength=790, justify="left", text=(
+        ttk.Label(w, padding=(8, 8, 8, 4), wraplength=ech(790), justify="left", text=(
             f"Premiers relais des messages de {name_with_old(app, sender)} : le répéteur qui a reçu son message en direct (saut zéro). "
             "Celui qui revient le plus est le plus proche de lui. Un message capté par plusieurs chemins compte "
             "une fois par relais.")).pack(anchor="w")
@@ -186,7 +186,7 @@ class SenderRelaysWindow:
         t = self.tree = ttk.Treeview(fr, columns=[c[0] for c in cols], show="headings")
         for cid, title, wd in cols:
             t.heading(cid, text=title, anchor="w")
-            t.column(cid, width=wd, anchor="w" if cid in ("nom", "d", "id") else "center", stretch=(cid == "nom"))
+            t.column(cid, width=ech(wd), anchor="w" if cid in ("nom", "d", "id") else "center", stretch=(cid == "nom"))
         sb = ttk.Scrollbar(fr, orient="vertical", command=t.yview)
         sb.pack(side="right", fill="y")          # d'abord : jamais poussé hors de la fenêtre
         t.pack(side="left", fill="both", expand=True)
@@ -240,7 +240,7 @@ class RepeaterSendersWindow:
         self.app = app
         w = self.win = tk.Toplevel(app.root)
         w.title(f"TiltoCore — émetteurs passés par {name}")
-        w.geometry("860x440")
+        w.geometry(taille(860, 440))
         key = (key or "").lower()          # clé publique complète, ou seulement l'ID vu dans les chemins
         msgs_seen = {}                         # (émetteur, texte) -> infos agrégées sur toutes les copies
 
@@ -271,7 +271,7 @@ class RepeaterSendersWindow:
                 st["canaux"].add(m["canal"])
         rows = sorted(stats.items(), key=lambda kv: (-kv[1]["premier"], -kv[1]["via"], kv[0].lower()))
 
-        ttk.Label(w, padding=(8, 8, 8, 4), wraplength=830, justify="left", text=(
+        ttk.Label(w, padding=(8, 8, 8, 4), wraplength=ech(830), justify="left", text=(
             f"Émetteurs dont {name} (ID {key[:2 * app.worker.nb.hb]}) a été le 1er relais : leur message est "
             "parti d'eux et a été reçu en direct (saut zéro) par ce répéteur. Ce sont ses voisins directs ; "
             "celui qui en a le plus est le plus probablement son propriétaire. Basé sur l'historique et les "
@@ -283,7 +283,7 @@ class RepeaterSendersWindow:
         t = ttk.Treeview(fr, columns=[c[0] for c in cols], show="headings")
         for cid, title, wd in cols:
             t.heading(cid, text=title, anchor="w")
-            t.column(cid, width=wd, anchor="w" if cid in ("de", "c", "d") else "center", stretch=(cid == "c"))
+            t.column(cid, width=ech(wd), anchor="w" if cid in ("de", "c", "d") else "center", stretch=(cid == "c"))
         sb = ttk.Scrollbar(fr, orient="vertical", command=t.yview)
         sb.pack(side="right", fill="y")          # d'abord : jamais poussé hors de la fenêtre
         t.pack(side="left", fill="both", expand=True)
@@ -307,7 +307,7 @@ class RepeaterSendersWindow:
         bot = ttk.Frame(w, padding=8)
         bot.pack(fill="x")
         allv = tk.BooleanVar(value=False)
-        info = ttk.Label(bot, foreground="#777", wraplength=520, justify="left")
+        info = ttk.Label(bot, foreground="#777", wraplength=ech(520), justify="left")
 
         def fill():
             t.delete(*t.get_children())
@@ -368,7 +368,7 @@ class NodeInfoWindow:
             if not left.winfo_exists():
                 return
             lb.destroy()
-            self.fw_cell[2] = SelLabel(left, text=self.fw_texte(n), wraplength=460)
+            self.fw_cell[2] = SelLabel(left, text=self.fw_texte(n), wraplength=ech(460))
             self.fw_cell[2].grid(row=i, column=1, sticky="nw", padx=6, pady=1)
         except tk.TclError:
             pass
@@ -431,7 +431,7 @@ class NodeInfoWindow:
         dlg.grab_set()
         fr = ttk.Frame(dlg, padding=10)
         fr.pack(fill="both", expand=True)
-        ttk.Label(fr, wraplength=520, justify="left", text=(
+        ttk.Label(fr, wraplength=ech(520), justify="left", text=(
             f"Clé privée de {name} (128 caractères hexadécimaux, tels qu'exportés par MeshCore). Elle sert à publier "
             "ce nœud sur la carte publique sans être à portée. Gardée seulement sur ce PC (cles_privees.json), jamais "
             "envoyée : seules les signatures le sont.")).pack(anchor="w")
@@ -444,7 +444,7 @@ class NodeInfoWindow:
                         command=lambda: ent.configure(show="" if sv.get() else "•")).pack(anchor="w")
         pub_v = tk.BooleanVar(value=not (d.get(key) or {}).get("auto"))
         ttk.Checkbutton(fr, text="Publier ce nœud sur la carte publique MeshCore", variable=pub_v).pack(anchor="w")
-        msg = ttk.Label(fr, text="", foreground="#c00000", wraplength=520)
+        msg = ttk.Label(fr, text="", foreground="#c00000", wraplength=ech(520))
         msg.pack(anchor="w", pady=(4, 0))
         b = ttk.Frame(fr)
         b.pack(anchor="w", pady=(8, 0))
@@ -651,7 +651,7 @@ class NodeInfoWindow:
                 e.configure(state="readonly")
                 e.grid(row=i, column=1, sticky="w", padx=6, pady=1)
             else:
-                lb = SelLabel(left, text=v, wraplength=460)
+                lb = SelLabel(left, text=v, wraplength=ech(460))
                 lb.grid(row=i, column=1, sticky="nw", padx=6, pady=1)
                 if k == "Firmware" and key:              # mis à jour en direct (bouton « Version », annonce…)
                     self.fw_cell = [left, i, lb]
@@ -822,7 +822,7 @@ class NodeInfoWindow:
                 line = ttk.Frame(xf)
                 line.pack(fill="x", pady=1)
                 pos = f", position {it['lat']:.5f},{it['lon']:.5f}" if it.get("lat") and it.get("lon") else ""
-                SelLabel(line, wraplength=520, text=(
+                SelLabel(line, wraplength=ech(520), text=(
                     f"{it['nom'] or '(sans nom)'} — {NODE_TYPES.get(it['type'], 'type inconnu')}{pos}\n"
                     f"clé {it['cle'][:16]}… — compagnon {it['module']} ({it['source']}), vu le {date_fr(it['derniere'])}")
                          ).pack(side="left")
@@ -907,7 +907,7 @@ class NeighboursWindow:
         self.sort = {"d": ("derniere", True), "n": ("derniere", True)}
         w = self.win = tk.Toplevel(app.root)
         w.title("TiltoCore — Voisins")
-        w.geometry("1080x680")
+        w.geometry(taille(1080, 680))
         w.protocol("WM_DELETE_WINDOW", self.close)
 
         top = ttk.Frame(w, padding=(6, 6, 6, 0))
@@ -946,7 +946,7 @@ class NeighboursWindow:
         self.menu = tk.Menu(self.win, tearoff=0)
         self.t1.bind("<Button-3>", lambda e: self.popup(e, self.t1, "d"))
         self.t2.bind("<Button-3>", lambda e: self.popup(e, self.t2, "n"))
-        ttk.Label(w, padding=(6, 0, 6, 6), foreground="#888", wraplength=1050, text=(
+        ttk.Label(w, padding=(6, 0, 6, 6), foreground="#888", wraplength=ech(1050), text=(
             "SNR et RSSI = qualité du DERNIER saut radio (du dernier répéteur vers ton compagnon). "
             "Sauts = nombre de répéteurs traversés par le dernier paquet reçu de ce nœud. "
             f"ID = {self.nb.hb} premier(s) octet(s) de la clé publique, comme dans les chemins des paquets relayés "
@@ -961,7 +961,7 @@ class NeighboursWindow:
         t = ttk.Treeview(fr, columns=[c[0] for c in cols], show="headings", height=height)
         for cid, title, width in cols:
             t.heading(cid, text=title, command=lambda c=cid: self.sort_by(which, c))
-            t.column(cid, width=width, anchor="w" if cid in ("nom", "sources", "source", "position", "derniere", "age")
+            t.column(cid, width=ech(width), anchor="w" if cid in ("nom", "sources", "source", "position", "derniere", "age")
                      else "center")
         sb = ttk.Scrollbar(fr, command=t.yview)
         t.configure(yscrollcommand=sb.set)
@@ -1263,7 +1263,7 @@ class MyNodeWindow:
         self.history, self.hpos = [], 0
         w = self.win = tk.Toplevel(app.root)
         w.title("TiltoCore — Mon compagnon")
-        w.geometry("1000x720")
+        w.geometry(taille(1000, 720))
         w.protocol("WM_DELETE_WINDOW", self.close)
 
         top = ttk.Frame(w, padding=(8, 8, 8, 0))
@@ -1282,6 +1282,11 @@ class MyNodeWindow:
         Tooltip(bc, "Envoie un modèle de configuration à ce compagnon (radio, puissance, région, hash) :\n"
                     "« Wallonie 868 », « Wallonie 433 » ou un modèle à toi. Le nom, la clé, les contacts et les\n"
                     "canaux ne changent pas.")
+        self.btn_extr = ttk.Button(bar, text="Extraire la config", command=self.extraire)
+        self.btn_extr.pack(side="left", padx=(6, 0))
+        Tooltip(self.btn_extr, "Lit et garde sur ce PC : réglages, région, canaux, contacts et clé privée.\n"
+                               "Rien ne change dans le compagnon et rien ne passe par la radio.\n"
+                               "À retrouver dans Outils > « Modules extraits… ».")
         self.when = ttk.Label(bar, foreground="#888")
         self.when.pack(side="left", padx=8)
         qr_f = ttk.LabelFrame(top, text="Mon contact", padding=6)
@@ -1298,6 +1303,11 @@ class MyNodeWindow:
 
         cf = ttk.LabelFrame(w, text="Console", padding=6)
         cf.pack(fill="both", expand=True, padx=8, pady=8)
+        self.avf = ttk.Frame(cf)                 # avancement de « Extraire la config », caché sinon
+        self.avb = ttk.Progressbar(self.avf, mode="determinate", length=260)
+        self.avb.pack(side="left", fill="x", expand=True)
+        self.avl = ttk.Label(self.avf, width=24, anchor="w")
+        self.avl.pack(side="left", padx=(8, 0))
         tf = ttk.Frame(cf)
         tf.pack(fill="both", expand=True)
         self.out = tk.Text(tf, height=12, wrap="word", font=(MONO_FONT, 10), bg="#101418", fg="#d7e0e8",
@@ -1310,6 +1320,10 @@ class MyNodeWindow:
         self.out.tag_configure("err", foreground="#ff8a80")
         self.out.tag_configure("warn", foreground="#ffd54f")
         self.out.tag_configure("ok", foreground="#a5d6a7")
+        self.out.tag_configure("lien", foreground="#79c0ff", underline=True)
+        self.out.tag_bind("lien", "<ButtonRelease-1>", lambda e: self.voir_extraits())
+        self.out.tag_bind("lien", "<Enter>", lambda e: self.out.configure(cursor="hand2"))
+        self.out.tag_bind("lien", "<Leave>", lambda e: self.out.configure(cursor=""))
         ef = ttk.Frame(cf)
         ef.pack(fill="x", pady=(6, 4))
         ttk.Label(ef, text=">", font=(MONO_FONT, 11, "bold")).pack(side="left")
@@ -1338,6 +1352,72 @@ class MyNodeWindow:
     def close(self):
         self.app.node_win = None
         self.win.destroy()
+
+    def avance(self, quoi, fait=0, total=0):
+        """Barre et compteur au-dessus de la console pendant « Extraire la config » ; quoi = None : les enlève."""
+        try:
+            if quoi is None:
+                self.avf.pack_forget()
+                return
+            if not self.avf.winfo_manager():
+                self.avf.pack(fill="x", pady=(0, 4), before=self.out.master)
+            self.avb.configure(maximum=max(1, total), value=min(fait, max(1, total)) if total else 0)
+            self.avl.configure(text=f"{quoi} : {fait}/{total}" if total else f"{quoi} : {fait}" if fait else f"{quoi}…")
+        except (tk.TclError, AttributeError):    # fenêtre fermée entre-temps
+            pass
+
+    def extraire(self):
+        """Configuration complète du compagnon gardée dans modules_extraits.json."""
+        if not self.app.connected:
+            self.write("\nCompagnon non connecté.\n", "err")
+            return
+        self.btn_extr.configure(state="disabled")
+        self.avance("réglages", 0, 0)
+        vu = [0.0]
+
+        def dire(quoi, fait, total):
+            if fait in (0, 1, total) or time.time() - vu[0] > 0.1:          # au plus 10 fois par seconde
+                vu[0] = time.time()
+                self.app.ui_queue.put(("call", {"fn": lambda: self.avance(quoi, fait, total)}))
+        self.write("\nLecture de la configuration du compagnon (les contacts peuvent prendre quelques secondes)…\n", "info")
+
+        async def seq():
+            try:
+                x, err = await extraire_compagnon(self.app, dire), ""
+            except Exception as e:
+                log.exception("Extraction du compagnon")
+                x, err = {}, str(e) or "pas de réponse"
+
+            def fini():
+                try:
+                    self.btn_extr.configure(state="normal")
+                    self.avance(None)
+                    if err:
+                        self.write(f"Extraction impossible : {err}. Rien n'a été enregistré.\n", "err")
+                        return
+                    log.info("Extraction du compagnon %s : %d canaux, %d contacts, pas lu : %s", x["nom"], len(x.get("canaux") or []),
+                             len(x.get("contacts") or []), ", ".join(x["manque"]) or "rien")
+                    self.write("✔ Enregistré dans « ", "ok")
+                    self.write("Modules extraits…", "lien")
+                    self.write(f" » : {len(x['reglages'])} réglages, {len(x.get('canaux') or [])} canaux, "
+                               f"{len(x.get('contacts') or [])} contacts"
+                               + (".\n" if "clé privée" in x["manque"] else ", clé privée.\n"), "ok")
+                    if x["manque"]:
+                        self.write(f"Pas lu cette fois : {', '.join(x['manque'])}. Une lecture précédente est gardée, sinon réessaie.\n", "warn")
+                except tk.TclError:              # fenêtre fermée entre-temps
+                    pass
+                if self.app.__dict__.get("extraits_win") is not None:
+                    self.app.extraits_win.refresh()
+            self.app.ui_queue.put(("call", {"fn": fini}))
+        self.app.worker.submit(seq())
+
+    def voir_extraits(self):
+        e = ExtraitsWindow.open(self.app)
+        mc = self.app.worker.mc
+        k = str(((mc.self_info or {}) if mc else {}).get("public_key") or "").lower()
+        if k and e.t.exists(k):
+            e.t.selection_set(k)
+            e.t.see(k)
 
     # ---------------------------------------------------------- configuration
     def config_model(self):
@@ -1368,6 +1448,10 @@ class MyNodeWindow:
         si = w.mc.self_info or {}
         txmax = si.get("max_tx_power")
         out, lines = [], []
+        tm = ("telemetry_mode_base", "telemetry_mode_loc", "telemetry_mode_env")
+
+        def oui_non(v):
+            return None if v is None else "oui" if v else "non"
         for c in cmds:
             m = re.match(r"tx\s+(-?\d+)\s*$", c)
             note = ""
@@ -1379,10 +1463,16 @@ class MyNodeWindow:
                    if all(isinstance(si.get(x), (int, float)) for x in ("radio_freq", "radio_bw", "radio_sf",
                                                                       "radio_cr")) else None,
                    "tx": str(si["tx_power"]) if si.get("tx_power") is not None else None,
-                   "region": w.default_scope or "aucune"}.get(k)
+                   "region": w.default_scope or "aucune",
+                   "partage": oui_non(si.get("adv_loc_policy")), "ajout-manuel": oui_non(si.get("manual_add_contacts")),
+                   "multiacks": str(si["multi_acks"]) if si.get("multi_acks") is not None else None,
+                   "acces-telemetrie": " ".join(str(si[x]) for x in tm) if all(si.get(x) is not None for x in tm) else None,
+                   }.get(k)
             if cur is not None:
                 new = c.split(None, 1)[1].strip() if len(c.split()) > 1 else ""
-                note += "   (déjà réglé)" if new == cur else f"   (actuel : {cur})"
+                note += "   (déjà réglé)" if new == cur.lstrip("#") else f"   (actuel : {cur})"
+                if k == "partage" and new == "oui" and cur == "non":
+                    note += "   ATTENTION : sa position sera visible sur le réseau"
             out.append(c)
             lines.append(c + note)
         rd, mhz = cmds_radio(out), si.get("radio_freq")
@@ -1399,9 +1489,10 @@ class MyNodeWindow:
                                    + "\n\n".join(parts) + warn, parent=self.win,
                                    icon="warning" if warn else "question", default="no" if warn else "yes"):
             return
-        if out:
+        if out and not label.startswith("Copie de "):     # une copie se choisit à chaque fois
             self.app.cfg["modele_config_compagnon"] = label
-        self.app.cfg["modele_canaux"] = canaux
+        if canaux not in canaux_copies():
+            self.app.cfg["modele_canaux"] = canaux
         if bil:                                    # choisis exprès : plus dans la liste des canaux refusés
             ajoutes = {c["name"] for c in bil["canaux"]}
             self.app.cfg["canaux_refuses"] = [n for n in self.app.cfg.get("canaux_refuses", []) if n not in ajoutes]
@@ -1419,7 +1510,8 @@ class MyNodeWindow:
                     r = f"Erreur : {e}"
                 res.append((c, r))
             if bil:
-                res += await installer_canaux(self.app, bil)
+                res += await installer_canaux(self.app, bil, lambda i, n: self.app.ui_queue.put(("call", {
+                    "fn": lambda: self.win.winfo_exists() and self.write(f"contacts : {i} / {n}\n")})))
             return res
 
         def end(f):
@@ -1612,19 +1704,19 @@ class MyNodeWindow:
             if k == "Nom":
                 nf = ttk.Frame(self.info_box)
                 nf.grid(row=r, column=col + 1, sticky="nw", padx=6, pady=1)
-                SelLabel(nf, text=v, wraplength=220).pack(side="left")
+                SelLabel(nf, text=v, wraplength=ech(220)).pack(side="left")
                 ttk.Button(nf, text="Renommer…", command=self.rename_dialog).pack(side="left", padx=(10, 0))
                 continue
             if bad and k in ("Région", "Hash des chemins"):   # en rouge : bouton -> Réglages > MeshCore
                 bf = ttk.Frame(self.info_box)
                 bf.grid(row=r, column=col + 1, sticky="nw", padx=6, pady=1)
-                SelLabel(bf, text=v, wraplength=220, foreground="#c00000", font=(UI_FONT, 9, "bold")).pack(side="left")
+                SelLabel(bf, text=v, wraplength=ech(220), foreground="#c00000", font=(UI_FONT, 9, "bold")).pack(side="left")
                 cb = ttk.Button(bf, text="Configurer…", command=self.open_meshcore_settings)
                 cb.pack(side="left", padx=(8, 0))
                 Tooltip(cb, "Valeur attendue : Réglages > MeshCore.\nLe bouton « "
                             + ("région" if k == "Région" else "hash") + " … » ci-dessous corrige le compagnon.")
                 continue
-            SelLabel(self.info_box, text=v, wraplength=300, foreground="#c00000" if bad else "black",
+            SelLabel(self.info_box, text=v, wraplength=ech(300), foreground="#c00000" if bad else "black",
                      font=(UI_FONT, 9, "bold" if bad else "normal")
                      ).grid(row=r, column=col + 1, sticky="nw", padx=6, pady=1)
         self.when.configure(text=f"lu à {datetime.datetime.now():%H:%M:%S}")
@@ -1735,7 +1827,7 @@ class MyNodeWindow:
         var = tk.StringVar(value=cur)
         cb = ttk.Combobox(f, textvariable=var, values=known, width=40)
         cb.grid(row=1, column=1, sticky="w", padx=6, pady=(8, 2))
-        ttk.Label(f, foreground="#777", wraplength=400, justify="left", text=(
+        ttk.Label(f, foreground="#777", wraplength=ech(400), justify="left", text=(
             "La liste contient les noms déjà utilisés par ce compagnon. Le nouveau nom est enregistré dans le "
             "compagnon et diffusé dans ses prochaines annonces ; le nom Bluetooth change au prochain "
             "redémarrage du compagnon.")).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 4))
