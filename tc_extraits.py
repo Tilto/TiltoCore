@@ -4,7 +4,7 @@ gardant l'identité et un maximum de réglages (les commandes de la console sont
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de tiltocore.pyw et des autres
 modules (tc_preparation, tc_firmware, tc_carte…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.3 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.4 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403

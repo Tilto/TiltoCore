@@ -6,7 +6,7 @@ BOOT + RESET), flashe, puis configure le module : il est prêt à l'emploi.
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) et des autres modules (tc_firmware, tc_repeteur…) y sont
 reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.3 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.4 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -910,8 +910,11 @@ class PrepareWindow:
         ttk.Label(f4, text="Nom du module").grid(row=r, column=0, sticky="w", pady=3)
         self.ent_name = ttk.Entry(f4, textvariable=self.name, width=34)
         self.ent_name.grid(row=r, column=1, sticky="w", padx=8)
-        ttk.Label(f4, text="norme : PAYS-CODE-NOM.tchs.be (ex. BE-JEM-TILTO.tchs.be)",
-                  foreground="#555").grid(row=r, column=2, columnspan=2, sticky="w")
+        nf = ttk.Frame(f4)
+        nf.grid(row=r, column=2, columnspan=2, sticky="w")
+        self.btn_nom = ttk.Button(nf, text="Générer…", command=self.generer_nom)
+        self.btn_nom.pack(side="left", padx=(0, 8))
+        ttk.Label(nf, text="ex. BE-JEM-TILTO.tchs.be", foreground="#555").pack(side="left")
         r += 1
         self.lbl_pwd = ttk.Label(f4, text="Mot de passe admin")
         self.lbl_pwd.grid(row=r, column=0, sticky="w", pady=3)
@@ -1251,6 +1254,16 @@ class PrepareWindow:
             return ""
         return (f"\n\nATTENTION : {src}, mais la configuration est en {c} MHz. Vérifie que la carte ET l'antenne "
                 f"sont faites pour le {c} MHz (c'est écrit sur la carte ou sur sa boîte).")
+
+    def radio_legale(self, cmds):
+        """Avertissement si le module se retrouve hors des règles radio du pays avec les champs du formulaire et ces
+        commandes ; "" sinon."""
+        champs = [self.radio[k].get().strip() for k in ("freq", "bw", "sf", "cr")]
+        try:
+            actuel = {"tx": float(self.det.get("tx"))}
+        except (TypeError, ValueError):
+            actuel = {}
+        return alerte_radio(self.app, (["radio " + " ".join(champs)] if all(champs) else []) + list(cmds), actuel)
 
     def conf_cmds(self):
         if getattr(self, "conf_override", None) is not None:
@@ -2357,27 +2370,6 @@ class PrepareWindow:
             raise RuntimeError("le module n'est pas revenu en USB après l'effacement")
         return new
 
-    def apply_config_cli(self, port, p):
-        """Mise à jour : applique seulement la configuration du modèle (et le modèle de région), puis redémarre."""
-        cmds = [f"time {int(time.time())}"] + p["conf_cmds"] + modele_cmds(p["model"], self.region)
-        return self.send_cli(port, cmds, None)
-
-    def config_cli(self, port, p, backup=None):
-        import serial
-        cmds = []
-        if backup:
-            cmds.append(f"set prv.key {backup['prive']}")
-            for k, v in backup["reglages"].items():
-                if k not in ("name", "radio"):          # nom et radio : ceux du formulaire (préremplis)
-                    cmds.append(f"set {k} {v}")
-        cmds += [f"set name {p['name']}", f"password {p['pwd']}", f"time {int(time.time())}"]
-        has_radio = any(re.match(r"set\s+radio\s", c) for c in p["conf_cmds"])
-        if all(p["radio"]) and not has_radio:
-            cmds.append("set radio {},{},{},{}".format(*p["radio"]))
-        cmds += p["conf_cmds"]
-        cmds += modele_cmds(p["model"], self.region)
-        return self.send_cli(port, cmds, backup)
-
     def send_cli(self, port, cmds, backup):
         import serial
         time.sleep(3)
@@ -2586,6 +2578,11 @@ class PrepareWindow:
             return None
         return parse_latlon(t) or False
 
+    def generer_nom(self):
+        """Générateur de nom selon le rôle choisi ; la commune proposée suit la position du champ, sinon celle du PC."""
+        NomWindow(self.app, self.win, "compagnon" if self.role_def()[2] == "companion" else "repeteur", self.name.get().strip()
+                  or self.det.get("nom") or "", self.name.set, self.pos_value() or ma_pos(self.app))
+
     def pc_pos(self):
         self.lbl_pos_src.configure(text="localisation du PC…")
         self.btn_pcpos.configure(state="disabled")
@@ -2709,7 +2706,7 @@ class PrepareWindow:
             if not p["pwd"] and not self.det_is_cli():
                 warn = ("\n\nATTENTION : aucun mot de passe admin indiqué ; un module neuf garde alors son mot de "
                         "passe par défaut.")
-            warn += self.bande_alerte()
+            warn += self.bande_alerte() + self.radio_legale(cmds)
             shown = [("password ••••" if c.startswith("password ") else c) for c in cmds]
             if not messagebox.askyesno("TiltoCore — configuration", f"Envoyer au module ({port}) ?\n\n"
                                        + "\n".join(shown) + "\n\nPuis redémarrage du module." + warn,
@@ -2719,8 +2716,9 @@ class PrepareWindow:
                                      f"« {name} », heure" + "".join(f"\n{c}" for c in p["conf_cmds"])
                                      + (f"\n\nCanaux et contacts « {self.canaux.get()} » (rien n'est effacé) :\n"
                                         + self.lbl_canaux.cget("text") if p["canaux"] else "")
-                                     + "\n\nContinuer ?" + self.bande_alerte(), parent=self.win,
-                                     icon="warning" if self.bande_alerte() else "question"):
+                                     + "\n\nContinuer ?" + self.bande_alerte() + self.radio_legale(p["conf_cmds"]),
+                                     parent=self.win, icon="warning" if self.bande_alerte()
+                                     or self.radio_legale(p["conf_cmds"]) else "question"):
             return
         self.busy = True
         self.update_ui()
@@ -2817,7 +2815,8 @@ class PrepareWindow:
                                    + (f"\n\nCanaux et contacts « {self.canaux.get()} » (rien n'est effacé) :\n"
                                       + bilan_texte(bil) if bil else "") + "\n\nContinuer ?" + self.bande_alerte(
                                            (self.app.worker.mc.self_info or {}).get("radio_freq")
-                                           if self.app.worker.mc else None), parent=self.win):
+                                           if self.app.worker.mc else None) + self.radio_legale(self.conf_cmds()),
+                                   parent=self.win):
             return
         wk = self.app.worker
         lines = [f"name {self.name.get().strip()}", "clock sync"]

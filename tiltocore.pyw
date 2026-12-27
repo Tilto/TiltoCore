@@ -147,12 +147,12 @@ LEGACY_FILES = ("voisins.json", "canaux_detectes.json", "radio.json", "noeuds_ti
 MODULE_INFO = {}                   # {"id", "nom", "cle"} du module dont les données sont chargées
 
 DEFAULT_CONFIG = {
-    "appareil": "Tilto-mobil",
+    "appareil": "",                # nom de la dernière liaison (rempli à la première connexion)
     "adresse": "",
     "tcp_actif": False,            # serveur de commandes TCP (désactivé par défaut)
     "demarrage_windows": False,    # reflet de la clé « Run » du registre (la vraie référence)
     "demarrage_reduit": True,      # au démarrage de Windows : directement près de l'horloge
-    "tcp_port": 868,
+    "tcp_port": 8868,              # au-dessus de 1024 : en dessous, Linux demande les droits administrateur
     "tcp_ecoute": "127.0.0.1",     # "0.0.0.0" pour accepter les autres PC du réseau
     "tcp_motdepasse": "",          # si non vide : commande AUTH obligatoire
     "tri_envoi": True,             # True = tri par heure d'envoi, False = heure de réception
@@ -196,13 +196,13 @@ DEFAULT_CONFIG = {
     "cles_carte": True,            # clés manquantes cherchées sur la carte publique MeshCore (tous les 3 jours)
     "cles_carte_dernier": "",      # résultat de la dernière recherche
     "cles_carte_date": "",         # date de la dernière recherche (AAAA-MM-JJ HH:MM:SS)
-    "carte_publier": True,         # publie mes modules sur la carte publique MeshCore (1×/jour)
+    "carte_publier": False,        # publie mes modules sur la carte publique MeshCore (1×/jour)
     "carte_publier_dernier": "",
     "carte_publier_date": "",
     "mes_repeteurs": {},           # répéteurs où je me suis connecté en admin : {clé: nom} (publiés sur la carte)
 }
 PUBLIC_KEY = "8b3387e9c5cdea6ac9e5edbaa115cd72"
-VERSION = "1.12.3"
+VERSION = "1.12.4"
 LICENCE = "Creative Commons BY-NC-SA 4.0"
 LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.fr"
 AUTEUR = "Tilto / Pascal Duc"
@@ -283,9 +283,10 @@ def load_config():
             saved["tcp_actif"] = bool(saved.get("tcp_port", 0))
             if not saved.get("tcp_port"):
                 saved.pop("tcp_port", None)
-        if "carte_publier_ok" not in saved:      # nouveau défaut : publication sur la carte cochée
-            saved["carte_publier"] = True
-            saved["carte_publier_ok"] = True
+        if saved.get("tcp_port") == 868 and not saved.get("tcp_actif"):      # ancien port par défaut, pas utilisé
+            saved["tcp_port"] = DEFAULT_CONFIG["tcp_port"]
+        if saved.get("appareil") == "Tilto-mobil" and not saved.get("adresse"):      # ancien nom par défaut
+            saved["appareil"] = ""
         en_clair = any(v and not str(v).startswith(tc_commun.BROUILLE_PREFIXE)
                        for v in (saved.get("tcp_motdepasse"), (saved.get("observateur") or {}).get("motdepasse")))
         saved = secrets_fichier(saved, tc_commun.debrouiller)      # mots de passe brouillés dans le fichier
@@ -451,10 +452,6 @@ PV_STATUS = {"envoi": "⏳ envoi…", "recu": "✓ reçu", "sans_accuse": "✗ p
 def chan_key(c):
     """Clé stable d'un canal (= nom du fichier d historique, sans extension)."""
     return safe_filename(c["name"] or f"canal{c['idx']}")
-
-
-def _clean(t):
-    return str(t).replace("\t", " ").replace("\r", " ").replace("\n", " ")
 
 
 URL_RE = re.compile(r'(?:https?://|www\.)[^\s<>"\']+', re.I)
@@ -2741,7 +2738,7 @@ class MeshWorker:
         else:
             ct = {"public_key": key, "type": int(info.get("type") or 1), "flags": 0, "out_path_len": -1,
                   "out_path": "", "out_path_hash_mode": 0, "adv_name": (info.get("name") or key[:8])[:31],
-                  "last_advert": int(time.time()), "adv_lat": float(info.get("lat") or 0), "adv_lon": float(info.get("lon") or 0)}
+                  "last_advert": int(time.time()), "adv_lat": 0.0, "adv_lon": 0.0}
             r = await asyncio.wait_for(mc.commands.add_contact(ct), timeout=10)
             if r is None or r.type == EventType.ERROR:
                 raise RuntimeError("le compagnon refuse d'ajouter ce contact (liste pleine ?)")
@@ -4350,7 +4347,7 @@ class App:
         return "(clique sur Rechercher…)"
 
     def update_count(self):
-        n = len(self.msg_var.get().encode("utf-8"))
+        n = len(self.msg_var.get().encode("utf-8", "replace"))       # Windows donne un emoji en deux moitiés
         self.count_var.set(f"{n}/140")
 
     def chan(self, idx):
@@ -5383,71 +5380,6 @@ class App:
         ttk.Button(bf, text="Fermer", command=w.destroy).pack(side="right")
         ttk.Button(bf, text="Consulter", command=go).pack(side="right", padx=4)
 
-    def choose_device(self, found):
-        if not self.worker.want:
-            self.btn_scan.configure(state="normal")
-            self.btn_connect.configure(state="normal")
-        if found is None:          # recherche impossible : le message d'erreur est déjà affiché
-            return
-        likely = [f for f in found if f.get("type", "meshcore") != "autre"]
-        if not found:
-            messagebox.showwarning("TiltoCore",
-                                   "Aucun appareil Bluetooth trouvé.\n\n"
-                                   "- Vérifie que le compagnon est allumé et proche du PC.\n"
-                                   "- Déconnecte-le du téléphone (coupe le Bluetooth du téléphone) : "
-                                   "un compagnon déjà connecté n'est plus visible.\n"
-                                   "- Vérifie que le Bluetooth du PC est activé.")
-            return
-        win = tk.Toplevel(self.root)
-        win.title("Choisir le compagnon")
-        win.transient(self.root)
-        win.grab_set()
-        head = ttk.Label(win, padding=6, justify="left", wraplength=520)
-        head.pack(anchor="w")
-        lb = tk.Listbox(win, width=72, height=10, font=(UI_FONT, 10))
-        lb.pack(fill="both", expand=True, padx=6)
-        show_all = tk.BooleanVar(value=not likely)
-        shown = []
-        tags = {"meshcore": "", "uart": "  (service MeshCore)", "puce": "  (nom de puce : MeshCore ?)",
-                "autre": ""}
-
-        def fill(*_):
-            lst = found if show_all.get() else likely
-            shown[:] = sorted(lst, key=lambda x: (x.get("type") == "autre", -(x["rssi"] or -999)))
-            lb.delete(0, "end")
-            for f in shown:
-                lb.insert("end", f"{f['nom'] or '(sans nom)'}{tags.get(f.get('type'), '')}   "
-                                 f"[{f['adresse']}]   signal {f['rssi']} dBm")
-                if f.get("type") == "autre":
-                    lb.itemconfig("end", foreground="#888888")
-            if shown:
-                lb.selection_set(0)
-            head.configure(text=("Compagnons MeshCore possibles :" if likely and not show_all.get() else
-                                 "Aucun appareil nommé « MeshCore » : un compagnon dont le nom Bluetooth n'a pas "
-                                 "été réglé peut s'afficher sous un autre nom (souvent « ESP32 »). Choisis-le "
-                                 "dans la liste ; si ce n'est pas un compagnon MeshCore, la connexion échouera "
-                                 "simplement." if not likely else
-                                 "Tous les appareils Bluetooth à portée (en gris : sans lien apparent avec "
-                                 "MeshCore) :"))
-        ttk.Checkbutton(win, text="Afficher tous les appareils Bluetooth", variable=show_all,
-                        command=fill).pack(anchor="w", padx=6, pady=(4, 0))
-        fill()
-
-        def ok(*_):
-            sel = lb.curselection()
-            if sel:
-                f = shown[sel[0]]
-                self.cfg["appareil"] = f["nom"] or f["adresse"]
-                self.cfg["adresse"] = f["adresse"]
-                save_config(self.cfg)
-                self.dev_var.set(self.device_label())
-            win.destroy()
-            if sel:
-                self.on_connect()
-
-        lb.bind("<Double-Button-1>", ok)
-        ttk.Button(win, text="Connecter", command=ok).pack(pady=6)
-
     def on_connect(self):
         target = self.cfg.get("adresse")
         if not target:
@@ -5515,9 +5447,6 @@ class App:
         finally:
             self.menu.grab_release()
 
-    def install_detected(self, e):
-        self.install_channel(e["name"])
-
     def install_channel(self, name, secret_hex=None, region=None):
         """Installe un canal sur le module (nom #…, ou nom + clé d'un lien de partage)."""
         if not self.connected:
@@ -5551,23 +5480,6 @@ class App:
         else:
             self.worker.submit(self.worker.add_channel(name, slot))
         return True
-
-    def identify(self, e):
-        name = simpledialog.askstring("Identifier le canal",
-                                      f"{e['name']} : nom supposé du canal (ex. #namur) ?\n"
-                                      "TiltoCore vérifie s'il correspond aux messages reçus.",
-                                      parent=self.root)
-        if not name:
-            return
-        if self.worker.scan.try_name(e["det"], name):
-            n = name if name.startswith("#") else "#" + name
-            messagebox.showinfo("TiltoCore", f"Trouvé : c'est bien {n}. Ses messages sont maintenant lisibles.")
-            self.cur = "det:" + n
-            self.redraw_list()
-            self.show_channel(self.cur)
-        else:
-            messagebox.showinfo("TiltoCore", "Ce n'est pas ce nom-là (ou c'est un canal privé, "
-                                             "qu'on ne peut installer qu'avec son lien).")
 
     def ignore(self, e):
         """Retire le canal détecté de la liste sans rien mémoriser."""
@@ -5609,13 +5521,13 @@ class App:
         self.pending_select = e["key"]
         self.worker.submit(self.worker.add_channel(e["name"], slot))
 
-    def suppr_contact(self, cle, name, parent=None, fini=None):
+    def suppr_contact(self, cle, name):
         """Supprime un contact du compagnon, après confirmation ; sa conversation est archivée et fermée."""
         e = self.entry(pv_key(cle))
         if not messagebox.askyesno("TiltoCore", f"Supprimer {name} des contacts de ton compagnon ?\n\n"
                                    + ("Sa conversation sera fermée (historique gardé dans historique\\archive).\n\n" if e else "")
                                    + "S'il est à portée, il peut revenir tout seul à sa prochaine annonce.",
-                                   parent=parent or self.root):
+                                   parent=self.root):
             return
         fut = self.worker.submit(self.worker.remove_contact(cle))
 
@@ -5633,8 +5545,6 @@ class App:
                 self.status_var.set(f"Contact {name} supprimé du compagnon")
                 if e:
                     self.forget(e, demander=False)
-                if fini:
-                    fini()
             self.ui_queue.put(("call", {"fn": show}))
         fut.add_done_callback(done)
 
@@ -6269,7 +6179,7 @@ class App:
         """(Re)démarre le serveur TCP selon les réglages (arrêté si la case est décochée)."""
         c = self.cfg
         self.worker.submit(self.worker.start_tcp(c.get("tcp_ecoute", "127.0.0.1"),
-                                                 c.get("tcp_port", 868) if c.get("tcp_actif") else 0,
+                                                 c.get("tcp_port", DEFAULT_CONFIG["tcp_port"]) if c.get("tcp_actif") else 0,
                                                  c.get("tcp_motdepasse", "")))
 
     def ask_close(self):

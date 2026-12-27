@@ -157,6 +157,13 @@ clés privées), `tc_firmware.py` (mise à jour firmware, DFU), `tc_localites.py
 (assistant « Préparer un module »), `tc_extraits.py` (configurations extraites, changement de firmware).
 Chaque fichier indique dans son en-tête la version de TiltoCore dont il fait partie.
 
+## Données utilisées
+
+Localités (`localites.json.gz`) : UN/LOCODE, © UNECE (Nations unies), d'après
+[datasets/un-locode](https://github.com/datasets/un-locode). Belgique, Pays-Bas, Luxembourg, France et régions
+voisines d'Allemagne, avec deux corrections (BE-SER = Seraing, BE-JEM = Jemeppe-sur-Meuse). Ni TiltoCore ni ce
+projet ne sont affiliés à l'UNECE.
+
 ## Licence
 
 [CC BY-NC-SA 4.0](LICENCE.txt) — usage non commercial, partage dans les mêmes conditions,

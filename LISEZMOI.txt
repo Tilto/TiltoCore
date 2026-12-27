@@ -1,5 +1,16 @@
-TiltoCore 1.12.3 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.12.4 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
 Site du projet : https://wiki.liegehacker.space/books/developpements/page/client-meshcore-tiltocore
+
+NOUVEAUTES 1.12.4 : Generateur de nom (Outils, "Preparer un module", configuration d'un repeteur,
+  "Renommer..." du compagnon) selon la regle https://tchiniss.net/nommage.html : pays, commune
+  cherchee par son nom ou d'apres la position, partie libre, .tchs.be en option ; l'ancien nom est
+  relu, la longueur controlee. Localites : toute la France (UN/LOCODE), Seraing = BE-SER.
+  Avertissement avant d'envoyer un reglage radio non autorise en Belgique ou en France (voir
+  "REGLES RADIO"). Publication sur la carte MeshCore decochee par defaut : "Publier maintenant"
+  la coche. Serveur TCP : port 8868 par defaut (868 demande les droits root sous Linux) ; un
+  serveur deja active garde son port. Plus de nom de compagnon par defaut. Fiches : boutons
+  d'ajout et de suppression de contacts du compagnon retires (clic droit sur une conversation
+  privee > "Supprimer le contact du compagnon..." reste).
 
 NOUVEAUTES 1.12.3 : Repeteurs : passer du firmware MeshCore officiel a ZephCore, ou l'inverse,
   en USB ("Preparer un module") : TiltoCore lit la cle et la configuration, les enregistre,
@@ -351,8 +362,9 @@ AFFICHAGE
   Si localites.json.gz ou noms_canaux.json manque, TiltoCore le reprend tout seul sur
   GitHub (depot de TiltoCore) ; sans Internet, noms_canaux.json est recree avec la liste
   par defaut.
-  Table des localites dans localites.json.gz (UN/LOCODE de l'ONU : Belgique, Pays-Bas,
-  Luxembourg et regions voisines de France et d'Allemagne). Le pays n'est indique que s'il
+  Table des localites dans localites.json.gz : Belgique, Pays-Bas, Luxembourg, France et
+  regions voisines d'Allemagne. Source : UN/LOCODE, (c) UNECE (ONU), d'apres
+  https://github.com/datasets/un-locode (data/code-list.csv). Le pays n'est indique que s'il
   differe du tien. Corrections faites dans la table : BE-SER = Seraing (ZER dans la
   liste de l'ONU, faute de frappe), BE-JEM = Jemeppe-sur-Meuse (BE-JME = Jemappes).
   Si le nom et la position ne concordent pas (code local), un avertissement s'affiche :
@@ -378,8 +390,9 @@ AFFICHAGE
   to the Map » de l'appli mobile, TiltoCore envoie a map.meshcore.io l'annonce signee de ce
   compagnon et de "mes repeteurs" (ceux ou tu t'es connecte en administrateur, liste
   modifiable), avec les reglages radio ; la demande est signee par le module (sa cle
-  privee ne quitte jamais le module). Case a cocher (cochee par defaut ; la position
-  devient publique), 1 fois par jour, bouton "Publier maintenant", resultat par module.
+  privee ne quitte jamais le module). Case a cocher (decochee par defaut ; la position
+  devient publique), 1 fois par jour. Bouton "Publier maintenant" : publie tout de suite et coche
+  la case. Resultat par module.
   Le lien map.meshcore.io ouvre la carte dans le navigateur. "Derniere publication" : une
   ligne par module ; le nom de chaque module accepte est un lien vers sa fiche sur la carte
   (https://map.meshcore.io/?public_key=<cle publique>), les refus sont en rouge. Apres un renommage d'un
@@ -1102,8 +1115,8 @@ MON COMPAGNON (bouton "Mon compagnon...")
 - Bouton "Renommer..." a cote du nom : change le vrai nom du compagnon connecte (diffuse
   dans ses annonces ; le nom Bluetooth change au prochain redemarrage du module). La liste
   propose les noms deja utilises par ce module (memorises dans son module.json,
-  reglage "noms_utilises"). Lien "generateur de nom (tchiniss.net)" :
-  https://tchiniss.net/nommage.html propose un nom selon la regle du reseau.
+  reglage "noms_utilises"). Bouton "Generer un nom..." : propose un nom selon la regle du
+  reseau (https://tchiniss.net/nommage.html), avec ou sans pays pour un compagnon.
 - Position : cliquable (carte OpenStreetMap dans le navigateur) ; a cote, "Carte MeshCore" ouvre la
   fiche du module sur la carte MeshCore (https://map.meshcore.io/?public_key=<cle>). Le meme
   lien "Carte MeshCore" figure sur la ligne Position des fiches d'info des autres noeuds
@@ -1142,12 +1155,20 @@ MON COMPAGNON (bouton "Mon compagnon...")
   Toute autre commande est transmise telle quelle a la console du firmware, si le
   firmware en a une (sinon : message "commande inconnue").
 
-SERVEUR DE COMMANDES TCP (port 868)
+REGLES RADIO (Belgique et France)
+  Avant d'envoyer une frequence, une puissance ou un temps d'emission hors des bandes sans
+  licence, TiltoCore previent (compagnon, repeteur, "Preparer un module") ; on peut continuer.
+  Le pays est celui de "Region du programme" (Reglages > MeshCore) ; rien pour les autres pays.
+  Limites principales : 869,4 a 869,65 MHz = 27 dBm (500 mW), 10 % du temps ; 433,05 a
+  434,79 MHz = 10 dBm (10 mW), 10 %. TiltoCore compare la puissance reglee sur l'emetteur ;
+  la loi compte la puissance rayonnee, donc une antenne a fort gain reduit la marge.
+
+SERVEUR DE COMMANDES TCP (port 8868)
 Reglages dans config.json (appli fermee) :
   Reglages > Serveur TCP : case "Activer le serveur de commandes TCP" (decochee par
   defaut a l'installation), applique des l'enregistrement, sans redemarrer.
   "tcp_actif": false         true = serveur lance
-  "tcp_port": 868
+  "tcp_port": 8868           (868 jusqu'a la version 1.12.3 ; garde si le serveur etait active)
   "tcp_ecoute": "127.0.0.1"  seulement ce PC ; "0.0.0.0" = aussi les autres PC du reseau
   "tcp_motdepasse": ""       si rempli, il faut envoyer AUTH motdepasse
 
@@ -1179,7 +1200,7 @@ TEST RAPIDE AVEC TELNET
      dism /online /Enable-Feature /FeatureName:TelnetClient
    (ou Windows+R > optionalfeatures > cocher "Client Telnet" > OK)
 2. TiltoCore etant lance, ouvrir un cmd normal et taper :
-     telnet 127.0.0.1 868
+     telnet 127.0.0.1 8868
    Reponse attendue : +OK TiltoCore pret
 3. Taper par ex. HELP, CHANNELS, CHAN #liege, LAST, puis QUIT pour sortir.
    (Telnet n'affiche pas toujours ce qu'on tape : taper a l'aveugle puis Entree.)

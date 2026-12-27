@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.3 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.4 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -410,6 +410,10 @@ class RepeaterAdminWindow:
         self.new_name.insert(0, self.name)
         self.new_name.bind("<Return>", lambda e: self.rename())
         self.new_name.bind("<KeyRelease>", lambda e: self.show_lieu())
+        b = ttk.Button(npf, text="Générer…", command=self.generer_nom)
+        b.pack(side="left", padx=(0, 4))
+        self.need_admin.append(b)
+        Tooltip(b, "Propose un nom selon la règle du réseau (tchiniss.net) et le met dans le champ.")
         self.btn_rename = ttk.Button(npf, text="Renommer", command=self.rename)
         self.btn_rename.pack(side="left")
         b = ttk.Button(npf, text="Lire", command=lambda: self.run("get name"))
@@ -716,6 +720,8 @@ class RepeaterAdminWindow:
         if not self.app.connected:
             self.not_connected()
             return
+        if not self.radio_permise([line]):
+            return
         if not self.history or self.history[-1] != line:
             self.history.append(line)
         self.hpos = len(self.history)
@@ -1011,6 +1017,18 @@ class RepeaterAdminWindow:
         except (tk.TclError, AttributeError):
             pass
 
+    def generer_nom(self):
+        def mettre(nom):
+            try:
+                self.new_name.delete(0, "end")
+                self.new_name.insert(0, nom)
+                self.show_lieu()
+            except tk.TclError:                  # fenêtre fermée entre-temps
+                pass
+        nd = self.app.worker.nb.snapshot()[0].get(self.key) or {}
+        pos = (nd["lat"], nd["lon"]) if nd.get("lat") and nd.get("lon") else ma_pos(self.app)
+        NomWindow(self.app, self.win, "repeteur", self.new_name.get().strip(), mettre, pos)
+
     def show_lieu(self):
         """Sous le nom tapé : localité d'après la norme PAYS-CODE-… (aide au choix du code)."""
         try:
@@ -1133,7 +1151,7 @@ class RepeaterAdminWindow:
             msg = (f"Appliquer « {label} » à {self.name} ?\n\n" + "\n".join(cmds)
                    + (f"\n\n+ modèle de région « {region} » ({len(rcmds)} commandes)" if rcmds else "")
                    + "\n\nLes commandes passent par la radio, une à la fois : compte quelques minutes au plus.")
-            warn = self.radio_differs(radio) if radio else ""
+            warn = (self.radio_differs(radio) if radio else "") + alerte_radio(self.app, cmds, radio_compagnon(self.app, False))
             if not messagebox.askyesno("TiltoCore — modèle de configuration", msg + warn, parent=self.win,
                                        icon="warning" if warn else "question",
                                        default="no" if warn else "yes"):
@@ -1150,7 +1168,7 @@ class RepeaterAdminWindow:
                 if radio and radio not in bad:
                     self.write("Les réglages radio ne prennent effet qu'au redémarrage du répéteur (bouton "
                                "« Redémarrer »).\n", "info")
-            self.run_sequence(todo, title=f"configuration « {label} »", on_end=end)
+            self.run_sequence(todo, title=f"configuration « {label} »", on_end=end, verifie=False)
         # ce répéteur est joint par la radio du compagnon : il est donc dans la même bande que lui
         mc = self.app.worker.mc
         bande = bande_freq(((mc.self_info or {}) if mc else {}).get("radio_freq"))
@@ -1265,11 +1283,19 @@ class RepeaterAdminWindow:
         w.submit(seq())
         log.info("Annonces 0 saut puis flood demandées au répéteur %s", self.name)
 
-    def run_sequence(self, cmds, title="modèle de région", on_end=None):
+    def radio_permise(self, cmds):
+        """Demande confirmation si ces commandes mettent la radio hors des règles du pays. Vrai si on peut envoyer."""
+        al = alerte_radio(self.app, cmds, radio_compagnon(self.app, False))
+        return not al or messagebox.askyesno("TiltoCore", f"Envoyer quand même à {self.name} ?" + al, parent=self.win,
+                                             icon="warning", default="no")
+
+    def run_sequence(self, cmds, title="modèle de région", on_end=None, verifie=True):
         """Envoie plusieurs commandes l'une après l'autre (attend chaque réponse) ; à la fin, on_end(liste des
         commandes refusées ou sans réponse)."""
         if not self.app.connected:
             self.not_connected()
+            return
+        if verifie and not self.radio_permise(cmds):
             return
         self.write(f"> {title} ({len(cmds)} commandes)\n", "cmd")
         w = self.app.worker
@@ -1451,11 +1477,6 @@ def region_model_dialog(app, parent, wkey, reg, select, default_cmds, on_apply, 
     d.esc_dirty = lambda: text_cmds() != st.get("shown")
     d.grab_set()
     d.focus_force()                            # sinon le clavier (Échap…) reste dans la fenêtre d'avant
-
-
-MODELES_INFO = ("Modèles de régions proposés par TiltoCore (configuration d'un répéteur > Modèle de région). "
-                "Ce fichier est remplacé par la version du dépôt GitHub : tes modèles à toi vont dans "
-                "modeles_region_perso.json. {region} = région attendue des réglages.")
 
 
 def _lire_modeles(path):

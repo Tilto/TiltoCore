@@ -3,7 +3,7 @@ et de régions (listes communes GitHub), journal des paquets radio (radio.json).
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.3 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.4 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -417,23 +417,6 @@ class ChannelScanner:
         self.save()
         return True
 
-    def try_name(self, det_id, name):
-        """Vérifie si « name » est le nom d'un canal inconnu ; l'identifie si oui."""
-        name = name.strip()
-        if not name.startswith("#"):
-            name = "#" + name
-        k, h = self.key_of(name)
-        with self.lock:
-            d = self.det.get(det_id)
-            if not d or d.get("nom") or d["hash"] != h:
-                return False
-            if not any(self.mac_ok(k, mac, cr) for mac, cr in d.get("paquets", [])):
-                return False
-            self.add_candidate(name)
-            self._identify(det_id, name, k)
-        self.save(force=True)
-        return True
-
     def _identify(self, det_id, name, key):
         """Transforme un canal inconnu en canal identifié (messages déchiffrés)."""
         d = self.det.pop(det_id)
@@ -765,13 +748,68 @@ def region_texte(nom):
     return f"{nom} — {d}" if d else nom
 
 
-def region_chemin(nom):
-    """Liaisons d'une région, de la plus large à elle-même : ch-fr -> ["*", "eu", "ch", "ch-fr"]."""
-    load_region_names()
-    par, out = _regions_cache["parents"], [str(nom).strip().lstrip("#").lower()]
-    while out[0] != "*" and par.get(out[0]) and par[out[0]] not in out:      # une boucle dans le fichier s'arrête
-        out.insert(0, par[out[0]])
+# Bandes sans licence en Belgique et en France pour ce type d'appareil : (de, à) en MHz, puissance max en dBm, temps
+# d'émission max en %. Sources : IBPT, spécifications d'interface radio B01-15, B01-19 à B01-23 et B01-26 ; ANFR, tableau des
+# dispositifs à courte portée (décision 2006/771/CE modifiée, commune aux deux pays).
+BANDES_LIBRES = (
+    (433.05, 434.79, 10, 10), (863.0, 865.0, 14, 0.1), (865.0, 868.0, 14, 1), (868.0, 868.6, 14, 1),
+    (868.7, 869.2, 14, 0.1), (869.4, 869.65, 27, 10), (869.7, 870.0, 14, 1))
+REGLES_RADIO = {"BE": ("en Belgique", "IBPT"), "FR": ("en France", "ANFR")}      # autres pays : pas d'avertissement
+
+
+def _nb(x):
+    return f"{x:g}".replace(".", ",")
+
+
+def defauts_radio(app, r):
+    """Réglages radio hors des règles du pays (Région du programme) : liste de textes, vide si rien à signaler.
+    r : {"freq" (MHz), "bw" (kHz), "tx" (dBm réglés sur l'émetteur), "duty" (%)}, ce qui est inconnu étant absent."""
+    f, bw = r.get("freq"), r.get("bw") or 0
+    if not f or f >= 1000 or nom_pays_defaut(app) not in REGLES_RADIO:
+        return []
+    b = next((b for b in BANDES_LIBRES if b[0] - 1e-6 <= f - bw / 2000 and f + bw / 2000 <= b[1] + 1e-6), None)
+    if b is None:
+        return [f"{_nb(f)} MHz avec {_nb(bw)} kHz de largeur sort des bandes sans licence. MeshCore utilise ici 869,4 à "
+                "869,65 MHz (ex. 869,618) ou 433,05 à 434,79 MHz (ex. 433,65)."]
+    out, ou = [], f"entre {_nb(b[0])} et {_nb(b[1])} MHz"
+    if r.get("tx") is not None and r["tx"] > b[2]:
+        mw = 500 if b[2] == 27 else round(10 ** (b[2] / 10))
+        out.append(f"{_nb(r['tx'])} dBm réglés : le maximum est {b[2]} dBm ({mw} mW) {ou}.")
+    if r.get("duty") is not None and r["duty"] > b[3] + 0.05:
+        out.append(f"{_nb(round(r['duty'], 1))} % du temps d'émission : le maximum est {_nb(b[3])} % {ou}.")
     return out
+
+
+def radio_compagnon(app, tx=True):
+    """Réglages radio du compagnon connecté, pour defauts_radio et alerte_radio."""
+    si = (app.worker.mc.self_info or {}) if app.worker.mc else {}
+    r = {"freq": si.get("radio_freq"), "bw": si.get("radio_bw"), "tx": si.get("tx_power") if tx else None}
+    return {k: v for k, v in r.items() if isinstance(v, (int, float)) and v}
+
+
+def alerte_radio(app, cmds, actuel=None):
+    """Avertissement à ajouter à une confirmation si ces commandes (compagnon ou répéteur) mettent la radio hors des règles
+    du pays, sinon "". actuel : réglages déjà en place, complétés par ceux des commandes."""
+    r, vu = dict(actuel or {}), False
+    for c in cmds or []:
+        c = str(c).strip()
+        for rx, champs in ((r"(?:set\s+|temp)?radio\s+([\d.]+)[,\s]+([\d.]+)[,\s]+\d+[,\s]+\d+", ("freq", "bw")),
+                           (r"set\s+freq\s+([\d.]+)", ("freq",)), (r"(?:set\s+)?tx\s+(-?[\d.]+)\s*$", ("tx",)),
+                           (r"set\s+dutycycle\s+([\d.]+)", ("duty",)), (r"set\s+af\s+([\d.]+)", ("af",))):
+            m = re.match(rx, c, re.I)
+            if m:
+                try:
+                    r.update(zip(champs, map(float, m.groups())))
+                    vu = True
+                except ValueError:
+                    pass
+    if "af" in r:                                # facteur d'attente : 9 = 10 % du temps d'émission
+        r["duty"] = 100 / (1 + r.pop("af"))
+    d = defauts_radio(app, r) if vu else []
+    if not d:
+        return ""
+    ou, qui = REGLES_RADIO[nom_pays_defaut(app)]
+    return f"\n\nATTENTION, réglage radio non autorisé {ou} (règles de l'{qui}) :\n- " + "\n- ".join(d)
 
 
 def add_region_bloc(bloc, vals):

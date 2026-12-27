@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.3 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.4 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -23,6 +23,9 @@ class ToolsWindow:
         ("Module", "Modules extraits…",
          "Clé, nom, firmware et réglages des répéteurs lus en USB ou par la radio, gardés sur ce PC pour les "
          "remettre dans un module.", lambda app: ExtraitsWindow.open(app)),
+        ("Réseau", "Générateur de nom…",
+         "Nom de répéteur ou de compagnon selon la règle du réseau (pays-commune-libre, .tchs.be en option), avec la "
+         "recherche de la commune et le contrôle de la longueur.", lambda app: NomWindow(app, pos=ma_pos(app))),
     ]
 
     def __init__(self, app):

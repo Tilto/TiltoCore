@@ -2,13 +2,14 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.3 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.4 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
 
 
 PAGE_URL = "https://wiki.liegehacker.space/books/developpements/page/client-meshcore-tiltocore"
+LOCODE_URL = "https://github.com/datasets/un-locode"      # source de localites.json.gz
 
 
 class SettingsWindow:
@@ -151,7 +152,7 @@ class SettingsWindow:
         tcp_cb.grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 6))
         tcp_w = [spin(f, "tcp_port", 1, 65535, 7), combo(f, "tcp_ecoute", ["127.0.0.1", "0.0.0.0"], 12),
                  entry(f, "tcp_motdepasse", 18)]
-        row(f, 1, "Port", tcp_w[0], "868 par défaut")
+        row(f, 1, "Port", tcp_w[0], f"{DEFAULT_CONFIG['tcp_port']} par défaut")
         row(f, 2, "Écoute", tcp_w[1], "0.0.0.0 = aussi les autres PC du réseau")
         row(f, 3, "Mot de passe", tcp_w[2], "vide = pas d'AUTH ; brouillé dans config.json")
 
@@ -378,13 +379,21 @@ class SettingsWindow:
         pub_lbl = ttk.Frame(fm)
         pub_lbl.grid(row=3, column=1, sticky="w", padx=6)
         app.render_publish(pub_lbl, app.cfg)
-        ttk.Button(fm, text="Publier maintenant", command=lambda: app.map_publish_now(pub_lbl)).grid(
+
+        def publier():
+            """Publie tout de suite, et active la publication quotidienne."""
+            self.v["carte_publier"].set(True)
+            app.cfg["carte_publier"] = True
+            save_config(app.cfg)
+            self.saved[("v", "carte_publier")] = "True"        # déjà enregistré : rien à confirmer en fermant
+            app.map_publish_now(pub_lbl)
+        ttk.Button(fm, text="Publier maintenant", command=publier).grid(
             row=4, column=0, sticky="w", pady=(6, 2))
         ttk.Label(fm, foreground="#777", wraplength=600, justify="left", text=(
             "Comme « Add me to the Map » de l'appli mobile : l'annonce signée de chaque module (nom, type, "
             "position, clé publique) est envoyée avec les réglages radio, la demande étant signée par ce compagnon. "
             "« Mes répéteurs » = ceux où tu t'es connecté en administrateur. La position de tes modules devient "
-            "publique : vérifie-la (décoche pour ne rien publier).")).grid(row=5, column=0, columnspan=2, sticky="w")
+            "publique : vérifie-la avant. « Publier maintenant » coche aussi la case ; décoche-la pour arrêter.")).grid(row=5, column=0, columnspan=2, sticky="w")
         # 4. composants techniques (information seulement) — onglet Mises à jour
         f = fmaj
         fl = ttk.LabelFrame(f, text="  Composants techniques : Python et librairies (avancé)  ", padding=10)
@@ -437,6 +446,13 @@ class SettingsWindow:
                        font=(UI_FONT, 9, "underline"))
         doc.grid(row=5, column=1, sticky="w", padx=6, pady=(4, 0))
         doc.bind("<Button-1>", lambda e: self.open_doc())
+        ttk.Label(info, text="Localités :", foreground="#555").grid(row=6, column=0, sticky="w")
+        lc = ttk.Frame(info)
+        lc.grid(row=6, column=1, sticky="w", padx=6)
+        ttk.Label(lc, text="UN/LOCODE, © UNECE (ONU), d'après").pack(side="left")
+        ll = tk.Label(lc, text=LOCODE_URL, fg="#0645ad", cursor="hand2", font=(UI_FONT, 9, "underline"))
+        ll.pack(side="left", padx=(4, 0))
+        ll.bind("<Button-1>", lambda e: app.open_url(LOCODE_URL))
         ttk.Label(f, foreground="#666", justify="left", text=(
             "Tu peux partager et adapter ce programme, en citant l'auteur, sans usage\n"
             "commercial, et en diffusant tes modifications sous la même licence.")).grid(

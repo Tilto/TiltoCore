@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.3 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.4 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -413,26 +413,6 @@ class NodeInfoWindow:
             fix.pack(side="left", padx=(8, 0), anchor="n")
             fix.bind("<Button-1>", lambda e, k=dn[0]: self.fix_lieu(app, k, dn[1] or ""))
 
-    def ajouter_contact(self, app, info):
-        """Ajoute ce nœud aux contacts du compagnon connecté."""
-        self.btn_ct.configure(state="disabled")
-        self.lbl_ct.configure(text="ajout…", foreground="#777")
-
-        def done(fu):
-            try:
-                txt, err = fu.result(), None
-            except Exception as e:
-                txt, err = "", str(e) or "pas de réponse du compagnon"
-
-            def show():
-                try:
-                    self.lbl_ct.configure(text=f"✖ {err}" if err else f"✔ {txt}", foreground="#c00000" if err else "#1a7f37")
-                    self.btn_ct.configure(state="normal" if err else "disabled")
-                except tk.TclError:              # fiche fermée entre-temps
-                    pass
-            app.ui_queue.put(("call", {"fn": show}))
-        app.worker.submit(app.worker.add_contact_link(info)).add_done_callback(done)
-
     def priv_ui(self, key):
         ent = priv_keys_load().get(key.lower())
         has = ent is not None
@@ -817,23 +797,6 @@ class NodeInfoWindow:
                 bb = ttk.Button(cbf, text="Message privé…", command=lambda: app.open_private(key, name))
                 bb.pack(side="left", padx=(6, 0))
                 Tooltip(bb, "Ouvre une conversation privée (chiffrée) avec ce nœud.")
-        if key and not is_mine and app.connected and app.worker.contact_connu(key):
-            cf = ttk.Frame(left)
-            cf.grid(row=r + 4, column=1, sticky="w", padx=6, pady=(4, 1))
-            bb = ttk.Button(cf, text="Supprimer des contacts…", command=lambda: app.suppr_contact(
-                key, name, w, lambda: w.winfo_exists() and w.destroy()))
-            bb.pack(side="left")
-            Tooltip(bb, "Enlève ce nœud des contacts enregistrés dans ton compagnon.")
-        elif key and len(key) == 64 and typ in (1, 2, 3, 4) and not is_mine and app.connected:
-            cf = ttk.Frame(left)
-            cf.grid(row=r + 4, column=1, sticky="w", padx=6, pady=(4, 1))
-            nd = app.worker.nb.snapshot()[0].get(key) or {}
-            self.btn_ct = ttk.Button(cf, text="Ajouter aux contacts du compagnon", command=lambda: self.ajouter_contact(app, {
-                "key": key, "name": nd.get("nom") or name, "type": typ, "lat": nd.get("lat"), "lon": nd.get("lon")}))
-            self.btn_ct.pack(side="left")
-            Tooltip(self.btn_ct, "Enregistre ce nœud dans les contacts de ton compagnon.")
-            self.lbl_ct = ttk.Label(cf)
-            self.lbl_ct.pack(side="left", padx=6)
         if key and len(key) == 64:             # clé privée de MES nœuds (publication sur la carte)
             pk = ttk.Frame(left)
             pk.grid(row=r + 3, column=1, sticky="w", padx=6, pady=(4, 1))
@@ -1237,7 +1200,7 @@ class NeighboursWindow:
             self.refresh()
 
 
-NOMMAGE_URL = "https://tchiniss.net/nommage.html"     # générateur de nom (un générateur local viendra plus tard)
+NOMMAGE_URL = "https://tchiniss.net/nommage.html"     # règle de nommage (générateur local : NomWindow)
 
 
 def open_own_config(app):
@@ -1428,6 +1391,7 @@ class MyNodeWindow:
             warn = (f"\n\nATTENTION : ce compagnon est réglé sur {mhz:g} MHz, mais le modèle est en "
                     f"{bande_freq(rd[0])} MHz. Vérifie que la carte ET l'antenne sont faites pour le "
                     f"{bande_freq(rd[0])} MHz (c'est écrit sur la carte ou sur sa boîte).")
+        warn += alerte_radio(self.app, out, radio_compagnon(self.app))
         parts = [f"Configuration « {label} » :\n" + "\n".join(lines)] if out else []
         if bil:
             parts.append(f"Canaux et contacts « {canaux} » (rien n'est effacé) :\n" + bilan_texte(bil))
@@ -1715,7 +1679,7 @@ class MyNodeWindow:
         if not (si.get("adv_lat") or si.get("adv_lon")):
             warn.append(("position", "Position : non réglée. Ton compagnon n'apparaît pas sur les cartes"
                                      + (" (ni sur la carte MeshCore publiée par TiltoCore)"
-                                        if cfg.get("carte_publier", True) else "")
+                                        if cfg.get("carte_publier") else "")
                                      + ". Bouton « position du PC », ou tape coords <lat> <lon>."))
         elif si.get("adv_loc_policy") == 0:
             warn.append(("partage", "Position : réglée, mais pas dans tes annonces (réglage d'origine de MeshCore). Ton "
@@ -1730,6 +1694,8 @@ class MyNodeWindow:
         if isinstance(tx, (int, float)) and isinstance(txmax, (int, float)) and tx > txmax:
             warn.append(("tx", f"Puissance : {tx} dBm réglés pour {txmax} dBm maximum sur ce compagnon. "
                                f"Bouton « puissance… » (ex. tx {txmax})."))
+        warn += [("legal", f"Radio, non autorisé {REGLES_RADIO[nom_pays_defaut(self.app)][0]} : {t}")
+                 for t in defauts_radio(self.app, radio_compagnon(self.app))]
         keys = tuple(sorted(k for k, _ in warn))
         prev = getattr(self, "warned", None)
         if keys == prev:
@@ -1776,17 +1742,15 @@ class MyNodeWindow:
         gf = ttk.Frame(f)
         gf.grid(row=3, column=0, columnspan=2, sticky="w", pady=(0, 8))
         ttk.Label(gf, text="Besoin d'idée ou de la règle de nommage :").pack(side="left")
-        gl = tk.Label(gf, text="générateur de nom (tchiniss.net)", fg="#0645ad", cursor="hand2",
-                      font=(UI_FONT, 9, "underline"))
-        gl.pack(side="left", padx=(4, 0))
-        gl.bind("<Button-1>", lambda e: self.app.open_url(NOMMAGE_URL))
-        Tooltip(gl, "Ouvre " + NOMMAGE_URL + " dans le navigateur : propose un nom selon la règle du réseau.\n"
-                    "Copie le nom proposé puis colle-le ici.")
+        gl = ttk.Button(gf, text="Générer un nom…", command=lambda: NomWindow(
+            self.app, d, "compagnon", var.get(), lambda n: (var.set(n), cb.focus_set()) if d.winfo_exists() else None))
+        gl.pack(side="left", padx=(6, 0))
+        Tooltip(gl, "Propose un nom selon la règle du réseau (tchiniss.net) et le met dans le champ.")
         bf = ttk.Frame(f)
         bf.grid(row=4, column=0, columnspan=2, sticky="e")
 
         def ok(_e=None):
-            new = var.get().strip()
+            new = nom_propre(var.get())
             d.destroy()
             if not new or new == cur:
                 return
@@ -1850,7 +1814,9 @@ class MyNodeWindow:
             return
         word = line.split()[0].lower()
         if word in self.CONFIRM and len(line.split()) > (0 if word == "reboot" else 1):
-            if not messagebox.askyesno("TiltoCore", self.CONFIRM[word] + f"\n\n> {line}", parent=self.win):
+            al = alerte_radio(self.app, [line], radio_compagnon(self.app))
+            if not messagebox.askyesno("TiltoCore", self.CONFIRM[word] + f"\n\n> {line}" + al, parent=self.win,
+                                       icon="warning" if al else "question", default="no" if al else "yes"):
                 return
         if not self.history or self.history[-1] != line:
             self.history.append(line)

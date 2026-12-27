@@ -1,10 +1,11 @@
 <?php
-// Exemple : piloter TiltoCore via son serveur TCP (port 868 par defaut)
+// Exemple : piloter TiltoCore via son serveur TCP (port 8868 par defaut ;
+// le meme que dans Reglages > Serveur TCP)
 
 class TiltoCore {
     private $s;
 
-    function __construct($host = '127.0.0.1', $port = 868, $motdepasse = '') {
+    function __construct($host = '127.0.0.1', $port = 8868, $motdepasse = '') {
         $this->s = fsockopen($host, $port, $errno, $errstr, 5);
         if (!$this->s) throw new Exception("Connexion impossible : $errstr");
         stream_set_timeout($this->s, 20);
