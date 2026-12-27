@@ -3,7 +3,7 @@ paquets radio, notes, positions (PC, distances), bulles d'aide (Tooltip), liens 
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.6 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.7 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -481,6 +481,23 @@ def has_note(key=None, node_id=None, name=None):
         nid = node_id.lower()
         return ("id:" + nid) in notes or any(k.startswith("cle:" + nid) for k in notes)
     return False
+
+
+def notes_du_noeud(k, n, autres=()):
+    """{clé de note: texte} des notes d'un nœud (id k, infos n). Une note prise sous un nom que porte aussi un nœud de
+    `autres` n'est pas comptée."""
+    pris = {(o.get("nom") or "").lower() for o in autres}
+    cles = ["cle:" + n["cle"].lower()] if n.get("cle") else ["id:" + k.lower()]
+    cles += ["id:" + x.lower() for x in [n.get("nom")] + list(n.get("anciens_noms") or []) if x and x.lower() not in pris]
+    notes = load_notes()
+    return {c: notes[c].get("note") or "" for c in cles if c in notes}
+
+
+def oublier_notes(cles):
+    notes = load_notes()
+    for c in cles:
+        notes.pop(c, None)
+    ecrire_json(NOTES_FILE, {"notes": notes})
 
 
 NOTE_MARK = "📝 "

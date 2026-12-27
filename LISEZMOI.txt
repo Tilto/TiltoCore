@@ -1,5 +1,14 @@
-TiltoCore 1.12.6 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.12.7 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
 Site du projet : https://wiki.liegehacker.space/books/developpements/page/client-meshcore-tiltocore
+
+NOUVEAUTES 1.12.7 : petit ecran : ascenseur a droite des fenetres trop hautes (Mon compagnon,
+  configuration d'un repeteur, fiche, firmware, liaison...). Linux : un compagnon reflashe, dont le
+  lien etait coupe en boucle, est appaire a nouveau (code PIN redemande) ; Mac : message clair.
+  "Mon compagnon" : bouton "Mettre be" a cote de la region en rouge (pareil pour le hash).
+  Reglages : la croix et Echap enregistrent, "Annuler" non ; lien "Voir les nouveautes" dans
+  "Mises a jour". Voisins : un voisin direct pas entendu depuis 30 jours (reglable) quitte la liste
+  des directs ; les noeuds avec une note, une configuration extraite ou ajoutes a la main ne sont
+  jamais oublies ; clic droit > "Supprimer..." ; "Effacer la liste" est retire.
 
 NOUVEAUTES 1.12.6 : Linux et macOS : ecran agrandi (150 ou 200 %) ou grands textes, les lignes, les
   colonnes et les fenetres suivent la taille de la police (elles etaient coupees). "Extraire la
@@ -322,6 +331,8 @@ ce qui lui est propre.
    l'appairage lui-meme via BlueZ. Ne pas utiliser la fenetre d'appairage du bureau : le
    lien tombe pendant qu'elle est ouverte. Le PIN est garde dans Reglages > MeshCore >
    "Code PIN Bluetooth" (a corriger la si le module en change).
+   Compagnon reflashe ou efface : l'ancien appairage n'est plus valable et le lien est coupe a chaque essai. Apres 4 fois,
+   TiltoCore redemande le PIN, oublie l'ancien appairage et en refait un.
 4. Desinstaller : double-clic sur desinstaller.sh, ou sh desinstaller.sh (sans sudo). Il arrete TiltoCore, enleve l'environnement
    Python et les raccourcis ; reglages et historique gardes sauf si tu demandes de les effacer.
 Differences avec Windows :
@@ -445,8 +456,7 @@ AFFICHAGE
   Un point devant un canal signale des messages non lus.
 - Fenetre Reglages : hauteur modifiable, ascenseur (ou molette) dans les onglets trop longs ;
   les boutons restent toujours visibles en bas. "Enregistrer et fermer" garde les
-  changements, "Annuler" ferme sans rien garder ; la croix demande quoi faire si quelque chose
-  a ete modifie.
+  changements, "Annuler" ferme sans rien garder ; la croix et Echap enregistrent.
 - Touche Echap : ferme la fenetre active (comme sa croix) ; dans la fenetre principale, ferme
   d'abord la fenetre secondaire du dessus s'il y en a une, sinon reduit la principale.
   Sans effet pendant une operation (installation d'un firmware, envoi d'une configuration...) ;
@@ -745,12 +755,14 @@ VOISINS (bouton "Voisins...")
   "Annonce flood (tout le reseau)" (annonce relayee par les repeteurs) ; le resultat
   s'affiche dans la barre d'etat de la fenetre principale.
 - "Lire les contacts du module" ajoute les noeuds memorises par le module
-  (lus aussi automatiquement a chaque connexion). "Effacer la liste" repart de zero.
+  (lus aussi automatiquement a chaque connexion).
 - Liste conservee dans voisins.json. Tri par clic sur un titre de colonne.
 - Clic droit sur une ligne > "Infos..." : type, cle publique complete, ID, sauts,
   SNR/RSSI, dates, position (cliquable), lien meshcore://contact/add?... (Copier)
   et QR code a scanner avec l'appli MeshCore pour ajouter le noeud comme contact.
   Si plusieurs noeuds partagent le meme ID, un sous-menu permet de choisir.
+- Clic droit sur un noeud entendu > "Supprimer..." : le retire de la liste (et du compagnon si tu le veux) ; il revient
+  s'il est encore entendu. Sa note est effacee avec lui ; sa configuration extraite reste dans "Modules extraits...".
 - Clic droit dans les deux listes > "Emetteurs partis par ce relais..." (sauf compagnons
   et capteurs) : meme liste que depuis la fenetre "chemin du message".
 - Ping d'un repeteur : clic droit > "Ping (trace)..." dans ces deux listes et dans la fenetre
@@ -948,6 +960,8 @@ VOISINS (bouton "Voisins...")
   remise dans un compagnon.
 - Linux et macOS, ecran agrandi (150 ou 200 %) ou grands textes : la hauteur des lignes, les colonnes et les fenetres suivent
   la taille de la police du systeme. La ligne "Affichage : ecran..., echelle..." du journal donne ce qui a ete mesure.
+- Petit ecran : un ascenseur apparait a droite des fenetres trop hautes (Mon compagnon, configuration d'un repeteur, fiche,
+  firmware, liaison...) ; la molette marche aussi.
 - Modele de configuration "Copie de ..." : chaque module extrait est propose dans la liste des modeles (repeteur), pour
   configurer un autre module comme lui : reglages, mots de passe invite et lecture, et regions, mais pas le nom, les cles,
   la position, le proprietaire, les droits d'acces ni le mot de passe admin. Pour un compagnon extrait : tous ses
@@ -1010,11 +1024,19 @@ REGLAGES (bouton "Reglages..." en haut a droite)
   immediate. A propos : version, licence, versions de Python et des librairies.
   Tout est enregistre dans config.json.
 
+REGLAGES : la croix et la touche Echap enregistrent ce qui a change ; "Annuler" ferme sans enregistrer.
+  "Region du programme" est la region attendue ; elle ne change pas celle du compagnon. Pour le compagnon : "Mon
+  compagnon", bouton "Mettre be" a cote de la region affichee en rouge.
+
 ARCHIVES (Reglages > onglet "Archives") - 0 = garder tout
   Paquets radio : nombre maximum (2000 par defaut) et age maximum en jours.
   Historique des messages : messages plus vieux que N jours effaces (fichiers du dossier
     historique ; le canal reste connu). Par defaut 0 = jamais.
-  Voisins : noeuds non entendus depuis N jours oublies (voisins.json).
+  Voisins directs : non entendus depuis N jours (30 par defaut), ils quittent la liste des directs mais restent
+    dans les noeuds entendus. Verifie au demarrage puis toutes les 10 minutes.
+  Noeuds entendus : non entendus depuis N jours, oublies (voisins.json ; 0 = jamais, par defaut). Jamais oublies : ceux
+    qui ont une note ou une configuration extraite, ceux ajoutes a la main (QR code, lien, cle), les voisins directs actuels et les noeuds connus seulement par
+    les contacts du compagnon.
   Canaux detectes : canaux non revus depuis N jours oublies (canaux_detectes.json).
   Journal tiltocore.log : au-dela de N Mo (5 par defaut), renomme en tiltocore-old.log au
     demarrage et a chaque nettoyage (automatique ou "Nettoyer maintenant") : la limite tient

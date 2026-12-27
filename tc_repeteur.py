@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.6 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.7 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -312,14 +312,15 @@ class RepeaterAdminWindow:
         w.title(f"TiltoCore — configuration de {name}")
         w.geometry(taille(960, 720))
         w.protocol("WM_DELETE_WINDOW", self.close)
-        top = ttk.Frame(w, padding=8)
+        corps = corps_defilant(w)
+        top = ttk.Frame(corps, padding=8)
         top.pack(fill="x")
         self.title_lbl = ttk.Label(top, text=f"{name}   ({key[:8]})", font=(UI_FONT, 10, "bold underline"),
                                    foreground="#0b57d0", cursor="hand2")
         self.title_lbl.pack(side="left")
         self.title_lbl.bind("<Button-1>", lambda e: NodeInfoWindow(self.app, self.key, refresh=True))
         Tooltip(self.title_lbl, "Fiche du répéteur (remise à jour avec les dernières infos lues)")
-        lf = ttk.LabelFrame(w, text="Connexion", padding=6)
+        lf = ttk.LabelFrame(corps, text="Connexion", padding=6)
         lf.pack(fill="x", padx=8)
         self.pwf = ttk.Frame(lf)                    # caché une fois connecté en administrateur
         self.pwf.pack(side="left")
@@ -337,7 +338,7 @@ class RepeaterAdminWindow:
         self.pw_hint = ttk.Label(lf, text="(gardé en mémoire, jamais enregistré)", foreground="#888")
         self.pw_hint.pack(side="left")
 
-        qf = ttk.LabelFrame(w, text="Actions", padding=6)
+        qf = ttk.LabelFrame(corps, text="Actions", padding=6)
         qf.pack(fill="x", padx=8, pady=(6, 0))
         lignes = [                             # une liste par ligne de boutons (5 au maximum)
             [("Firmware…", None, "fw"),
@@ -424,7 +425,7 @@ class RepeaterAdminWindow:
         self.pending_advert = False
         self.show_lieu()
 
-        of = ttk.LabelFrame(w, text="Propriétaire (owner info)", padding=6)
+        of = ttk.LabelFrame(corps, text="Propriétaire (owner info)", padding=6)
         of.pack(fill="x", padx=8, pady=(6, 0))
         ttk.Label(of, text="Texte :").pack(side="left")
         self.owner = tk.Entry(of, width=50, relief="solid", bd=1)
@@ -437,7 +438,7 @@ class RepeaterAdminWindow:
         ttk.Button(of, text="Lire", command=self.read_owner).pack(side="left")   # marche aussi sans connexion
         ttk.Label(of, text="| = retour à la ligne", foreground="#888").pack(side="left", padx=6)
 
-        tf = ttk.LabelFrame(w, text="Terminal (commandes CLI du répéteur)", padding=6)
+        tf = ttk.LabelFrame(corps, text="Terminal (commandes CLI du répéteur)", padding=6)
         tf.pack(fill="both", expand=True, padx=8, pady=6)
         self.avf = ttk.Frame(tf)                 # avancement de « Extraire la config », caché sinon
         self.avb = ttk.Progressbar(self.avf, mode="determinate", length=260)
@@ -452,7 +453,7 @@ class RepeaterAdminWindow:
         fr = ttk.Frame(tf)
         fr.pack(fill="both", expand=True)
         self.out = tk.Text(fr, bg="#0d1117", fg="#d0d7de", insertbackground="white", font=(MONO_FONT, 10),
-                           wrap="word", state="disabled", height=12)
+                           wrap="word", state="disabled", height=6)
         sb = ttk.Scrollbar(fr, command=self.out.yview)
         self.out.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")          # d'abord : jamais poussé hors de la fenêtre

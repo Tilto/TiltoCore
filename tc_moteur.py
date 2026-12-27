@@ -3,7 +3,7 @@ la console et le serveur de commandes TCP. Tout tourne dans un fil à part (Mesh
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, config…) et des autres modules y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.6 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.7 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -92,6 +92,17 @@ async def bt_bonded_linux(address):
     if "not available" in txt or "Device " not in txt:
         return False
     return bool(re.search(r"(Paired|Bonded):\s*yes", txt))
+
+
+async def bt_oublier_linux(address):
+    """Linux : oublie l'appairage de ce compagnon dans BlueZ (« bluetoothctl remove »)."""
+    try:
+        p = await asyncio.create_subprocess_exec("bluetoothctl", "remove", address, stdout=asyncio.subprocess.PIPE,
+                                                 stderr=asyncio.subprocess.STDOUT)
+        out, _ = await asyncio.wait_for(p.communicate(), timeout=10)
+        log.info("Ancien appairage de %s oublié : %s", address, " ".join(out.decode("utf-8", "replace").split())[:120])
+    except Exception as e:
+        log.warning("Ancien appairage de %s pas oublié : %s (%s)", address, e, type(e).__name__)
 
 
 REGLAGES_COMPAGNON = {
@@ -266,6 +277,8 @@ class MeshWorker:
         self.ecart_heure = {}           # clé d'un répéteur -> écart de son horloge avec le PC à la connexion (s)
         self.poll_task = None
         self.poll_minutes = 10
+        self.refus_lien = {}         # Linux : adresse -> connexions de suite coupées aussitôt (appairage périmé ?)
+        self.a_desappairer = None    # Linux : adresse dont l'ancien appairage est à oublier avant la connexion
         self.retry_soon = False
         self.fetch_lock = asyncio.Lock()
         self.macros = Macros(self)
@@ -536,9 +549,16 @@ class MeshWorker:
                 n = self.store.purge(c)
                 if n:
                     res.append(f"{n} message(s) de l'historique")
+            n = self.nb.purge_directs()
+            if n:
+                res.append(f"{n} voisin(s) direct(s)")
             c = cut("arch_voisins_jours")
             if c:
-                n = self.nb.purge(c)
+                try:
+                    n = self.nb.purge(c)
+                except Exception:
+                    log.exception("Nettoyage des nœuds entendus : rien effacé")
+                    n = 0
                 if n:
                     res.append(f"{n} nœud(s)")
             c = cut("arch_detectes_jours")
@@ -795,6 +815,9 @@ class MeshWorker:
                 return False
         if IS_WIN and not await self._appairage_windows(target):
             return False
+        if IS_LINUX and self.a_desappairer == target:
+            self.a_desappairer = None
+            await bt_oublier_linux(target)
         self.post("status", text=f"Connexion à {target}…")
         AUTH_LOG.vu = False
         log.info("Connexion à %r%s", target, " (appairage avec code PIN)" if pin else "")
@@ -809,6 +832,23 @@ class MeshWorker:
             return False
         except Exception as e:
             log.warning("Connexion impossible : %s (%s)", e, type(e).__name__)
+            if IS_MAC and any(x in str(e).lower() for x in ("removed pairing", "encryption is insufficient",
+                                                            "authentication is insufficient")):
+                # macOS ne laisse pas un programme oublier un appairage : c'est à faire dans ses réglages
+                self.want = False
+                self.post("auto", on=False)
+                self.post("error", text="L'ancien appairage de ce compagnon n'est plus valable (firmware réinstallé ou PIN changé). "
+                                        "Réglages du Mac > Bluetooth : « Oublier cet appareil », puis reconnecte-le ici.")
+                return False
+            coupe = "failed to discover services" in str(e) and "disconnected" in str(e)
+            self.refus_lien[target] = self.refus_lien.get(target, 0) + 1 if coupe else 0
+            if IS_LINUX and self.refus_lien[target] >= 4 and self.want and await bt_bonded_linux(target):
+                # il est à portée, accepte le lien puis coupe à chaque fois : l'appairage gardé par ce PC n'est plus valable
+                self.refus_lien[target] = 0
+                self._demander_pin(target, "Le compagnon coupe la connexion à chaque essai : son ancien appairage avec ce PC n'est "
+                                           "sans doute plus valable (firmware réinstallé, compagnon effacé ou PIN changé).\n\n"
+                                           "Avec le code PIN, TiltoCore oublie cet ancien appairage et en refait un.", perime=True)
+                return False
             if IS_LINUX and ("pair" in str(e).lower() or "auth" in str(e).lower()
                              or type(e).__name__ == "BlePairingError"):
                 if await bt_bonded_linux(target) is False:     # autre compagnon, autre PIN : on le redemande ici
@@ -819,6 +859,7 @@ class MeshWorker:
             elif IS_LINUX and self.essais_rapides:
                 self.retry_soon = True             # souvent : appairage du bureau qui vient de finir
             return False
+        self.refus_lien.pop(target, None)
         if mc is None:
             log.warning("Module introuvable ou pas de réponse")
             if IS_WIN and AUTH_LOG.vu:           # le compagnon répond, mais refuse : appairage absent ou périmé
@@ -832,11 +873,11 @@ class MeshWorker:
             return False
         return await self._after_connect(mc, target)
 
-    def _demander_pin(self, target, motif=""):
+    def _demander_pin(self, target, motif="", perime=False):
         """Arrête les essais et demande le code PIN dans TiltoCore."""
         self.want = False
         self.post("auto", on=False)
-        self.post("need_pin", target=target, motif=motif)
+        self.post("need_pin", target=target, motif=motif, perime=perime)
 
     async def _appairage_windows(self, target):
         """Avant une connexion Bluetooth sous Windows : appaire avec le code PIN qu'on vient de taper, ou le demande pour
@@ -1278,7 +1319,12 @@ class MeshWorker:
             n = self.nb.nodes.get(key)
             if n is not None:
                 n["sources"] = [s for s in n.get("sources", []) if s != "contact"]
-                if not n["sources"] and not n.get("paquets") and not n.get("note"):
+                try:
+                    garder = self.nb.a_garder(key, n, extraits_lire())
+                except Exception:
+                    log.exception("Modules extraits illisibles : fiche gardée")
+                    garder = True
+                if not n["sources"] and not n.get("paquets") and not garder:
                     self.nb.nodes.pop(key, None)            # connu seulement par ce contact
         self.nb.save(force=True)
         log.info("Contact supprimé du compagnon : %s", key[:8])
@@ -1289,7 +1335,16 @@ class MeshWorker:
             raise RuntimeError("compagnon non connecté")
         mc = self.mc
         key = info["key"]
+
+        def a_la_main(nom):
+            if info.get("manuel"):
+                with self.nb.lock:
+                    s = self.nb._node(key, nom)["sources"]
+                    if self.nb.A_LA_MAIN not in s:
+                        s.append(self.nb.A_LA_MAIN)
+                self.nb.save(force=True)
         if mc.get_contact_by_key_prefix(key[:12]):
+            a_la_main(None)                      # déjà connu : garder son nom
             return "déjà dans les contacts du compagnon"
         if info.get("advert"):
             r = await asyncio.wait_for(mc.commands.import_contact(info["advert"][2:]
@@ -1316,6 +1371,7 @@ class MeshWorker:
                 n["type"] = int(info.get("type") or 1)
             if "contact" not in n.setdefault("sources", []):
                 n["sources"].append("contact")
+        a_la_main(info.get("name") or None)
         self.nb.save(force=True)
         log.info("Contact ajouté par lien : %s (%s)", info.get("name"), key[:8])
         return "ajouté aux contacts du compagnon"
@@ -2035,6 +2091,10 @@ class MeshWorker:
                 return "Erreur : région refusée (firmware trop ancien ?)."
             g = await self._q(c.get_default_flood_scope())
             self.default_scope = (g or {}).get("scope_name") or None
+            log.info("Région du compagnon : demandé %s, relu %s", name, self.default_scope)
+            if name.lower() not in ("aucune", "none", "0", "*") and (self.default_scope or "").lstrip("#").lower() != name.lower():
+                return (f"Erreur : le compagnon a répondu oui, mais sa région est toujours « {self.default_scope or 'aucune'} » : son "
+                        "firmware ne l'a pas gardée.")
             return f"Région par défaut : {self.default_scope or 'aucune'}"
         if cmd == "hash":
             d = await self._q(c.send_device_query())

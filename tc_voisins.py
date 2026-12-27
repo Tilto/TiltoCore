@@ -3,7 +3,7 @@ dans voisins.json.
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, config…) et des autres modules y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.6 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.7 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -46,6 +46,8 @@ def name_norm(s):
 
 class Neighbours:
     """Nœuds entendus par le module (annonces, paquets relayés, contacts, messages)."""
+    JOURS_DIRECTS = 30       # réglage arch_directs_jours (0 = jamais oubliés)
+    A_LA_MAIN = "ajouté à la main"      # source d'un nœud ajouté par QR code, lien ou clé
 
     def __init__(self, hash_bytes=2):
         self.hb = max(1, min(3, int(hash_bytes or 2)))
@@ -135,26 +137,61 @@ class Neighbours:
             except Exception:
                 log.exception("Sauvegarde voisins")
 
-    def purge(self, cutoff):
-        """Oublie les nœuds et voisins directs non entendus depuis `cutoff`."""
-        lim = cutoff.strftime(DT_FMT)
+    def limite_directs(self):
+        """Date sous laquelle un voisin direct est oublié ("" = jamais)."""
+        j = self.JOURS_DIRECTS
+        return (datetime.datetime.now() - datetime.timedelta(days=j)).strftime(DT_FMT) if j > 0 else ""
+
+    def purge_directs(self):
+        """Oublie les voisins directs non entendus depuis JOURS_DIRECTS jours ; leurs fiches restent dans les nœuds entendus."""
+        lim = self.limite_directs()
         with self.lock:
-            old = [k for k, n in self.nodes.items() if n.get("derniere") and n["derniere"] < lim]
-            oldd = [k for k, d in self.direct.items() if d.get("derniere") and d["derniere"] < lim]
+            old = [k for k, d in self.direct.items() if d.get("derniere") and d["derniere"] < lim]
+            for k in old:
+                del self.direct[k]
+        if old:
+            self.save(force=True)
+            log.info("%d voisin(s) direct(s) oublié(s) (pas entendus depuis %s jours)", len(old), self.JOURS_DIRECTS)
+        return len(old)
+
+    def oublier(self, k):
+        """Retire un nœud à la demande, et son voisin direct si aucun autre nœud n'a le même identifiant court."""
+        with self.lock:
+            n = self.nodes.pop(k, None)
+            if n is None:
+                return False
+            cle, nom = n.get("cle") or "", n.get("nom")
+            for d in list(self.direct):
+                if d == "nom:" + (nom or "") or (cle and cle.startswith(d) and not any(
+                        (o.get("cle") or "").startswith(d) for o in self.nodes.values())):
+                    del self.direct[d]
+        self.save(force=True)
+        log.info("Nœud supprimé de la liste : %s (%s)", nom or "?", cle[:8] or "sans clé")
+        return True
+
+    def a_garder(self, k, n, extraits):
+        """Vrai si ce nœud ne doit pas être oublié : ajouté à la main, avec une note, ou présent dans les modules extraits."""
+        if self.A_LA_MAIN in n.get("sources", []):
+            return True
+        cle = (n.get("cle") or "").lower()
+        return bool((cle and cle in extraits) or has_note(cle or None, None if cle else k, n.get("nom"))
+                    or any(has_note(None, None, o) for o in n.get("anciens_noms") or []))
+
+    def purge(self, cutoff):
+        """Oublie les nœuds non entendus depuis `cutoff`, sauf ceux qui sont ajoutés à la main, ont une note ou une
+        configuration extraite, et les voisins directs actuels."""
+        lim = cutoff.strftime(DT_FMT)
+        extraits = {k.lower() for k in extraits_lire()}      # illisible : erreur, rien n'est effacé
+        with self.lock:
+            directs = tuple(d for d in self.direct if len(d) >= 4 and not d.startswith("nom:"))
+            old = [k for k, n in self.nodes.items() if n.get("derniere") and n["derniere"] < lim
+                   and not (directs and (n.get("cle") or "").startswith(directs)) and "nom:" + (n.get("nom") or "") not in self.direct
+                   and not self.a_garder(k, n, extraits)]
             for k in old:
                 del self.nodes[k]
-            for k in oldd:
-                del self.direct[k]
-        if old or oldd:
+        if old:
             self.save(force=True)
-        return len(old) + len(oldd)
-
-    def clear(self):
-        with self.lock:
-            self.nodes, self.direct = {}, {}
-            self.since = datetime.datetime.now().strftime(DT_FMT)
-            self.packets = 0
-        self.save(force=True)
+        return len(old)
 
     def snapshot(self):
         with self.lock:
@@ -374,7 +411,7 @@ class Neighbours:
                         n[field] = datetime.datetime.fromtimestamp(ts).strftime(DT_FMT)
                     except Exception:
                         pass
-            if c.get("out_path_len") == 0:
+            if c.get("out_path_len") == 0 and n.get("derniere_annonce", "") >= self.limite_directs():
                 # le module joint ce contact en direct : c'est un voisin direct
                 pid = key[:2 * self.hb]
                 when = n.get("derniere_annonce", "")

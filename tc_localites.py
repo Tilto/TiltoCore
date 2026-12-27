@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.6 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.7 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -223,7 +223,8 @@ class NomWindow:
         w.title("TiltoCore — générateur de nom")
         w.transient(self.parent)
         w.resizable(False, False)
-        f = ttk.Frame(w, padding=12)
+        corps = corps_defilant(w)
+        f = ttk.Frame(corps, padding=12)
         f.pack(fill="both", expand=True)
         self.typ = tk.StringVar(value=typ)
         tf = ttk.Frame(f)

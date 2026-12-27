@@ -172,7 +172,8 @@ DEFAULT_CONFIG = {
     "arch_radio_max": 2000,        # paquets radio gardés (radio.json)
     "arch_radio_jours": 0,         # … et pas plus vieux que N jours
     "arch_historique_jours": 0,    # messages des canaux (historique/) plus vieux que N jours effacés
-    "arch_voisins_jours": 0,       # nœuds non entendus depuis N jours oubliés (voisins.json)
+    "arch_directs_jours": 30,      # voisins directs non entendus depuis N jours retirés (restent dans les nœuds entendus)
+    "arch_voisins_jours": 0,       # nœuds non entendus depuis N jours oubliés (voisins.json), sauf note ou config extraite
     "arch_detectes_jours": 0,      # canaux détectés non vus depuis N jours oubliés
     "arch_journal_mo": 5,          # tiltocore.log : archivé en tiltocore-old.log au-delà de N Mo
     "arch_nettoyage_jours": 7,     # nettoyage automatique tous les N jours
@@ -195,7 +196,7 @@ DEFAULT_CONFIG = {
     "mes_repeteurs": {},           # répéteurs où je me suis connecté en admin : {clé: nom} (publiés sur la carte)
 }
 PUBLIC_KEY = "8b3387e9c5cdea6ac9e5edbaa115cd72"
-VERSION = "1.12.6"
+VERSION = "1.12.7"
 LICENCE = "Creative Commons BY-NC-SA 4.0"
 LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.fr"
 AUTEUR = "Tilto / Pascal Duc"
@@ -1268,6 +1269,10 @@ class App(MajApp):
                 self.cfg["lus"][m["key"]] = max(self.cfg["lus"].get(m["key"], 0), m["n"])
         self.ui_queue = queue.Queue()
         self.worker = MeshWorker(self.ui_queue, self.store)
+        try:
+            Neighbours.JOURS_DIRECTS = int(self.cfg.get("arch_directs_jours", 30) or 0)
+        except (TypeError, ValueError):
+            pass
         self.worker.nb = Neighbours(self.cfg.get("hash_octets", 2))
         self.cfg.setdefault("regions", {})
         if self.cfg.get("regions_connues"):       # ancien emplacement : maintenant dans noms_regions.json
@@ -2108,7 +2113,7 @@ class App(MajApp):
                                       "à portée)", state="disabled")
         mnu.tk_popup(ev.x_root, ev.y_root)
 
-    def ask_ble_pin(self, target, motif=""):
+    def ask_ble_pin(self, target, motif="", perime=False):
         """Compagnon pas encore appairé avec ce PC (Windows, Linux) : demande son code PIN Bluetooth, puis réessaie."""
         from tkinter import simpledialog
         self.status_var.set("Code PIN Bluetooth nécessaire pour le premier appairage")
@@ -2131,12 +2136,14 @@ class App(MajApp):
             return
         if not re.fullmatch(r"[0-9]{1,6}", pin):
             messagebox.showwarning("TiltoCore", "Le code PIN doit faire 1 à 6 chiffres.")
-            return self.ask_ble_pin(target, motif)
+            return self.ask_ble_pin(target, motif, perime)
         if IS_WIN:                             # Windows retient l'appairage : le PIN ne sert qu'une fois
             self.worker.pins[target] = pin.zfill(6)
         else:
             self.cfg["pin_ble"] = pin
             save_config(self.cfg)
+            if perime:                         # ancien appairage à oublier avant le prochain essai
+                self.worker.a_desappairer = target
         log.info("Code PIN Bluetooth reçu, nouvel essai de connexion")
         self.worker.submit(self.worker.start_auto(target))
 
@@ -2237,6 +2244,7 @@ class App(MajApp):
                 AddChannelDialog(self, preset=info["canal"])
                 return
             info["name"] = nvar.get().strip() or info.get("name") or info["key"][:8]
+            info["manuel"] = True                          # ajouté à la main : jamais oublié des nœuds entendus
             btn.configure(state="disabled")
             hint.configure(text="Ajout au compagnon…", foreground="#555")
             fut = self.worker.submit(self.worker.add_contact_link(info))
@@ -3077,6 +3085,7 @@ class App(MajApp):
         """Toutes les 10 min : relie les nœuds inconnus ici (sans clé) à ceux connus par les autres
         modules ou les journaux radio."""
         try:
+            self.worker.nb.purge_directs()
             n = self.worker.nb.auto_link()
             if n:
                 self.status_var.set(f"{n} nœud(s) inconnu(s) relié(s) grâce aux autres compagnons / journaux radio")
@@ -3156,6 +3165,12 @@ class App(MajApp):
         self.on_close()
 
     def on_close(self):
+        sw = getattr(self, "settings_win", None)
+        try:                                     # réglages ouverts et modifiés : enregistrés aussi en quittant
+            if sw is not None and sw.win.winfo_exists() and sw.values() != sw.saved:
+                sw.save()
+        except Exception:
+            log.exception("Réglages en quittant")
         try:
             fut = self.worker.submit(self.worker.stop_auto())
             fut.result(timeout=5)
@@ -3295,7 +3310,7 @@ class App(MajApp):
             if fi is not None and n:
                 fi.maj_firmware(n)
         elif kind == "need_pin":
-            self.ask_ble_pin(d["target"], d.get("motif") or "")
+            self.ask_ble_pin(d["target"], d.get("motif") or "", **({"perime": True} if d.get("perime") else {}))
         elif kind == "tcp":
             self.tcp_var.set(d["text"])
         elif kind == "scan":

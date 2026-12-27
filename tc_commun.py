@@ -3,7 +3,7 @@
 Mêmes valeurs que dans tiltocore.pyw (le fichier à lancer). Chaque module tc_*.py fait
 « from tc_commun import * » ; les fonctions et classes de tiltocore.pyw (fenêtres, worker,
 config…) y sont reliées au démarrage par tiltocore.pyw (relier_modules).
-Fait partie de TiltoCore 1.12.6 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.7 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 import asyncio  # noqa: F401
@@ -61,6 +61,63 @@ def regler_echelle(root):
                                       ECHELLE[0], max(20, haut + 4))
     except Exception:
         logging.getLogger("app").exception("Échelle de l'affichage")
+
+
+def corps_defilant(w):
+    """Cadre où construire le contenu de la fenêtre w. Il remplit la fenêtre ; si elle est trop basse pour tout montrer (petit
+    écran, grande police), un ascenseur apparaît à droite et la molette défile."""
+    cv = tk.Canvas(w, highlightthickness=0, bd=0, background=ttk.Style().lookup("TFrame", "background") or w.cget("background"))
+    sb = ttk.Scrollbar(w, orient="vertical", command=cv.yview)
+    f = ttk.Frame(cv)
+    it = cv.create_window(0, 0, window=f, anchor="nw")
+    cv.configure(yscrollcommand=sb.set)
+    cv.pack(side="left", fill="both", expand=True)
+    vu = {}
+
+    def ajuste(_e=None):
+        rl, rh = f.winfo_reqwidth(), f.winfo_reqheight()
+        if vu.get("req") != (rl, rh):                       # taille souhaitée de la fenêtre, si elle n'est pas fixée
+            vu["req"] = (rl, rh)
+            cv.configure(width=rl, height=min(rh, w.winfo_screenheight() - 100))
+        lx, hx = cv.winfo_width(), cv.winfo_height()
+        if hx <= 1:
+            return
+        trop = rh > hx + 1
+        if trop != bool(sb.winfo_manager()):
+            if trop:
+                sb.pack(side="right", fill="y", before=cv)
+            else:
+                sb.pack_forget()
+                cv.yview_moveto(0)
+        cv.itemconfigure(it, width=lx, height=max(hx, rh))
+        cv.configure(scrollregion=(0, 0, lx, max(hx, rh)))
+
+    def suivre():
+        try:
+            if not cv.winfo_exists():
+                return
+            ajuste()
+            cv.after(250, suivre)
+        except tk.TclError:
+            pass
+
+    def molette(e):
+        try:
+            if not cv.winfo_exists() or not sb.winfo_manager() or e.widget.winfo_class() in (
+                    "Text", "Treeview", "Listbox", "TCombobox", "TSpinbox", "Spinbox", "TScrollbar", "Scrollbar") or (
+                    e.widget.winfo_class() == "Canvas" and e.widget is not cv):
+                return
+        except (AttributeError, tk.TclError):
+            return
+        haut = e.num == 4 or (e.num != 5 and e.delta > 0)
+        cv.yview_scroll(-3 if haut else 3, "units")
+    cv.configure(yscrollincrement=20)
+    for ev in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+        w.bind(ev, molette, add="+")
+    cv.bind("<Configure>", ajuste)
+    f.ajuste = ajuste
+    cv.after_idle(suivre)
+    return f
 
 
 def ech(n):

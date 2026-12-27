@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.6 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.7 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -25,7 +25,9 @@ class SettingsWindow:
         b.pack(side="bottom", fill="x")
         self.msg = ttk.Label(b, foreground="#1a7f37")
         self.msg.pack(side="left")
-        ttk.Button(b, text="Annuler", command=w.destroy).pack(side="right")
+        ba = ttk.Button(b, text="Annuler", command=w.destroy)
+        ba.pack(side="right")
+        Tooltip(ba, "Ferme sans enregistrer. La croix et la touche Échap enregistrent.")
         ttk.Button(b, text="Enregistrer et fermer", command=self.save_close).pack(side="right", padx=6)
         nbk = self.nb = ttk.Notebook(w)
         nbk.pack(fill="both", expand=True, padx=8, pady=8)
@@ -142,7 +144,7 @@ class SettingsWindow:
             reg_cb.configure(values=app.region_values_prog())
         reg_cb.bind("<<ComboboxSelected>>", reg_pick)
         row(f, 0, "Région du programme", reg_cb,
-            "be à l'installation ; bouton « région … » de « Mon compagnon » (en rouge si le compagnon diffère)")
+            "be à l'installation ; ne change pas le compagnon : pour ça, « Mon compagnon » > « Mettre … »")
         row(f, 1, "Identifiants des chemins", combo(f, "hash_octets", ["1", "2", "3"], 4), "octets (redémarrage)")
         row(f, 2, "Vérifier la file du compagnon", spin(f, "verif_messages_minutes", 0, 1440), "minutes (0 = jamais)")
         row(f, 3, "Canaux détectés", check(f, "afficher_detectes_nom", "afficher ceux dont le nom est connu (mauves)"),
@@ -263,15 +265,17 @@ class SettingsWindow:
         row(f, 1, "Paquets radio", rf, "radio.json")
         row(f, 2, "Historique des messages", spin(f, "arch_historique_jours", 0, 3650),
             "jours — messages plus anciens effacés (dossier historique)")
-        row(f, 3, "Voisins", spin(f, "arch_voisins_jours", 0, 3650),
-            "jours — nœuds non entendus depuis oubliés")
-        row(f, 4, "Canaux détectés", spin(f, "arch_detectes_jours", 0, 3650),
+        row(f, 3, "Voisins directs", spin(f, "arch_directs_jours", 0, 3650),
+            "jours — non entendus depuis : retirés des directs, gardés dans les nœuds entendus")
+        row(f, 4, "Nœuds entendus", spin(f, "arch_voisins_jours", 0, 3650),
+            "jours — non entendus depuis : oubliés, sauf avec note, configuration extraite ou ajout à la main")
+        row(f, 5, "Canaux détectés", spin(f, "arch_detectes_jours", 0, 3650),
             "jours — canaux non revus depuis oubliés")
-        row(f, 5, "Journal tiltocore.log", spin(f, "arch_journal_mo", 0, 1000),
+        row(f, 6, "Journal tiltocore.log", spin(f, "arch_journal_mo", 0, 1000),
             "Mo — au-delà, renommé en tiltocore-old.log (au démarrage et à chaque nettoyage)")
-        row(f, 6, "Nettoyer tous les", spin(f, "arch_nettoyage_jours", 0, 365), "jours (0 = jamais automatiquement)")
+        row(f, 7, "Nettoyer tous les", spin(f, "arch_nettoyage_jours", 0, 365), "jours (0 = jamais automatiquement)")
         af = ttk.Frame(f)
-        af.grid(row=7, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        af.grid(row=8, column=0, columnspan=3, sticky="w", pady=(10, 0))
         self.arch_state = ttk.Label(af, foreground="#555", text=self.arch_text())
         self.arch_state.pack(side="left")
 
@@ -304,9 +308,14 @@ class SettingsWindow:
                                   "jour)").grid(row=2, column=0, columnspan=2, sticky="w", pady=(8, 2))
         ttk.Label(fa, text="Dépôt GitHub :").grid(row=3, column=0, sticky="w", pady=3)
         entry(fa, "depot_github", width=24).grid(row=3, column=1, sticky="w", padx=6)
-        ttk.Button(fa, text="Rechercher une nouvelle version maintenant",
-                   command=lambda: app.app_update_tick(force=True)).grid(row=4, column=0, columnspan=2,
-                                                                        sticky="w", pady=(8, 4))
+        fr = ttk.Frame(fa)
+        fr.grid(row=4, column=0, columnspan=2, sticky="w", pady=(8, 4))
+        ttk.Button(fr, text="Rechercher une nouvelle version maintenant",
+                   command=lambda: app.app_update_tick(force=True)).pack(side="left")
+        nv = tk.Label(fr, text="Voir les nouveautés", fg="#0645ad", cursor="hand2", font=(UI_FONT, 9, "underline"))
+        nv.pack(side="left", padx=12)
+        nv.bind("<Button-1>", lambda e: webbrowser.open(f"https://github.com/{app_repo()}/blob/main/LISEZMOI.txt"))
+        Tooltip(nv, "Ouvre LISEZMOI.txt sur GitHub : les nouveautés de chaque version sont au début.")
         ttk.Label(fa, foreground="#777", wraplength=ech(600), justify="left", text=(
             "Une nouvelle version est proposée, jamais installée sans ton accord : « Mettre à jour et "
             "redémarrer » télécharge le zip publié sur GitHub, garde une copie de la version actuelle "
@@ -517,17 +526,15 @@ class SettingsWindow:
         self.win.destroy()
         if "relancer" in msg:
             self.app.warn("Réglages enregistrés. Certains changements demandent de relancer TiltoCore.")
+        else:
+            self.app.status_var.set("Réglages enregistrés")
 
     def close(self):
-        """Croix de la fenêtre : s'il reste des changements non enregistrés, demande quoi en faire."""
+        """Croix ou Échap : enregistre ce qui a changé, puis ferme (« Annuler » ferme sans enregistrer). Valeur refusée : la
+        fenêtre reste ouverte."""
         if self.values() != self.saved:
-            rep = messagebox.askyesnocancel("TiltoCore — réglages", "Des réglages ont été modifiés.\n\n"
-                                            "Enregistrer les changements ?", parent=self.win)
-            if rep is None:                    # Annuler : on reste ici
-                return
-            if rep:
-                self.save_close()
-                return
+            self.save_close()
+            return
         self.win.destroy()
 
     def fit_window(self):
@@ -599,7 +606,7 @@ class SettingsWindow:
     def save(self, close=False):
         cfg, app = self.app.cfg, self.app
         ints = {"hash_octets", "verif_messages_minutes", "tcp_port", "verif_maj_jours", "arch_radio_max",
-                "arch_radio_jours", "arch_historique_jours", "arch_voisins_jours", "arch_detectes_jours",
+                "arch_radio_jours", "arch_historique_jours", "arch_voisins_jours", "arch_directs_jours", "arch_detectes_jours",
                 "arch_journal_mo", "arch_nettoyage_jours"}
         before = {k: cfg.get(k) for k in ("hash_octets",)}
         tcp_before = {k: cfg.get(k) for k in ("tcp_actif", "tcp_port", "tcp_ecoute", "tcp_motdepasse")}
@@ -619,6 +626,7 @@ class SettingsWindow:
         save_config(cfg)
         # application immédiate de ce qui peut l'être
         app.worker.poll_minutes = float(cfg.get("verif_messages_minutes") or 0)
+        Neighbours.JOURS_DIRECTS = int(cfg.get("arch_directs_jours") or 0)
         app.worker.radio.set_max(cfg.get("arch_radio_max", RadioLog.MAX))
         app.redraw_list()
         nw = getattr(app, "node_win", None)                # « Mon compagnon » ouvert : bouton région, couleur

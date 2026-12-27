@@ -3,7 +3,7 @@ déconnexion, ajout d'un module (recherche Bluetooth et USB).
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.6 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.7 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -54,14 +54,15 @@ class LiaisonWindow:
         w.title("TiltoCore — liaison compagnon")
         w.geometry(taille(820, 560))
         w.transient(app.root)
-        ttk.Label(w, padding=(10, 10, 10, 4), wraplength=ech(790), justify="left", text=(
+        corps = corps_defilant(w)
+        ttk.Label(corps, padding=(10, 10, 10, 4), wraplength=ech(790), justify="left", text=(
             "Compagnons déjà utilisés sur ce PC (un profil chacun : historique, voisins, réglages). Double-clic "
             "ou « Utiliser ce compagnon » : TiltoCore affiche ses données et s'y connecte (reconnexion "
             "automatique). Tant qu'il n'est pas connecté, ses messages restent lisibles.")).pack(anchor="w")
-        ttk.Label(w, padding=(10, 0, 10, 6), wraplength=ech(790), justify="left", foreground="#b26b00", text=(
+        ttk.Label(corps, padding=(10, 0, 10, 6), wraplength=ech(790), justify="left", foreground="#b26b00", text=(
             "⚠ En Bluetooth, un compagnon ne parle qu'à UN appareil à la fois : ferme d'abord MeshCore sur le téléphone "
             "(ou coupe son Bluetooth), sinon le PC ne peut pas s'y connecter.")).pack(anchor="w")
-        f = ttk.Frame(w, padding=(10, 0, 10, 0))
+        f = ttk.Frame(corps, padding=(10, 0, 10, 0))
         f.pack(fill="both", expand=True)
         self.tree = ttk.Treeview(f, columns=[c[0] for c in self.COLS], show="headings", height=7,
                                  selectmode="browse")
@@ -78,7 +79,7 @@ class LiaisonWindow:
         self.tree.bind("<<TreeviewSelect>>", lambda e: self.update_buttons())
         self.tree.bind("<Button-3>", self.row_menu)
 
-        bf = ttk.Frame(w, padding=(10, 6, 10, 0))
+        bf = ttk.Frame(corps, padding=(10, 6, 10, 0))
         bf.pack(fill="x")
         self.btn_use = ttk.Button(bf, text="Utiliser ce compagnon", command=self.use)
         self.btn_use.pack(side="left")
@@ -92,11 +93,11 @@ class LiaisonWindow:
         Tooltip(self.btn_add, "Cherche les compagnons MeshCore en Bluetooth (8 s) et les ports USB.\n"
                               "À la première connexion réussie, son profil est créé.")
         ttk.Button(bf, text="Fermer", command=w.destroy).pack(side="right")
-        self.info = ttk.Label(w, padding=(10, 4, 10, 0), text="", wraplength=ech(790), justify="left")
+        self.info = ttk.Label(corps, padding=(10, 4, 10, 0), text="", wraplength=ech(790), justify="left")
         self.info.pack(anchor="w")
 
         # résultats de la recherche (cachés tant qu'on n'a pas cherché)
-        self.ff = ttk.LabelFrame(w, text="Compagnons trouvés", padding=6)
+        self.ff = ttk.LabelFrame(corps, text="Compagnons trouvés", padding=6)
         self.ftree = ttk.Treeview(self.ff, columns=("nom", "liaison", "signal"), show="headings", height=5,
                                   selectmode="browse")
         for c, t, wd in (("nom", "Nom", 330), ("liaison", "Liaison", 260), ("signal", "Signal", 90)):
