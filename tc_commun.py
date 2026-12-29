@@ -76,7 +76,7 @@ def corps_defilant(w):
 
     def ajuste(_e=None):
         rl, rh = f.winfo_reqwidth(), f.winfo_reqheight()
-        if vu.get("req") != (rl, rh):                       # taille souhaitée de la fenêtre, si elle n'est pas fixée
+        if vu.get("req") != (rl, rh) and rl > 1:             # taille souhaitée de la fenêtre, si elle n'est pas fixée
             vu["req"] = (rl, rh)
             cv.configure(width=rl, height=min(rh, w.winfo_screenheight() - 100))
         lx, hx = cv.winfo_width(), cv.winfo_height()
@@ -116,7 +116,16 @@ def corps_defilant(w):
         w.bind(ev, molette, add="+")
     cv.bind("<Configure>", ajuste)
     f.ajuste = ajuste
-    cv.after_idle(suivre)
+
+    def debut():
+        """Avant l'affichage : contenu mesuré tout de suite. Sinon la fenêtre s'ouvre en 1 x 1 pixel, et Ubuntu (Wayland)
+        peut la laisser ainsi : une simple barre verticale."""
+        try:
+            f.update_idletasks()
+        except tk.TclError:
+            return
+        suivre()
+    cv.after_idle(debut)
     return f
 
 

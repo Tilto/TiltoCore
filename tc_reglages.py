@@ -297,7 +297,10 @@ class SettingsWindow:
         fa.grid(row=0, column=0, sticky="we")
         fa.columnconfigure(1, weight=1)
         ttk.Label(fa, text="Version installée :").grid(row=0, column=0, sticky="w", pady=3)
-        ttk.Label(fa, text=VERSION, font=(UI_FONT, 10, "bold")).grid(row=0, column=1, sticky="w", padx=6)
+        dep = app.cfg.get("maj_depot") or {}
+        ttk.Label(fa, text=VERSION + (f"   (fichiers de GitHub du {date_fr(dep.get('date'))}, {str(dep.get('commit'))[:7]})"
+                                      if dep.get("version") == VERSION else ""),
+                  font=(UI_FONT, 10, "bold")).grid(row=0, column=1, sticky="w", padx=6)
         up = app.app_upd
         ttk.Label(fa, text="Dernière version :").grid(row=1, column=0, sticky="w", pady=3)
         ttk.Label(fa, foreground="#1a7f37" if up else "#555",
@@ -321,6 +324,10 @@ class SettingsWindow:
             "redémarrer » télécharge le zip publié sur GitHub, garde une copie de la version actuelle "
             "(dossier « sauvegardes ») et ne touche pas à tes données.")).grid(row=5, column=0, columnspan=2,
                                                                            sticky="w")
+        b_re = ttk.Button(fa, text="Retélécharger la dernière version", command=lambda: app.app_redownload(b_re))
+        b_re.grid(row=6, column=0, columnspan=2, sticky="w", pady=(10, 2))
+        Tooltip(b_re, "Reprend les fichiers du programme sur GitHub, même si le numéro de version est le même : pour tester "
+                      "une correction pas encore publiée, ou réparer une installation abîmée. Une confirmation est demandée.")
         # 2. données partagées : liste commune des canaux, table des localités
         fmaj = f
         f = page("Partage")

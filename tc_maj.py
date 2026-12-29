@@ -73,6 +73,29 @@ def check_app_release(repo):
             "sha256": (asset.get("digest") or "").replace("sha256:", "").lower(), "page": rel.get("html_url", "")}
 
 
+def check_app_depot(repo):
+    """État actuel des fichiers du programme sur GitHub (branche main), même si le numéro de version n'a pas changé : une
+    correction à faire tester y est mise sans publier de version. L'adresse vise un état précis (commit), pas « le dernier »."""
+    def lire(url, accept="*/*"):
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "TiltoCore", "Accept": accept}),
+                                    timeout=15) as r:
+            return r.read().decode("utf-8")
+    c = json.loads(lire(f"https://api.github.com/repos/{repo}/commits/main", "application/vnd.github+json"))
+    sha = c["sha"]
+    m = re.search(r'^VERSION = "([^"]+)"', lire(f"https://raw.githubusercontent.com/{repo}/{sha}/tiltocore.pyw"), re.M)
+    if not m:
+        raise RuntimeError("numéro de version introuvable sur GitHub")
+    q = datetime.datetime.strptime(c["commit"]["committer"]["date"], "%Y-%m-%dT%H:%M:%SZ")
+    q = q.replace(tzinfo=datetime.timezone.utc).astimezone().strftime(DT_FMT)
+    return {"version": m.group(1), "titre": f"TiltoCore {m.group(1)}, fichiers du {date_fr(q)}", "date": q, "commit": sha,
+            "notes": "Dernière modification sur GitHub :\n" + (c["commit"].get("message") or ""),
+            "url": f"https://github.com/{repo}/archive/{sha}.zip", "sha256": "",
+            "page": f"https://github.com/{repo}/commits/main"}
+
+
+DEPOT_IGNORES = {"readme.md", "tiltocore.png"}       # présentation du dépôt : pas pour le dossier du programme
+
+
 def install_app_update(info, progress=lambda t: None):
     """Télécharge le zip de la release, vérifie son empreinte, sauvegarde les fichiers actuels puis les
     remplace. noms_canaux.json et noms_regions.json sont fusionnés (les noms ajoutés par l'utilisateur sont gardés).
@@ -103,8 +126,19 @@ def install_app_update(info, progress=lambda t: None):
         if not os.path.exists(os.path.join(src, "tiltocore.pyw")):
             raise RuntimeError("le zip ne contient pas tiltocore.pyw")
         files = [f for f in os.listdir(src) if os.path.isfile(os.path.join(src, f))]
+        if info.get("commit"):                       # zip du dépôt, sans empreinte : programme contrôlé avant de remplacer
+            files = [f for f in files if not f.startswith(".") and f.lower() not in DEPOT_IGNORES]
+            for f in files:
+                if f.endswith((".py", ".pyw")):
+                    with open(os.path.join(src, f), encoding="utf-8") as fh:
+                        texte = fh.read()
+                    try:
+                        compile(texte, f, "exec", dont_inherit=True)
+                    except (SyntaxError, ValueError) as e:
+                        raise RuntimeError(f"{f} est incomplet ou abîmé sur GitHub ({e}) : rien n'a été remplacé") from e
         progress("sauvegarde de la version actuelle…")
-        bak = os.path.join(APP_DIR, "sauvegardes", f"avant_{info['version']}_(version_{VERSION})")
+        bak = os.path.join(APP_DIR, "sauvegardes", f"avant_{info['version']}_(version_{VERSION})"
+                           + (f"_{datetime.datetime.now():%Y-%m-%d_%Hh%M%S}" if info.get("commit") else ""))
         os.makedirs(bak, exist_ok=True)
         old_req = ""
         try:
@@ -152,7 +186,9 @@ def install_app_update(info, progress=lambda t: None):
             if os.path.exists(os.path.join(src, "requirements.txt")) else old_req
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    msg = f"TiltoCore {info['version']} installé (ancienne version sauvegardée dans {bak})."
+    msg = (f"TiltoCore {info['version']} installé"
+           + (f" (fichiers de GitHub du {date_fr(info['date'])}, {info['commit'][:7]})" if info.get("commit") else "")
+           + f" (ancienne version sauvegardée dans {bak}).")
     if new_req.strip() != old_req.strip():
         progress("mise à jour des librairies (pip)…")
         py = venv_python()
@@ -250,15 +286,44 @@ class MajApp:
             except Exception:
                 pass
 
-    def show_app_update(self):
-        info = self.app_upd
+    def app_redownload(self, btn=None):
+        """« Retélécharger la dernière version » : cherche l'état des fichiers sur GitHub, puis demande confirmation."""
+        if btn is not None:
+            btn.configure(state="disabled")
+        repo = self.cfg.get("depot_github") or "Tilto/TiltoCore"
+
+        def run():
+            info, err = None, ""
+            try:
+                info = check_app_depot(repo)
+            except Exception as e:
+                log.info("Fichiers de TiltoCore (GitHub) : %s", e)
+                err = str(e)
+
+            def fini():
+                try:
+                    if btn is not None:
+                        btn.configure(state="normal")
+                except tk.TclError:              # réglages fermés entre-temps
+                    pass
+                if info:
+                    self.show_app_update(info)
+                else:
+                    messagebox.showwarning("TiltoCore", f"Vérification impossible : {err}")
+            self.ui_queue.put(("call", {"fn": fini}))
+        threading.Thread(target=run, daemon=True).start()
+
+    def show_app_update(self, info=None):
+        info = info or self.app_upd
         if not info:
             return
-        if reuse_window(self, ("maj_app",)):
+        depot = bool(info.get("commit"))
+        cle = ("maj_app", "depot" if depot else "")
+        if reuse_window(self, cle):
             return
         d = tk.Toplevel(self.root)
-        register_window(self, ("maj_app",), d)
-        d.title("TiltoCore — nouvelle version")
+        register_window(self, cle, d)
+        d.title("TiltoCore — retélécharger la dernière version" if depot else "TiltoCore — nouvelle version")
         d.transient(self.root)
         f = ttk.Frame(d, padding=12)
         f.pack(fill="both", expand=True)
@@ -269,24 +334,27 @@ class MajApp:
         t.insert("1.0", re.sub(r"\*\*(.+?)\*\*", r"\1", info["notes"]) or "(pas de notes)")
         t.configure(state="disabled")
         ttk.Label(f, foreground="#555", wraplength=ech(560), justify="left", text=(
-            "La mise à jour télécharge le zip publié sur GitHub, vérifie son empreinte, sauvegarde la version "
-            "actuelle (dossier « sauvegardes »), remplace les fichiers du programme puis redémarre TiltoCore. "
+            ("Ces fichiers peuvent contenir une correction en test, pas encore publiée comme version. TiltoCore les "
+             "télécharge depuis GitHub, sauvegarde les fichiers actuels " if depot else
+             "La mise à jour télécharge le zip publié sur GitHub, vérifie son empreinte, sauvegarde la version actuelle ") +
+            "(dossier « sauvegardes »), remplace les fichiers du programme puis redémarre TiltoCore. "
             "Tes données (réglages, modules, notes, historique) ne sont pas touchées ; tes noms de canaux "
             "sont gardés et complétés.")).pack(anchor="w")
-        self.app_upd_status = ttk.Label(f, text="", foreground="#1a7f37")
-        self.app_upd_status.pack(anchor="w", pady=(6, 0))
+        d.etat = ttk.Label(f, text="", foreground="#1a7f37")
+        d.etat.pack(anchor="w", pady=(6, 0))
         bf = ttk.Frame(f)
         bf.pack(anchor="e", pady=(8, 0))
-        b_go = ttk.Button(bf, text="Mettre à jour et redémarrer", default="active",
+        b_go = ttk.Button(bf, text="Retélécharger et redémarrer" if depot else "Mettre à jour et redémarrer", default="active",
                           command=lambda: self.run_app_update(info, d, b_go))
         b_go.pack(side="left", padx=4)
-        ttk.Button(bf, text="Plus tard", command=d.destroy).pack(side="left", padx=4)
+        ttk.Button(bf, text="Annuler" if depot else "Plus tard", command=d.destroy).pack(side="left", padx=4)
 
         def ignore():
             self.cfg["maj_app_ignoree"] = info["version"]
             save_config(self.cfg)
             d.destroy()
-        ttk.Button(bf, text="Ignorer cette version", command=ignore).pack(side="left", padx=4)
+        if not depot:
+            ttk.Button(bf, text="Ignorer cette version", command=ignore).pack(side="left", padx=4)
         if info.get("page"):
             ttk.Button(bf, text="Voir sur GitHub", command=lambda: webbrowser.open(info["page"])).pack(
                 side="left", padx=4)
@@ -296,7 +364,7 @@ class MajApp:
         dlg.esc_busy = lambda: True            # téléchargement et installation : Échap ignoré
 
         def prog(t):
-            self.ui_queue.put(("call", {"fn": lambda: self.app_upd_status.configure(text=t)}))
+            self.ui_queue.put(("call", {"fn": lambda: dlg.etat.configure(text=t) if dlg.winfo_exists() else None}))
 
         def work():
             try:
@@ -312,6 +380,11 @@ class MajApp:
                 except tk.TclError:
                     pass
                 if ok:
+                    if info.get("commit"):       # affiché dans Réglages > Mises à jour : quelle correction le testeur a
+                        self.cfg["maj_depot"] = {k: info[k] for k in ("version", "commit", "date")}
+                    else:
+                        self.cfg.pop("maj_depot", None)
+                    save_config(self.cfg)
                     messagebox.showinfo("TiltoCore", msg + "\n\nTiltoCore va redémarrer.")
                     self.restart_app()
                 else:

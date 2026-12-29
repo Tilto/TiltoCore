@@ -1108,6 +1108,9 @@ VERSIONS ET MISES A JOUR
   noms_regions.json sont completes (tes noms ajoutes sont gardes). Reglages > Mises a jour, cadre "TiltoCore (le
   programme)" : version installee, derniere version connue, recherche automatique
   ("maj_app_auto"), depot ("depot_github"), "Rechercher une nouvelle version maintenant".
+  "Retelecharger la derniere version" : reprend les fichiers du programme sur GitHub, meme si le
+  numero de version est le meme (correction a tester, installation abimee). Les fichiers actuels
+  sont gardes dans "sauvegardes" ; la date des fichiers s'affiche ensuite a cote de la version.
   Verification 15 s apres le demarrage puis toutes les 24 h ; si elle echoue (pas de reseau),
   nouvel essai toutes les 30 minutes.
   Le cadre "Composants techniques" concerne seulement les librairies Python (voir
