@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.7 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.8 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -1096,7 +1096,7 @@ class NeighboursWindow:
                 self.menu.add_command(label="Infos…", command=lambda: NodeInfoWindow(self.app, k, iid))
             else:
                 sub = tk.Menu(self.menu, tearoff=0)
-                for k, name in sorted(cands, key=lambda c: c[1].lower()):
+                for k, name in sorted(cands, key=lambda c: self.nb.rang(nodes[c[0]])):
                     sub.add_command(label=name, command=lambda k=k: NodeInfoWindow(self.app, k, iid))
                 self.menu.add_cascade(label=f"Infos ({len(cands)} nœuds avec cet ID)", menu=sub)
             comps = [nodes[k].get("nom") for k, _ in cands if nodes[k].get("type") == 1 and nodes[k].get("nom")]
@@ -1115,7 +1115,8 @@ class NeighboursWindow:
         try:
             self.menu.tk_popup(event.x_root, event.y_root)
         finally:
-            self.menu.grab_release()
+            if not IS_LINUX:           # sous Linux, le menu a besoin du « grab » pour se fermer au clic à côté
+                self.menu.grab_release()
 
     def supprimer(self, k):
         """Retire un nœud de la liste avec sa note, après confirmation ; aussi des contacts du compagnon si on le veut."""
@@ -1270,7 +1271,7 @@ class MyNodeWindow:
         ("heure", "time", "Heure du compagnon et écart avec l'horloge du PC."),
         ("régler l'heure", "clock sync", "Règle l'horloge du compagnon sur celle du PC. "
                                          "Utile si l'écart dépasse une minute."),
-        ("annonce", "advert", "Envoie une annonce de ton compagnon aux voisins directs seulement (0 saut)."),
+        ("annonce 0 saut", "advert", "Annonce locale : envoie une annonce de ton compagnon aux voisins directs seulement (0 saut)."),
         ("annonce flood", "floodadv", "Envoie une annonce relayée par les répéteurs dans tout le réseau. "
                                       "À utiliser avec modération."),
         ("contacts", "contacts 20", "Liste les 20 contacts mis à jour le plus récemment "
@@ -1331,10 +1332,14 @@ class MyNodeWindow:
                     "« Wallonie 868 », « Wallonie 433 » ou un modèle à toi. Le nom, la clé, les contacts et les\n"
                     "canaux ne changent pas.")
         self.btn_extr = ttk.Button(bar, text="Extraire la config", command=self.extraire)
-        self.btn_extr.pack(side="left", padx=(6, 0))
+        self.btn_extr.pack(side="right")
         Tooltip(self.btn_extr, "Lit et garde sur ce PC : réglages, région, canaux, contacts et clé privée.\n"
                                "Rien ne change dans le compagnon et rien ne passe par la radio.\n"
                                "À retrouver dans Outils > « Modules extraits… ».")
+        self.btn_adv = ttk.Button(bar, text="M'annoncer", command=self.annoncer)
+        self.btn_adv.pack(side="left", padx=(6, 0))
+        Tooltip(self.btn_adv, "Envoie l'annonce de ton compagnon aux voisins directs (0 saut, pas relayée), puis, 3 secondes\n"
+                              "plus tard, à tout le réseau (flood, relayée par les répéteurs).")
         self.when = ttk.Label(bar, foreground="#888")
         self.when.pack(side="left", padx=8)
         qr_f = ttk.LabelFrame(top, text="Mon contact", padding=6)
@@ -1415,6 +1420,38 @@ class MyNodeWindow:
             self.avl.configure(text=f"{quoi} : {fait}/{total}" if total else f"{quoi} : {fait}" if fait else f"{quoi}…")
         except (tk.TclError, AttributeError):    # fenêtre fermée entre-temps
             pass
+
+    def annoncer(self):
+        """M'annoncer : annonce 0 saut (voisins directs), puis 3 s après, annonce flood (tout le réseau)."""
+        if not self.app.connected:
+            self.write("\nCompagnon non connecté.\n", "err")
+            return
+        self.btn_adv.configure(state="disabled")
+        self.write("> m'annoncer (0 saut, puis flood)\n", "cmd")
+        w = self.app.worker
+
+        def ui(fn):
+            def sur():
+                try:
+                    fn()
+                except tk.TclError:              # fenêtre fermée entre-temps
+                    pass
+            self.app.ui_queue.put(("call", {"fn": sur}))
+
+        async def seq():
+            try:
+                for quoi, c in (("0 saut", "advert"), ("flood", "floodadv")):
+                    if c == "floodadv":
+                        await asyncio.sleep(3)   # laisse passer la première avant d'occuper la radio
+                    try:
+                        res = str(await w.console(c))
+                    except Exception as e:
+                        res = f"Erreur : {e}"
+                    ui(lambda q=quoi, r=res: self.write(f"  {q}  →  {r}\n", "err" if r.startswith("Erreur") else None))
+            finally:
+                ui(lambda: (self.write("\n"), self.btn_adv.configure(state="normal")))
+        w.submit(seq())
+        log.info("M'annoncer (0 saut puis flood) demandé depuis « Mon compagnon »")
 
     def extraire(self):
         """Configuration complète du compagnon gardée dans modules_extraits.json."""

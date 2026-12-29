@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.7 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.8 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -97,9 +97,9 @@ class AclWindow:
         prefix = prefix.lower()
         if self.mine().startswith(prefix):
             return "★ ce compagnon (moi)"
-        hits = [n.get("nom") or "?" for k, n in self.app.worker.nb.nodes.items()
-                if (n.get("cle") or k).lower().startswith(prefix)]
-        return " / ".join(sorted(set(hits))[:3]) if hits else "(inconnu)"
+        nb = self.app.worker.nb
+        hits = sorted((n for k, n in list(nb.nodes.items()) if (n.get("cle") or k).lower().startswith(prefix)), key=nb.rang)
+        return " / ".join(list(dict.fromkeys(n.get("nom") or "?" for n in hits))[:3]) if hits else "(inconnu)"
 
     def full_key(self, prefix):
         """Clé complète si on la connaît (plus sûr pour setperm), sinon le début reçu du répéteur."""
@@ -343,7 +343,7 @@ class RepeaterAdminWindow:
         lignes = [                             # une liste par ligne de boutons (5 au maximum)
             [("Firmware…", None, "fw"),
              ("Envoyer toute la configuration…", None, "conf"),
-             ("Annonces", "@annonces", None)],
+             ("M'annoncer", "@annonces", None)],
             [("Modèle de région…", None, None),
              ("Lire les régions", "@regions", None),
              ("Voisins…", None, "nb"),
@@ -371,6 +371,8 @@ class RepeaterAdminWindow:
             else:
                 b = ttk.Button(qf, text=lbl, command=lambda c=cmd, q=conf: self.run(c, q))
             b.grid(row=li, column=co, padx=2, pady=2, sticky="we")
+            if cmd == "@annonces":
+                Tooltip(b, "C'est ce répéteur qui s'annonce (pas ton compagnon) : 0 saut, puis flood 3 s après.")
             if conf == "nb":
                 self.need_login.append(b)              # demande binaire : invité suffit
             elif conf != "fw":
@@ -1727,7 +1729,8 @@ class RepeaterNeighboursWindow:
         ttk.Button(top, text="Fermer", command=w.destroy).pack(side="right")
         self.btn = ttk.Button(top, text="Actualiser", command=self.load)
         self.btn.pack(side="right", padx=4)
-        self.btn_adv = ttk.Button(top, text="Annonces", command=self.adverts)
+        self.btn_adv = ttk.Button(top, text="M'annoncer", command=self.adverts)
+        Tooltip(self.btn_adv, "C'est ce répéteur qui s'annonce (pas ton compagnon) : 0 saut, puis flood 3 s après.")
         self.btn_adv.pack(side="right", padx=4)
         Tooltip(self.btn_adv, "Le répéteur s'annonce : d'abord à ses voisins directs (0 saut), puis 3 s après "
                               "à tout le réseau (flood).\nConnexion administrateur au répéteur nécessaire. "
@@ -1752,7 +1755,7 @@ class RepeaterNeighboursWindow:
         self.load()
 
     def adverts(self):
-        """Comme le bouton « Annonces » de la configuration : advert.zerohop, 3 s, advert (flood)."""
+        """Comme le bouton « M'annoncer » de la configuration : advert.zerohop, 3 s, advert (flood)."""
         if not self.app.connected:
             self.info.configure(text="Compagnon non connecté.", foreground="#c00000")
             return
@@ -1897,7 +1900,8 @@ class RepeaterNeighboursWindow:
         try:
             m.tk_popup(event.x_root, event.y_root)
         finally:
-            m.grab_release()
+            if not IS_LINUX:           # sous Linux, le menu a besoin du « grab » pour se fermer au clic à côté
+                m.grab_release()
 
 
 def open_own_firmware(app):

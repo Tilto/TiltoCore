@@ -4,7 +4,7 @@ gardant l'identité et un maximum de réglages (les commandes de la console sont
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de tiltocore.pyw et des autres
 modules (tc_preparation, tc_firmware, tc_carte…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.7 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.8 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -992,7 +992,8 @@ class ExtraitsWindow:
         try:
             m.tk_popup(event.x_root, event.y_root)
         finally:
-            m.grab_release()
+            if not IS_LINUX:           # sous Linux, le menu a besoin du « grab » pour se fermer au clic à côté
+                m.grab_release()
 
     def port_usb(self):
         """Port d'un répéteur branché et reconnu par Préparer un module, sinon ""."""

@@ -22,6 +22,32 @@
    "set flood.max.unscoped 3",
    "region save"
   ],
+  "France": [
+   "region put eu *",
+   "region put fr eu",
+   "region allowf *",
+   "region allowf eu",
+   "region allowf fr",
+   "region default fr",
+   "region home fr",
+   "set flood.max.unscoped 5",
+   "region save"
+  ],
+  "France Bretagne (fr-29)": [
+   "region put eu *",
+   "region put fr eu",
+   "region put fr-bre fr",
+   "region put fr-29 fr-bre",
+   "region allowf *",
+   "region allowf eu",
+   "region allowf fr",
+   "region allowf fr-bre",
+   "region allowf fr-29",
+   "region default fr",
+   "region home fr",
+   "set flood.max.unscoped 5",
+   "region save"
+  ],
   "Région unique ({region})": [
    "region put {region}",
    "region allowf *",

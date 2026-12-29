@@ -6,7 +6,7 @@ BOOT + RESET), flashe, puis configure le module : il est prêt à l'emploi.
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) et des autres modules (tc_firmware, tc_repeteur…) y sont
 reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.7 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.8 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -1270,6 +1270,8 @@ class PrepareWindow:
             lines.append(f"Erreur pendant la détection : {e}")
 
         def done():
+            if not self.win.winfo_exists():     # fenêtre fermée pendant la détection
+                return
             old = self.det or {}
             same = (d.get("publique") and d.get("publique") == old.get("publique")) or \
                 (not d.get("publique") and d.get("port") and d.get("port") == old.get("port"))

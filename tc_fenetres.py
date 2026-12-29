@@ -3,7 +3,7 @@ paquets radio, notes, positions (PC, distances), bulles d'aide (Tooltip), liens 
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.7 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.8 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -1252,7 +1252,8 @@ class PathWindow:
                 name, typ = n.get("nom") or k[:12], NODE_TYPES.get(n.get("type"), "")
                 self.keys[str(i)] = k
             elif cands:
-                name = " / ".join(sorted(n.get("nom") or k[:8] for k, n in cands))
+                name = " / ".join(n.get("nom") or k[:8] for k, n in sorted(
+                    cands, key=lambda c: app.worker.nb.rang(c[1])))
                 typ = "plusieurs nœuds possibles"
             else:
                 fn = foreign_names(hid)              # inconnu ici : connu par un autre module ?
@@ -1508,7 +1509,7 @@ class PingWindow:
             NodeInfoWindow(self.app, cands[0][0] if cands else None, h)
             return
         mnu = tk.Menu(self.win, tearoff=0)
-        for k, nom in sorted(cands, key=lambda c: c[1].lower()):
+        for k, nom in sorted(cands, key=lambda c: self.app.worker.nb.rang(nodes[c[0]])):
             mnu.add_command(label=nom, command=lambda k=k: NodeInfoWindow(self.app, k, h))
         mnu.tk_popup(self.win.winfo_pointerx(), self.win.winfo_pointery())
 

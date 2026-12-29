@@ -1,5 +1,13 @@
-TiltoCore 1.12.7 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.12.8 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
 Site du projet : https://wiki.liegehacker.space/books/developpements/page/client-meshcore-tiltocore
+
+NOUVEAUTES 1.12.8 : Linux : le menu du clic droit se ferme quand on clique a cote (il restait
+  ouvert). Voisins : quand plusieurs noeuds ont le meme identifiant court, le plus probable est
+  nomme en premier (voisin direct deja reconnu, puis moins de sauts, puis le plus entendu) ;
+  pareil dans les chemins, le ping et la radio. "Mon compagnon" : bouton "M'annoncer" (0 saut,
+  puis flood), "Extraire la config" a droite, "annonce" devient "annonce 0 saut". Repeteur : le
+  bouton "Annonces" devient "M'annoncer". Regions de France et de Bretagne : noms et modeles
+  "France" et "France Bretagne (fr-29)" pour les repeteurs.
 
 NOUVEAUTES 1.12.7 : petit ecran : ascenseur a droite des fenetres trop hautes (Mon compagnon,
   configuration d'un repeteur, fiche, firmware, liaison...). Linux : un compagnon reflashe, dont le
@@ -791,7 +799,7 @@ VOISINS (bouton "Voisins...")
   "Passer en mode configuration" : connexion avec le mot de passe admin (vide = invite).
   Le mot de passe reste en memoire jusqu'a la fermeture de TiltoCore, il n'est jamais ecrit
   sur le disque. Boutons : ligne 1, Firmware..., Envoyer toute la
-  configuration..., Annonces (advert.zerohop, puis 3 s apres advert = flood) ; ligne 2,
+  configuration..., M'annoncer (advert.zerohop, puis 3 s apres advert = flood) ; ligne 2,
   Modele de region..., Lire les regions, Voisins..., Synchroniser l'heure (PC) (envoie
   time <heure du PC>), Lire l'heure ; ligne 3, Hash 2 octets (set path.hash.mode 1,
   firmware 1.14+), Lire le hash, Version, Redemarrer. Terminal : toute commande CLI du repeteur
@@ -809,7 +817,7 @@ VOISINS (bouton "Voisins...")
   repeteur ; nom et type quand TiltoCore connait le noeud, double-clic = sa fiche.
   Demande binaire "neighbours" (liste complete) ; sinon commande "neighbors" (environ 7
   voisins au plus). Connexion au repeteur necessaire. "Actualiser" pour relire.
-  Bouton "Annonces" (comme dans la configuration) : le repeteur s'annonce en 0 saut puis,
+  Bouton "M'annoncer" (comme dans la configuration) : le repeteur s'annonce en 0 saut puis,
   3 s apres, en flood ; "Actualiser" quelques secondes plus tard montre qui a repondu.
 - Reponses du repeteur reprises dans TiltoCore : "get name" (ou "set name ..." accepte)
   met a jour le nom du noeud (l'ancien va dans "Anciens noms"), "get lat" / "get lon"
@@ -1130,6 +1138,8 @@ MON COMPAGNON (bouton "Mon compagnon...")
 - Informations du module connecte : nom, type, ID, firmware et modele, batterie (tension
   et % estime pour un accu LiPo), stockage, radio, position, region, uptime, mesures radio,
   paquets, heure du noeud (ecart avec le PC), capteurs. Bouton "Actualiser".
+- Bouton "M'annoncer" : annonce 0 saut (voisins directs), puis 3 s apres, flood (tout le
+  reseau). En bas, "annonce 0 saut" et "annonce flood" en envoient une seule.
 - Bouton "Configuration..." (fenetre Mon compagnon, et fiche du compagnon actif) : envoie un
   modele de configuration (type compagnon : radio, tx, region, hash), propose selon la bande
   du compagnon ; la confirmation montre les valeurs actuelles. Nom, cle, contacts et canaux ne

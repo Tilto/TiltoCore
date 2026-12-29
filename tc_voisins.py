@@ -3,7 +3,7 @@ dans voisins.json.
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, config…) et des autres modules y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.7 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.12.8 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -346,9 +346,19 @@ class Neighbours:
         """Noms des nœuds dont la clé publique commence par ce préfixe."""
         if prefix.startswith("nom:"):
             return [prefix[4:]]
-        out = [n.get("nom") or n["cle"][:8] for k, n in self.nodes.items()
-               if n.get("cle", "").startswith(prefix)]
-        return sorted(set(out))
+        out = [n for n in list(self.nodes.values()) if n.get("cle", "").startswith(prefix)]
+        if len(out) > 1:
+            out.sort(key=self.rang)
+        return list(dict.fromkeys(n.get("nom") or n["cle"][:8] for n in out))
+
+    def rang(self, n):
+        """Ordre des nœuds qui partagent un identifiant court, le plus probable d'abord : voisin direct déjà reconnu
+        par un identifiant plus long (le plus reçu), puis le moins de sauts, puis le plus entendu, puis le nom."""
+        cle = n.get("cle") or ""
+        # l'identifiant d'un octet ne départage pas : il correspond à tous
+        directs = sum(d.get("paquets") or 0 for i, d in list(self.direct.items()) if len(i) >= 4 and cle.startswith(i))
+        sauts = n.get("sauts_min")
+        return (-directs, 99 if sauts is None else sauts, -(n.get("paquets") or 0), (n.get("nom") or cle).lower())
 
     def types_for(self, prefix):
         return sorted({NODE_TYPES.get(n.get("type"), "") for n in self.nodes.values()

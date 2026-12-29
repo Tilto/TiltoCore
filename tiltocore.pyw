@@ -196,7 +196,7 @@ DEFAULT_CONFIG = {
     "mes_repeteurs": {},           # répéteurs où je me suis connecté en admin : {clé: nom} (publiés sur la carte)
 }
 PUBLIC_KEY = "8b3387e9c5cdea6ac9e5edbaa115cd72"
-VERSION = "1.12.7"
+VERSION = "1.12.8"
 LICENCE = "Creative Commons BY-NC-SA 4.0"
 LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.fr"
 AUTEUR = "Tilto / Pascal Duc"
@@ -2638,7 +2638,8 @@ class App(MajApp):
             try:
                 self.menu.tk_popup(event.x_root, event.y_root)
             finally:
-                self.menu.grab_release()
+                if not IS_LINUX:           # sous Linux, le menu a besoin du « grab » pour se fermer au clic à côté
+                    self.menu.grab_release()
             return
         if e.get("pv"):
             self.menu.add_command(label="Infos sur le contact…", command=lambda: self.contact_info(e))
@@ -2652,7 +2653,8 @@ class App(MajApp):
             try:
                 self.menu.tk_popup(event.x_root, event.y_root)
             finally:
-                self.menu.grab_release()
+                if not IS_LINUX:           # sous Linux, le menu a besoin du « grab » pour se fermer au clic à côté
+                    self.menu.grab_release()
             return
         self.menu.add_command(label="Infos…", command=lambda: InfoWindow(self, e))
         self.menu.add_separator()
@@ -2668,7 +2670,8 @@ class App(MajApp):
         try:
             self.menu.tk_popup(event.x_root, event.y_root)
         finally:
-            self.menu.grab_release()
+            if not IS_LINUX:           # sous Linux, le menu a besoin du « grab » pour se fermer au clic à côté
+                self.menu.grab_release()
 
     def install_channel(self, name, secret_hex=None, region=None):
         """Installe un canal sur le module (nom #…, ou nom + clé d'un lien de partage)."""
