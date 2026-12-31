@@ -23,6 +23,7 @@
   "be-wlg",
   "be-wlx",
   "be-wna",
+  "bekrn",
   "bg",
   "bonn",
   "bx",
@@ -219,7 +220,8 @@
   "nl-nh": "Hollande-Septentrionale",
   "nl-ut": "Utrecht",
   "nl-zh": "Hollande-Méridionale",
-  "saarlorlux": "Grande Région Sarre-Lorraine-Luxembourg"
+  "saarlorlux": "Grande Région Sarre-Lorraine-Luxembourg",
+  "bekrn": "Kuringen (Hasselt)"
  },
  "parents": {
   "at": "eu",
@@ -329,7 +331,8 @@
   "ruhrgebiet": "de-nw",
   "niederrhein": "de-nw",
   "drielande": "eu",
-  "saarlorlux": "eu"
+  "saarlorlux": "eu",
+  "bekrn": "be-vli"
  },
  "retires": []
 }
