@@ -3,7 +3,7 @@ la console et le serveur de commandes TCP. Tout tourne dans un fil à part (Mesh
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, config…) et des autres modules y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.8 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.13.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -113,7 +113,7 @@ REGLAGES_COMPAGNON = {
 
 def reglage_compagnon(c, a):
     """Commande de console a (liste de mots) → appel à attendre sur c (mc.commands), ou None si elle est mal écrite.
-    Sert à la console et à « Préparer un module » par l'USB."""
+    Sert à la console et à « Installer un module » par l'USB."""
     k, v = a[0].lower(), [x.lower() for x in a[1:]]
     if k in ("ajout-manuel", "partage"):
         if v not in (["oui"], ["non"]):

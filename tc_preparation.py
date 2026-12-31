@@ -1,4 +1,4 @@
-"""TiltoCore — assistant « Préparer un module » : un module neuf ou à recycler branché en USB est détecté
+"""TiltoCore — assistant « Installer un module » : un module neuf ou à recycler branché en USB est détecté
 (carte, firmware présent, bootloader), on choisit le rôle, le firmware MeshCore, le bootloader OTAFIX,
 le modèle de configuration et le nom ; l'assistant guide les manipulations (double appui sur RESET,
 BOOT + RESET), flashe, puis configure le module : il est prêt à l'emploi.
@@ -6,7 +6,7 @@ BOOT + RESET), flashe, puis configure le module : il est prêt à l'emploi.
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) et des autres modules (tc_firmware, tc_repeteur…) y sont
 reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.8 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.13.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -27,11 +27,12 @@ class PrepareWindow:
         self.app = app
         self.busy = False
         self.det = {}                 # résultat de la détection
+        self.usb_la, self.det_vieux, self.ferme = None, False, False     # ports USB présents (None : pas encore regardé)
         self.rel = {}                 # rôle fw -> release
         self.otafix = None
         self.boards = {}
         w = self.win = tk.Toplevel(app.root)
-        w.title("TiltoCore — préparer un module")
+        w.title("TiltoCore — installer un module")
         h = min(ech(820), max(500, app.root.winfo_screenheight() - 120))
         w.geometry(f"{min(ech(900), max(900, w.winfo_screenwidth() - 40))}x{h}")          # pas de transient : la fenêtre principale peut passer devant
         # bas de fenêtre fixe, le reste défile (ascenseur, et défilement automatique à chaque étape)
@@ -225,8 +226,7 @@ class PrepareWindow:
         self.btn_sel_conf = ttk.Button(f4, text="Sélectionner configuration…", command=self.choose_conf)
         self.btn_sel_conf.grid(row=r, column=2, sticky="w")
         r += 1
-        self.lbl_conf_cmds = ttk.Label(f4, text="", foreground="#555", wraplength=ech(640), justify="left",
-                                       font=(MONO_FONT, 8))
+        self.lbl_conf_cmds = ttk.Label(f4, text="", foreground="#555", wraplength=ech(640), justify="left")
         self.lbl_conf_cmds.grid(row=r, column=1, columnspan=3, sticky="w", padx=8)
         r += 1
         self.canaux = tk.StringVar(value=self.app.cfg.get("modele_canaux") or "Aucun")
@@ -247,8 +247,7 @@ class PrepareWindow:
         self.btn_sel_reg = ttk.Button(f4, text="Sélectionner modèle de région…", command=self.choose_region)
         self.btn_sel_reg.grid(row=r, column=2, sticky="w")
         r += 1
-        self.lbl_reg_cmds = ttk.Label(f4, text="", foreground="#555", wraplength=ech(640), justify="left",
-                                      font=(MONO_FONT, 8))
+        self.lbl_reg_cmds = ttk.Label(f4, text="", foreground="#555", wraplength=ech(640), justify="left")
         self.lbl_reg_cmds.grid(row=r, column=1, columnspan=3, sticky="w", padx=8)
         self.w_repeteur += f4.grid_slaves(row=r - 1) + f4.grid_slaves(row=r)
         r += 1
@@ -300,8 +299,22 @@ class PrepareWindow:
         self.lbl_conf_hint = ttk.Label(f4, text="", foreground="#555", wraplength=ech(520), justify="left")
         self.lbl_conf_hint.grid(row=r, column=2, columnspan=2, sticky="w", pady=(8, 0))
 
-        # 5. suivi
-        f3 = self.sec_f3 = ttk.LabelFrame(body, text="  5. Suivi  ", padding=8)
+        # 5. arrêt total, une fois le module prêt
+        f5 = self.sec_f5 = ttk.LabelFrame(body, text="  5. Désactiver pour le stockage (facultatif)  ", padding=8)
+        f5.pack(fill="x", padx=10, pady=4)
+        ttk.Label(f5, wraplength=ech(800), justify="left", text=(
+            "Éteint complètement le module, radio comprise, en gardant toute sa configuration. Il ne se rallume pas à distance : "
+            "appuie sur reset, ou coupe et remets l'alimentation (batterie comprise). Beaucoup se rallument aussi quand on "
+            "branche l'USB. Pour un long stockage, débranche la batterie si tu peux.")).pack(anchor="w")
+        bf5 = ttk.Frame(f5)
+        bf5.pack(fill="x", pady=(8, 0))
+        self.btn_off = ttk.Button(bf5, text="Désactiver le module…", command=self.desactiver, state="disabled")
+        self.btn_off.pack(side="left")
+        self.lbl_off = ttk.Label(bf5, text="", foreground="#555", wraplength=ech(600), justify="left")
+        self.lbl_off.pack(side="left", padx=10)
+
+        # 6. suivi
+        f3 = self.sec_f3 = ttk.LabelFrame(body, text="  6. Suivi  ", padding=8)
         f3.pack(fill="both", expand=True, padx=10, pady=4)
         self.banner = tk.Label(f3, text="", bg="#fff3cd", fg="#7a4b00", font=(UI_FONT, 12, "bold"),
                                wraplength=ech(800), justify="left", padx=8, pady=6)
@@ -319,6 +332,7 @@ class PrepareWindow:
         w.protocol("WM_DELETE_WINDOW", self.close)
         w.esc_busy = lambda: self.busy
 
+        w.bind("<Destroy>", lambda e: setattr(self, "ferme", True) if e.widget is w else None, add="+")
         self.confs = {}
         self.fill_defaults()
         self.load_configs()
@@ -330,6 +344,7 @@ class PrepareWindow:
         if app.cfg.get("canaux_communs", True):      # réglage « mettre à jour depuis GitHub » décoché : on ne touche à rien
             threading.Thread(target=sync, daemon=True).start()
         self.gdfu_last = None
+        self.surveiller_usb()
         threading.Thread(target=self.load_otafix, daemon=True).start()
 
     # ------------------------------------------------------------ outils d'affichage
@@ -426,8 +441,7 @@ class PrepareWindow:
         self.model.set(label)
         self.reg_cmds = list(cmds) if cmds is not None else list(self.models.get(label) or [])
         try:
-            self.lbl_reg_cmds.configure(text=f"{len(self.reg_cmds)} commandes : " + "   ".join(self.reg_cmds)
-                                        if self.reg_cmds else "aucune commande de région")
+            self.lbl_reg_cmds.configure(text=regions_en_clair(self.reg_cmds))
         except tk.TclError:
             pass
 
@@ -458,6 +472,11 @@ class PrepareWindow:
             wdg.grid() if cli else wdg.grid_remove()
         for wdg in self.w_compagnon:
             wdg.grid_remove() if cli else wdg.grid()
+        if cli:                                # arrêt total : un compagnon a son bouton
+            self.sec_f5.pack(fill="x", padx=10, pady=4, before=self.sec_f3)
+        else:
+            self.sec_f5.pack_forget()
+        self.sec_f3.configure(text=f"  {6 if cli else 5}. Suivi  ")
         self.show_canaux()
 
     def canaux_lignes(self):
@@ -572,7 +591,7 @@ class PrepareWindow:
     def conf_changed(self, quiet=False):
         m = self.confs.get(self.conf.get()) or {}
         cmds = self.conf_cmds()
-        self.lbl_conf_cmds.configure(text="   ".join(cmds) if cmds else "")
+        self.lbl_conf_cmds.configure(text=conf_en_clair(cmds))
         if m.get("region"):
             names = list(self.models)
             hit = next((n for n in names if n == m["region"] or n == m["region"] + " (perso)"), None)
@@ -929,6 +948,7 @@ class PrepareWindow:
             self.lbl_conf_hint.configure(text=ZEPH_CONF if self.zeph() and conf != "ble" else hint)
         except tk.TclError:
             pass
+        self.maj_off()
         warn = ""
         if self.erase.get() and cli_found and not self.keep.get():
             warn = ("Le module détecté est déjà configuré : tout effacer lui donne une NOUVELLE clé (nouveau nœud "
@@ -1160,7 +1180,7 @@ class PrepareWindow:
 
     def run_detect(self, keep_bl=None):
         d = dict(keep_bl or {})
-        lines = []
+        lines, busy_port = [], ""
         try:
             drive = find_uf2_drive()
             if drive:
@@ -1192,7 +1212,6 @@ class PrepareWindow:
                     lines.append("Pas d'appui sur RESET : le module est resté en mode DFU, sa configuration n'a "
                                  "pas été lue (« Détecter » pour recommencer).")
             ports = usb_ports()
-            busy_port = ""
             tgt = str(getattr(self.app.worker, "target", "") or "")
             if tgt.startswith("serial:") and self.app.connected:
                 busy_port = tgt[7:]
@@ -1282,7 +1301,8 @@ class PrepareWindow:
                         d[k] = old[k]
             if not same:
                 self.conf_manuel = False        # autre module : on rechoisit selon sa bande
-            self.det = d
+            self.det, self.det_vieux = d, False
+            self.usb_la = {x["port"] for x in d.get("ports", []) if x["port"] != busy_port} if "ports" in d else self.usb_la
             self.lbl_det.configure(text="\n".join(lines))
             self.btn_det.configure(state="normal")
             vals = [f"{p['port']} — {p['texte'] or p['desc']}" for p in d.get("ports", [])]
@@ -1348,8 +1368,15 @@ class PrepareWindow:
                                                                  ["voir l'analyse"])
                                + " (détails dans « 2. Analyse du module »).\n", "warn")
                 self.scroll_to(None, bottom=True)
+            elif getattr(self, "off_apres", False):          # détection demandée par « Désactiver le module… »
+                self.scroll_to(self.sec_f5)
+                if self.analyse_bonne() and self.det_is_cli():
+                    self.win.after(300, self.desactiver)
+                elif not self.lbl_off.cget("text"):
+                    self.lbl_off.configure(text="Ce module ne répond pas comme un répéteur MeshCore : rien n'a été éteint.")
             else:
                 self.scroll_to(self.sec_fa)
+            self.off_apres = False
         self.ui(done)
 
     # ------------------------------------------------------------ 3. installation
@@ -2006,7 +2033,12 @@ class PrepareWindow:
                 warn = ("\n\nATTENTION : aucun mot de passe admin indiqué ; un module neuf garde alors son mot de "
                         "passe par défaut.")
             warn += self.bande_alerte() + self.radio_legale(cmds)
-            shown = [("password ••••" if c.startswith("password ") else c) for c in cmds]
+            shown = [f"Nom : {name}", "Mot de passe admin : " + ("celui que tu as tapé" if p["pwd"] else "inchangé")]
+            if p["pos"]:
+                shown.append(f"Position : {p['pos'][0]:.6f}, {p['pos'][1]:.6f}")
+            if owner:
+                shown.append(f"Propriétaire : {owner}")
+            shown += [f"Configuration : {self.conf.get()}", f"Modèle de région : {self.model.get()}", "Heure du PC"]
             if not messagebox.askyesno("TiltoCore — configuration", f"Envoyer au module ({port}) ?\n\n"
                                        + "\n".join(shown) + "\n\nPuis redémarrage du module." + warn,
                                        parent=self.win, icon="warning" if warn else "question"):
@@ -2053,6 +2085,140 @@ class PrepareWindow:
                         threading.Thread(target=again, daemon=True).start()
                 self.ui(done)
         threading.Thread(target=work, daemon=True).start()
+
+    # ------------------------------------------------------------ 5. arrêt total
+    def surveiller_usb(self):
+        """Tant que la fenêtre est ouverte : quels modules sont branchés en USB (sans ouvrir leur port)."""
+        def tour():
+            while not self.ferme:
+                try:
+                    cible = str(getattr(self.app.worker, "target", "") or "")
+                    pris = cible[7:] if cible.startswith("serial:") and self.app.connected else ""
+                    la = {x["port"] for x in usb_ports() if x["port"] != pris}
+                    if la != self.usb_la:
+                        if self.det.get("port") not in la:       # débranché : l'analyse n'est plus sûre
+                            self.det_vieux = True
+                        self.usb_la = la
+                        self.ui(self.maj_off)
+                except Exception as e:
+                    log.debug("Modules en USB : %s", e)
+                time.sleep(2)
+        threading.Thread(target=tour, daemon=True).start()
+
+    def analyse_bonne(self):
+        """L'analyse affichée est bien celle du module branché maintenant."""
+        return bool(self.det.get("firmware")) and not self.det_vieux and self.det.get("port") in (self.usb_la or ())
+
+    def maj_off(self):
+        """Bouton « Désactiver le module… » : actif dès qu'un module est branché, sauf si ce n'est pas un répéteur."""
+        bonne, txt = self.analyse_bonne(), ""
+        if self.usb_la is None:                       # premier relevé pas encore fait
+            ok = False
+        elif not self.usb_la:
+            ok, txt = False, "Aucun module branché en USB."
+        elif bonne and not self.det_is_cli():
+            ok, txt = False, "Le module branché n'est pas un répéteur MeshCore."
+        else:
+            ok = True
+            txt = f"« {self.det.get('nom') or '?'} » ({self.det['port']})" if bonne else ""
+        try:
+            self.btn_off.configure(state="normal" if ok and not self.busy else "disabled")
+            self.lbl_off.configure(text=txt)
+        except tk.TclError:
+            pass
+
+    def desactiver(self):
+        if self.busy or str(self.btn_det.cget("state")) == "disabled":       # détection en cours
+            return
+        if not self.analyse_bonne():                 # pas encore analysé : détection, puis la question
+            self.off_apres = True
+            self.detect()
+            return
+        port = self.det.get("port")
+        if not self.det_is_cli():
+            return
+        nom = self.det.get("nom") or "ce module"
+        if not messagebox.askyesno("TiltoCore — désactiver", f"Éteindre complètement « {nom} » ({port}) ?\n\nSa configuration "
+                                   "est gardée. Pour le rallumer : reset, ou couper et remettre l'alimentation.",
+                                   parent=self.win):
+            return
+        self.busy = True
+        self.update_ui()
+        self.btn_det.configure(state="disabled")
+        self.ready_banner.pack_forget()
+        self.scroll_to(None, bottom=True)
+
+        def work():
+            etat = "erreur"
+            try:
+                self.say(f"\nArrêt de « {nom} » ({port})…\n")
+                etat, rep = self.eteindre_cli(port)
+                if etat == "eteint":
+                    etat = self.suivre_arret(port)
+                self.say(*{
+                    "eteint": (f"✔ « {nom} » est éteint : tu peux le débrancher et le ranger.\n", "ok"),
+                    "revenu": ("Le module s'est éteint puis rallumé : l'alimentation USB l'a réveillé. Débranche-le, puis éteins-le "
+                               "avec son bouton ou en débranchant la batterie.\n", "warn"),
+                    "refus": (f"Le module n'est PAS éteint, il a répondu : {rep}\nSon firmware ne connaît sans doute pas cette "
+                              "commande : mets-le à jour, ou débranche la batterie.\n", "err"),
+                    "allume": ("Le module répond encore, il n'est PAS éteint. Réessaie.\n", "err")}[etat])
+            except Exception as e:
+                log.exception("Arrêt du module")
+                self.say(f"Échec de l'arrêt : {e or 'pas de réponse'}\n", "err")
+
+            def done():
+                self.busy = False
+                try:
+                    if etat == "eteint":
+                        self.det = {}
+                        self.port.set("")
+                        self.lbl_det.configure(text=f"« {nom} » est éteint. Branche un autre module, puis « Détecter ».")
+                    self.update_ui()
+                    self.btn_det.configure(state="normal")
+                except tk.TclError:                  # fenêtre fermée
+                    pass
+            self.ui(done)
+        threading.Thread(target=work, daemon=True).start()
+
+    def eteindre_cli(self, port):
+        """« poweroff » sur la console : ("eteint", ""), ("refus", réponse) ou ("allume", "")."""
+        import serial
+        s = serial.Serial()
+        s.port, s.baudrate, s.timeout = port, 115200, 0.2
+        s.dtr = s.rts = False                        # ESP32 : ni ouvrir ni fermer le port ne doit le redémarrer
+        if any(x["port"] == port and x["vid"] == 0x2FE3 for x in usb_ports()):
+            s.dtr = True                             # ZephCore : il attend ce signal du PC
+        s.open()
+        try:
+            time.sleep(0.5)
+            _ser_read(s, 0.6)
+            cli_send(s, "", 0.4)
+            try:
+                rep = cli_reply(cli_send(s, "poweroff", 2.5))
+                if rep:
+                    return "refus", rep
+                if cli_reply(cli_send(s, "ver", 1.5)):
+                    return "allume", ""
+            except (OSError, serial.SerialException) as e:       # port disparu : le module s'est éteint
+                log.info("poweroff : %s", e)
+            return "eteint", ""
+        finally:
+            try:
+                s.close()
+            except Exception:
+                pass
+
+    def suivre_arret(self, port, duree=12):
+        """Le port USB disparaît quand le module s'éteint (sauf avec une puce USB séparée) ; s'il revient, le module s'est
+        rallumé."""
+        parti, fin = False, time.time() + duree
+        while time.time() < fin:
+            la = port in [x["port"] for x in usb_ports()]
+            if parti and la:
+                return "revenu"
+            parti = parti or not la
+            time.sleep(0.5)
+        return "eteint"
 
     # ------------------------------------------------------------ lecture du bootloader (nRF52)
     def read_bootloader(self):

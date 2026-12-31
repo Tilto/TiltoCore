@@ -1,5 +1,16 @@
-TiltoCore 1.12.8 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.13.0 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
 Site du projet : https://wiki.liegehacker.space/books/developpements/page/client-meshcore-tiltocore
+
+NOUVEAUTES 1.13.0 : Protection contre un blocage : TiltoCore pouvait se figer sans se fermer. Si la
+  fenetre ne repond plus, "Quitter" et "Redemarrer" de l'icone le ferment de force (12 s) et le
+  journal note ou il est arrete. "Preparer un module" devient "Installer un module", premier outil :
+  configuration et regions expliquees en clair, et derniere etape facultative pour eteindre un
+  repeteur avant de le stocker. Configuration d'un repeteur : "Desactiver le module..." (pause du
+  relais et "Reactiver", redemarrage, arret total, avec les explications). Fenetres : toujours
+  entieres dans l'ecran ; sous Ubuntu, une fiche ne s'ouvre plus en simple barre verticale. La
+  fenetre "Liaison compagnon" se ferme des que la connexion est etablie. Messages : heure en rouge
+  clair quand l'horloge de l'expediteur avance. Mises a jour : "Retelecharger la derniere version".
+  Regions d'Allemagne et noms en clair.
 
 NOUVEAUTES 1.12.8 : Linux : le menu du clic droit se ferme quand on clique a cote (il restait
   ouvert). Voisins : quand plusieurs noeuds ont le meme identifiant court, le plus probable est
@@ -143,7 +154,7 @@ NOUVEAUTES 1.11.1 : Repeteurs (configuration) : bouton "Envoyer toute la configu
   module" peut passer derriere la fenetre principale. Fenetre principale rapetissee : la
   zone de saisie et les boutons restent visibles, ascenseur dans la liste des canaux.
 
-NOUVEAUTES 1.11.0 : Outils > "Preparer un module..." (fichier tc_preparation.py) : assistant
+NOUVEAUTES 1.11.0 : Outils > "Preparer un module..." (devenu "Installer un module...") (fichier tc_preparation.py) : assistant
   pour un module neuf ou a recycler branche en USB. 1. Detection (port, puce, firmware,
   bootloader ; en mode DFU, lecture de INFO_UF2.TXT puis un appui sur RESET). 2. Analyse :
   firmware, role, version, nom, cle, radio, modele, bootloader (OTAFIX, GDFU ou d'origine),
@@ -156,7 +167,12 @@ NOUVEAUTES 1.11.0 : Outils > "Preparer un module..." (fichier tc_preparation.py)
   configuration (modeles_config.json, commun, et modeles_config_perso.json ; type repeteur
   ou compagnon), modele de region, radio, position GPS (lue sur le module, sinon celle du
   PC ; liens Google Maps / OpenStreetMap), proprietaire (tchiniss.net par defaut).
-  5. Suivi : journal, puis "Module pret : il peut etre mis en place". Boite "Modele de
+  Configuration et regions sont expliquees en clair ; leurs commandes se voient avec les boutons
+  "Selectionner...".
+  5. Desactiver pour le stockage (facultatif, repeteur et room server) : eteint le module
+  (poweroff), sa configuration est gardee ; a rallumer sur place (reset ou alimentation).
+  Le bouton est actif des qu'un module est branche en USB ; il le detecte lui-meme si besoin.
+  6. Suivi : journal, puis "Module pret : il peut etre mis en place". Boite "Modele de
   region" partagee avec la configuration d'un repeteur. Liaison module : clic droit sur un
   profil = Utiliser, Se deconnecter, Supprimer (deplace dans modules_supprimes/).
 
@@ -458,7 +474,8 @@ AFFICHAGE
   charge). Une version de TiltoCore anterieure ne relit pas ces secrets brouilles.
 - Un clic sur un canal affiche tout son historique, positionne sur le message le plus recent.
 - Case "Trier par heure d'envoi" : decochee = tri par heure de reception sur le PC
-  (utile si l'horloge d'un expediteur est fausse).
+  (utile si l'horloge d'un expediteur est fausse). Heure d'envoi en rouge clair : l'horloge de
+  l'expediteur avance (message recu plus d'une minute avant son heure d'envoi).
 - Couleurs : fond blanc = recu, fond bleu = emis, fond jaune = nouveau (pas encore vu),
   fond vert clair = on t'interpelle (@[ton nom]) ; s'il est nouveau, l'heure et le nom sont en jaune.
   Un point devant un canal signale des messages non lus.
@@ -599,6 +616,9 @@ noms_regions.json, notes.json (notes rangees par cle publique) et tiltocore.log.
   radio) et s'y connecte, avec la reconnexion automatique habituelle. Tant qu'il n'est pas
   connecte, ses messages restent lisibles ; ce qui demande le module est grise ou affiche
   un message en rouge (barre d'etat, terminal), sans boite a fermer.
+  Une connexion lancee depuis cette fenetre la ferme des qu'elle est etablie.
+  Fenetre figee : "Quitter" et "Redemarrer" de l'icone ferment TiltoCore de force apres 12 s, et le
+  journal (tiltocore.log) note ou le programme est arrete.
   "Se deconnecter du module" / "Se connecter au module" : coupe ou retablit la liaison
   physique en gardant son profil.
   "Ajouter un module..." : recherche Bluetooth (8 s) et ports USB ; double-clic ou
@@ -802,7 +822,10 @@ VOISINS (bouton "Voisins...")
   configuration..., M'annoncer (advert.zerohop, puis 3 s apres advert = flood) ; ligne 2,
   Modele de region..., Lire les regions, Voisins..., Synchroniser l'heure (PC) (envoie
   time <heure du PC>), Lire l'heure ; ligne 3, Hash 2 octets (set path.hash.mode 1,
-  firmware 1.14+), Lire le hash, Version, Redemarrer. Terminal : toute commande CLI du repeteur
+  firmware 1.14+), Lire le hash, Version, Redemarrer.
+  "Desactiver le module..." ouvre une fenetre avec trois choix expliques : mettre en pause (set repeat
+  off : ne relaie plus, reste joignable, reste en pause apres un redemarrage ; "Reactiver"),
+  redemarrer, arret total (poweroff : a rallumer sur place). Terminal : toute commande CLI du repeteur
   (fleches haut/bas = historique) ; les reponses arrivent par radio (quelques secondes).
 - Nom du repeteur en titre (cliquable) : ouvre sa fiche, refaite avec les dernieres infos lues.
 - Boutons grises tant qu'on n'est pas connecte au repeteur : les commandes (heure, version,
@@ -935,7 +958,7 @@ VOISINS (bouton "Voisins...")
   (demarrage, puis 1 fois par jour, ou Reglages > "Synchroniser maintenant") ; les tiens sont
   dans modeles_config_perso.json, jamais remplaces. Modeles fournis, chacun en repeteur et en
   compagnon : "Wallonie 868" (869.618 / 62.5 / SF8 / CR8, 22 dBm) et "Wallonie 433" (EU 433
-  Narrow : 433.650 / 62.5 / SF8 / CR8, 10 dBm). "Preparer un module" choisit la bande d'apres le
+  Narrow : 433.650 / 62.5 / SF8 / CR8, 10 dBm). "Installer un module" choisit la bande d'apres le
   nom de la carte (433, SX1268, SX1278...), sinon d'apres la frequence reglee sur le module ;
   administration d'un repeteur : bande du compagnon. Le firmware ne dit PAS pour quelle bande la
   carte est faite : une carte 433 neuve est reglee d'origine sur 869.618, il faut alors choisir
@@ -947,14 +970,14 @@ VOISINS (bouton "Voisins...")
   version gardee ; une carte absente du stock n'est jamais remplacee par une carte voisine.
   "Installer" sans module branche (ESP32) : les fichiers et l'outil esptool sont telecharges
   d'avance, rien n'est flashe ; pratique avant d'aller pres d'un module hors reseau.
-  Firmware compile maison (fenetre Firmware et "Preparer un module") : premiere entree de la liste des cartes, "-- Fichier
+  Firmware compile maison (fenetre Firmware et "Installer un module") : premiere entree de la liste des cartes, "-- Fichier
   local --", puis "Selectionner le fichier...". Le contenu est analyse : puce, programme seul
   (0x10000) ou complet (0x0), .uf2, .zip Bluetooth ; un bootloader ou un autre fichier est
   refuse. Flash ESP32 (les deux fenetres) : la puce du module est verifiee avant d'ecrire, et un
   2e essai guide la manoeuvre BOOT + RESET. Le fichier n'est pas copie, et il est relu a chaque installation. Marche sans Internet.
   Bouton "Dossier firmware" ; un fichier officiel peut y etre copie ou efface a la main.
 - Changer de marque de firmware (repeteurs, USB) : "Passer a ZephCore..." ou "Passer a MeshCore officiel..." dans
-  "Preparer un module". Rien n'est installe si la cle privee n'a pas pu etre lue. Le mot de passe admin est a retaper (le
+  "Installer un module". Rien n'est installe si la cle privee n'a pas pu etre lue. Le mot de passe admin est a retaper (le
   module ne le donne pas). En cas de panne apres l'installation : "Modules extraits..." > "Remettre dans le module
   branche...". Sur un ESP32, la memoire est entierement effacee avant. Les compagnons ne sont pas encore pris en charge.
 - "Modules extraits..." (modules_extraits.json) : par module, cle publique, nom, type, firmware, carte, date et reglages lus.
@@ -975,10 +998,10 @@ VOISINS (bouton "Voisins...")
   la position, le proprietaire, les droits d'acces ni le mot de passe admin. Pour un compagnon extrait : tous ses
   reglages (radio, puissance, region, hash, partage de la position, accuses, telemetrie, ajout des contacts, delais). Ses canaux et ses contacts sont proposes a part, dans "Canaux et contacts" : "Canaux de ..."
   (preselectionne quand tu choisis sa copie) ou "Canaux et contacts de ..." (cles des canaux prives comprises ; rien n'est efface du compagnon d'arrivee).
-- "Preparer un module" n'affiche que ce qui concerne le role : mot de passe, modele de region et
+- "Installer un module" n'affiche que ce qui concerne le role : mot de passe, modele de region et
   proprietaire pour un repeteur / room server ; "Canaux et contacts" pour un compagnon (USB ou
   Bluetooth), envoyes avec la configuration.
-- "Envoyer toute la configuration..." (modele de configuration) : meme boite que dans "Preparer un module" (modeles de type
+- "Envoyer toute la configuration..." (modele de configuration) : meme boite que dans "Installer un module" (modeles de type
   repeteur, communs et perso). "Appliquer au repeteur" demande confirmation, puis envoie par
   la radio les commandes du modele et celles du modele de region associe ; le terminal donne
   a la fin les commandes refusees ou sans reponse. Un avertissement s'affiche si la radio du
@@ -1244,7 +1267,7 @@ FICHIERS DU PROGRAMME (a garder ensemble dans le dossier, tous de la meme versio
   tc_flash.py        recherche des firmwares, stock hors ligne, flash USB et Bluetooth
   tc_firmware.py     fenetre "Firmware"
   tc_modeles.py      module lu en USB, modeles de configuration
-  tc_preparation.py  fenetre "Preparer un module"
+  tc_preparation.py  fenetre "Installer un module"
   tc_liens.py        liens meshcore:// du navigateur
   tc_extraits.py     modules extraits, changement MeshCore / ZephCore
 
@@ -1257,7 +1280,7 @@ LIENS meshcore:// DU NAVIGATEUR (Windows et Linux)
 
 REGLES RADIO (Belgique et France)
   Avant d'envoyer une frequence, une puissance ou un temps d'emission hors des bandes sans
-  licence, TiltoCore previent (compagnon, repeteur, "Preparer un module") ; on peut continuer.
+  licence, TiltoCore previent (compagnon, repeteur, "Installer un module") ; on peut continuer.
   Le pays est celui de "Region du programme" (Reglages > MeshCore) ; rien pour les autres pays.
   Limites principales : 869,4 a 869,65 MHz = 27 dBm (500 mW), 10 % du temps ; 433,05 a
   434,79 MHz = 10 dBm (10 mW), 10 %. TiltoCore compare la puissance reglee sur l'emetteur ;

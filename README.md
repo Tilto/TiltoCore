@@ -62,7 +62,8 @@ Les changements sensibles demandent une confirmation.
 ## Administrer un répéteur à distance
 
 Par la radio : terminal CLI complet, heure, nom, position, modèles de région (communs ou perso),
-voisins du répéteur, annonces, propriétaire, détection de boucle, gestion des accès (droits des clés).
+voisins du répéteur, annonces, propriétaire, détection de boucle, gestion des accès (droits des clés),
+pause du relais, redémarrage ou arrêt total.
 Le mot de passe admin n'est tapé qu'une fois par compagnon ; il n'est jamais enregistré.
 
 ![Configuration d'un répéteur par la radio](captures/tiltocore-configuration-repeteur.png)
@@ -76,9 +77,9 @@ Bluetooth fiable.
 
 ![Firmware d'un répéteur : version installée, dernière version et bootloader OTAFIX](captures/tiltocore-firmware-repeteur.png)
 
-## Préparer un module neuf ou à recycler
+## Installer un module neuf ou à recycler
 
-**Outils > Préparer un module…** : tu branches le module en USB, et un assistant fait tout, étape par
+**Outils > Installer un module…** : tu branches le module en USB, et un assistant fait tout, étape par
 étape :
 
 1. **Détection** : port, puce, firmware présent, bootloader (OTAFIX, GDFU ou d'origine, lu dans
@@ -91,7 +92,8 @@ Bluetooth fiable.
 4. **Configuration** : nom, mot de passe admin, **modèle de configuration** (`modeles_config.json`,
    type répéteur ou compagnon), modèle de région, radio, position GPS (lue sur le module ou celle du
    PC, avec liens vers la carte), propriétaire.
-5. **Suivi** : journal, puis « Module prêt : il peut être mis en place ».
+5. **Désactiver pour le stockage** (facultatif) : éteint un répéteur en gardant sa configuration.
+6. **Suivi** : journal, puis « Module prêt : il peut être mis en place ».
 
 Un répéteur peut aussi **changer de firmware** (MeshCore officiel ↔ [ZephCore](https://github.com/liquidraver/ZephCore),
 non officiel) en gardant sa clé et sa configuration : TiltoCore les lit en USB, installe l'autre firmware, puis
@@ -169,7 +171,7 @@ dans le même dossier :
 | `tc_flash.py` | recherche des firmwares, stock hors ligne, flash USB et Bluetooth |
 | `tc_firmware.py` | fenêtre « Firmware » |
 | `tc_modeles.py` | module lu en USB, modèles de configuration |
-| `tc_preparation.py` | assistant « Préparer un module » |
+| `tc_preparation.py` | assistant « Installer un module » |
 | `tc_liens.py` | liens meshcore:// du navigateur |
 | `tc_extraits.py` | modules extraits, changement MeshCore / ZephCore |
 

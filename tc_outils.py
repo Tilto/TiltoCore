@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.8 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.13.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -13,13 +13,12 @@ class ToolsWindow:
 
     TOOLS = [
         # (section, libellé du bouton, explication, fonction(app))
+        ("Module", "Installer un module…",
+         "Configure en quelques clics un module prêt à l'emploi. Branche-le en USB, neuf ou à recycler : TiltoCore "
+         "installe le firmware, règle tout et te guide.", lambda app: open_prepare(app)),
         ("Module", "Firmware du compagnon…",
          "Version installée, dernière version officielle, mise à jour par USB ou Bluetooth (DFU), "
          "bootloader OTAFIX.", lambda app: open_own_firmware(app)),
-        ("Module", "Préparer un module…",
-         "Module neuf ou à recycler branché en USB : détection, choix du rôle, du firmware et de la "
-         "configuration, installation guidée (double RESET…) : le module est prêt à l'emploi.",
-         lambda app: open_prepare(app)),
         ("Module", "Modules extraits…",
          "Configurations gardées sur ce PC : répéteurs lus en USB ou par la radio (à remettre dans un module), et "
          "compagnons.", lambda app: ExtraitsWindow.open(app)),
@@ -252,7 +251,7 @@ def bilan_texte(b):
 
 
 async def installer_canaux_usb(mc, lignes, max_canaux=40):
-    """Comme installer_canaux, sur un compagnon ouvert directement (USB, « Préparer un module »)."""
+    """Comme installer_canaux, sur un compagnon ouvert directement (USB, « Installer un module »)."""
     c, channels, res = mc.commands, [], []
     for i in range(max_canaux):
         r = await c.get_channel(i)

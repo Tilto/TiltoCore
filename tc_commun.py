@@ -3,7 +3,7 @@
 Mêmes valeurs que dans tiltocore.pyw (le fichier à lancer). Chaque module tc_*.py fait
 « from tc_commun import * » ; les fonctions et classes de tiltocore.pyw (fenêtres, worker,
 config…) y sont reliées au démarrage par tiltocore.pyw (relier_modules).
-Fait partie de TiltoCore 1.12.8 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.13.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 import asyncio  # noqa: F401
@@ -24,6 +24,7 @@ import time  # noqa: F401
 import urllib.error  # noqa: F401
 import urllib.parse  # noqa: F401
 import urllib.request  # noqa: F401
+import weakref  # noqa: F401
 import webbrowser  # noqa: F401
 import tkinter as tk  # noqa: F401
 from tkinter import ttk, messagebox, simpledialog  # noqa: F401
@@ -63,6 +64,231 @@ def regler_echelle(root):
         logging.getLogger("app").exception("Échelle de l'affichage")
 
 
+_A_LIBERER = collections.deque()          # variables et images Tk à effacer par le fil principal
+
+
+def proteger_tk(root):
+    """Après la fermeture d'une fenêtre, Python efface ses variables et images quand il fait le ménage, parfois depuis un
+    fil de fond (téléchargement, Bluetooth). Tk ne le supporte pas : TiltoCore pouvait planter. L'effacement est alors
+    gardé pour le fil principal."""
+    from tkinter import font as tkfont
+    classes = [tk.Variable, tk.Image, tkfont.Font]
+    try:
+        from PIL import ImageTk                      # QR codes
+        classes += [ImageTk.PhotoImage, ImageTk.BitmapImage]
+    except Exception:
+        pass
+    for classe in classes:
+        orig = classe.__del__
+        if getattr(orig, "protege", False):
+            continue
+
+        def efface(self, orig=orig):
+            if threading.current_thread() is threading.main_thread():
+                orig(self)
+            else:
+                _A_LIBERER.append((orig, self))
+        efface.protege = True
+        classe.__del__ = efface
+
+    def vider():
+        while _A_LIBERER:
+            orig, objet = _A_LIBERER.popleft()
+            try:
+                orig(objet)
+            except Exception:
+                pass
+        root.after(2000, vider)
+    root.after(2000, vider)
+
+
+class Vigie:
+    """Surveille la fenêtre depuis un fil à part. Si elle ne répond plus : le journal reçoit l'endroit où chaque fil est
+    arrêté, et « Quitter » ou « Redémarrer » de l'icône ferment TiltoCore de force. N'utilise pas `logging` : son
+    verrou peut être tenu par le fil bloqué. Compte ses propres tours, pour ignorer une mise en veille du PC."""
+    FIGE = 30                              # secondes sans réponse avant d'écrire dans le journal
+    FORCE = 12                             # secondes sans réponse après « Quitter » avant de forcer
+
+    def __init__(self, root, journal, relancer=None):
+        self.root, self.journal, self.relancer = root, journal, relancer
+        self.bat, self.fini, self.demande, self.attente = 0, False, None, 0
+        self._battre()
+        threading.Thread(target=self._veiller, daemon=True, name="vigie").start()
+
+    def _battre(self):                     # fil de la fenêtre ; continue pendant les boîtes de dialogue
+        self.bat += 1
+        self.root.after(1000, self._battre)
+
+    def quitter(self, relance=False):
+        """« Quitter » ou « Redémarrer » choisi dans l'icône (la demande normale est envoyée à part)."""
+        self.demande, self.attente = ("relance" if relance else "quitte"), 0
+
+    def _ecrire(self, texte, niveau="WARNING"):
+        try:
+            with open(self.journal, "a", encoding="utf-8") as f:
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')},000 {niveau} vigie: {texte}\n")
+        except OSError:
+            pass
+
+    def fils(self):
+        """Où en est chaque fil : nom, puis fichier:ligne fonction (sans les dossiers), du plus récent au plus ancien."""
+        noms, r = {t.ident: t.name for t in threading.enumerate()}, []
+        for ident, cadre in sys._current_frames().items():
+            if ident == threading.get_ident():
+                continue
+            pile = []
+            while cadre is not None and len(pile) < 25:
+                c = cadre.f_code
+                pile.append(f"{os.path.basename(c.co_filename)}:{cadre.f_lineno} {c.co_name}")
+                cadre = cadre.f_back
+            r.append(f"  [{noms.get(ident, ident)}] " + " < ".join(pile))
+        return "\n".join(r)
+
+    def _veiller(self):
+        vu, muet, signale = self.bat, 0, False
+        while not self.fini:
+            time.sleep(1)
+            if self.fini:
+                return
+            if self.bat != vu:
+                vu = self.bat
+                if signale:
+                    self._ecrire(f"La fenêtre répond à nouveau (arrêt d'environ {muet} s)", "INFO")
+                muet, signale, self.attente = 0, False, 0
+                continue
+            muet += 1
+            if muet >= self.FIGE and not signale:
+                signale = True
+                self._ecrire(f"La fenêtre ne répond plus depuis {muet} s. État des fils :\n{self.fils()}")
+            if self.demande:
+                self.attente += 1
+                if self.attente >= self.FORCE:
+                    self._forcer(signale)
+
+    def _forcer(self, signale):
+        self._ecrire(f"Fermeture forcée : la fenêtre ne répond pas à « {'Redémarrer' if self.demande == 'relance' else 'Quitter'} »"
+                     + ("" if signale else ". État des fils :\n" + self.fils()))
+        _ECRITURE.acquire(timeout=3)       # laisse finir un enregistrement en cours
+        if self.demande == "relance" and self.relancer:
+            t = threading.Thread(target=self.relancer, daemon=True)
+            t.start()
+            t.join(5)
+        os._exit(1)
+
+
+_ZONES = {"t": 0.0, "v": []}
+
+
+def _ecrans_linux():
+    """Écrans (x, y, largeur, hauteur) sous Linux : Tk ne connaît que la surface totale. Relu au plus toutes les 10 s."""
+    if time.time() - _ZONES["t"] < 10:
+        return _ZONES["v"]
+    _ZONES.update(t=time.time(), v=[])
+    try:
+        from Xlib import display
+        from Xlib.ext import randr  # noqa: F401
+        d = display.Display()
+        try:
+            r = d.screen().root
+            _ZONES["v"] = [(m.x, m.y, m.width_in_pixels, m.height_in_pixels) for m in r.xrandr_get_monitors().monitors]
+            p = r.get_full_property(d.intern_atom("_NET_WORKAREA"), 0)      # sans les barres du bureau
+            if p and len(p.value) >= 4:
+                ax, ay, al, ah = list(p.value)[:4]
+                _ZONES["v"] = [z for z in ((max(x, ax), max(y, ay), min(x + l, ax + al) - max(x, ax),
+                                            min(y + h, ay + ah) - max(y, ay)) for x, y, l, h in _ZONES["v"])
+                               if z[2] > 300 and z[3] > 200]
+        finally:
+            d.close()
+    except Exception as e:
+        logging.getLogger("app").debug("Écrans : %s", e)
+    return _ZONES["v"]
+
+
+def zone_ecran(w):
+    """Place utilisable (x, y, largeur, hauteur) de l'écran où se trouve la fenêtre w, sans la barre des tâches."""
+    mx, my = w.winfo_rootx() + w.winfo_width() // 2, w.winfo_rooty() + min(20, w.winfo_height() // 2)
+    try:
+        if IS_WIN:
+            import ctypes
+            from ctypes import wintypes
+
+            class Info(ctypes.Structure):
+                _fields_ = [("taille", wintypes.DWORD), ("ecran", wintypes.RECT), ("libre", wintypes.RECT), ("d", wintypes.DWORD)]
+            u = ctypes.WinDLL("user32")
+            u.MonitorFromPoint.argtypes, u.MonitorFromPoint.restype = [wintypes.POINT, wintypes.DWORD], ctypes.c_void_p
+            u.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(Info)]
+            i = Info()
+            i.taille = ctypes.sizeof(Info)
+            if u.GetMonitorInfoW(u.MonitorFromPoint(wintypes.POINT(mx, my), 2), ctypes.byref(i)):      # 2 : le plus proche
+                r = i.libre
+                return r.left, r.top, r.right - r.left, r.bottom - r.top
+        elif IS_MAC:
+            from AppKit import NSScreen
+            ecrans = list(NSScreen.screens())
+            haut = ecrans[0].frame().size.height            # macOS compte depuis le bas de l'écran principal
+            zones = []
+            for s in ecrans:
+                v = s.visibleFrame()
+                zones.append((int(v.origin.x), int(haut - v.origin.y - v.size.height), int(v.size.width), int(v.size.height)))
+            return _plus_proche(zones, mx, my)
+        elif _ecrans_linux():
+            return _plus_proche(_ecrans_linux(), mx, my)
+    except Exception as e:
+        logging.getLogger("app").debug("Zone de l'écran : %s", e)
+    return 0, 25 if IS_MAC else 0, w.winfo_screenwidth(), w.winfo_screenheight() - (100 if IS_MAC else 60)
+
+
+def _plus_proche(zones, x, y):
+    return min(zones, key=lambda z: max(z[0] - x, 0, x - z[0] - z[2]) + max(z[1] - y, 0, y - z[1] - z[3]))
+
+
+def garder_visible(w):
+    """Ramène la fenêtre w entièrement dans son écran ; plus grande que l'écran, elle est réduite à sa taille."""
+    try:
+        if not w.winfo_viewable() or w.overrideredirect() or w.state() != "normal":
+            return
+        if w.attributes("-fullscreen") if not IS_LINUX else False:
+            return
+        zx, zy, zl, zh = zone_ecran(w)
+        x, y, l, h = w.winfo_x(), w.winfo_y(), w.winfo_width(), w.winfo_height()
+        bord, titre = max(0, w.winfo_rootx() - x), max(0, w.winfo_rooty() - y)
+        if not 0 < titre < 120:
+            titre = 0 if IS_MAC else 37
+        nl, nh = min(l, zl), min(h, zh - titre)
+        nx = max(zx - bord, min(x, zx + zl - nl - bord))
+        ny = max(zy, min(y, zy + zh - nh - titre))
+        if (nl, nh) != (l, h):
+            ml, mh = w.minsize()
+            w.minsize(min(ml, nl), min(mh, nh))
+            w.geometry(f"{nl}x{nh}+{nx}+{ny}")
+        elif (nx, ny) != (x, y):
+            w.geometry(f"+{nx}+{ny}")               # position seule : la fenêtre continue de suivre son contenu
+    except (tk.TclError, ValueError):
+        pass
+
+
+def surveiller_fenetres(root):
+    """Toutes les fenêtres : ramenées dans l'écran à l'ouverture, et quand leur contenu les agrandit. Déplacées ou
+    agrandies à la souris, elles restent où l'utilisateur les met."""
+    vues = weakref.WeakKeyDictionary()
+
+    def ouverte(e):
+        if isinstance(e.widget, (tk.Toplevel, tk.Tk)) and e.widget not in vues:
+            vues[e.widget] = (e.widget.winfo_width(), e.widget.winfo_height())
+            e.widget.after_idle(garder_visible, e.widget)
+
+    def change(e):
+        w = e.widget
+        if w not in vues or (e.width, e.height) == vues[w]:
+            return
+        plus, vues[w] = e.width > vues[w][0] or e.height > vues[w][1], (e.width, e.height)
+        if plus and (e.width, e.height) == (w.winfo_reqwidth(), w.winfo_reqheight()):
+            w.after_idle(garder_visible, w)
+    for classe in ("Toplevel", root.winfo_class()):
+        root.bind_class(classe, "<Map>", ouverte, add="+")
+        root.bind_class(classe, "<Configure>", change, add="+")
+
+
 def corps_defilant(w):
     """Cadre où construire le contenu de la fenêtre w. Il remplit la fenêtre ; si elle est trop basse pour tout montrer (petit
     écran, grande police), un ascenseur apparaît à droite et la molette défile."""
@@ -78,7 +304,7 @@ def corps_defilant(w):
         rl, rh = f.winfo_reqwidth(), f.winfo_reqheight()
         if vu.get("req") != (rl, rh) and rl > 1:             # taille souhaitée de la fenêtre, si elle n'est pas fixée
             vu["req"] = (rl, rh)
-            cv.configure(width=rl, height=min(rh, w.winfo_screenheight() - 100))
+            cv.configure(width=rl, height=min(rh, zone_ecran(w)[3] - 45))
         lx, hx = cv.winfo_width(), cv.winfo_height()
         if hx <= 1:
             return
@@ -137,8 +363,8 @@ def ech(n):
 def taille(larg, haut):
     """« LxH » agrandi pour cet écran, sans le dépasser."""
     lx, hx = ech(larg), ech(haut)
-    if ECHELLE[0] > 1 and ECHELLE[1]:
-        lx, hx = max(larg, min(lx, ECHELLE[1] - 40)), max(haut, min(hx, ECHELLE[2] - 100))
+    if ECHELLE[1]:
+        lx, hx = min(lx, ECHELLE[1] - 40), min(hx, ECHELLE[2] - 100)
     return f"{lx}x{hx}"
 log = logging.getLogger("app")
 

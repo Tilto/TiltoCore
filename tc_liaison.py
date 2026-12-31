@@ -3,7 +3,7 @@ déconnexion, ajout d'un module (recherche Bluetooth et USB).
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.8 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.13.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -50,6 +50,7 @@ class LiaisonWindow:
         self.app = app
         self.found = []
         self.reprise = False             # liaison coupée pour la recherche : à reprendre si on n'en choisit pas d'autre
+        self.attendu = None              # adresse dont la connexion a été lancée d'ici : établie, la fenêtre se ferme
         w = self.win = tk.Toplevel(app.root)
         w.title("TiltoCore — liaison compagnon")
         w.geometry(taille(820, 560))
@@ -129,6 +130,13 @@ class LiaisonWindow:
         if not (self.app.connected or self.app.worker.want):
             self.connect_current()
 
+    def connexion_etablie(self):
+        """Connexion lancée depuis cette fenêtre et établie : elle n'a plus rien à dire, elle se ferme. Une reconnexion
+        automatique, elle, ne ferme pas la fenêtre."""
+        if self.attendu and str(self.app.worker.target) == self.attendu:
+            self.attendu, self.reprise = None, False
+            self.win.destroy()
+
     # ------------------------------------------------------------ affichage
     def say(self, text, color="#555"):
         try:
@@ -199,6 +207,7 @@ class LiaisonWindow:
         mj = read_module_json(os.path.join(MODULES_DIR, mid))
         cx = mj.get("connexion") or {}
         target = cx.get("adresse")
+        self.attendu = str(target) if target else None
         if target:
             app.cfg["adresse"] = target
             app.cfg["appareil"] = cx.get("appareil") or target
@@ -272,6 +281,7 @@ class LiaisonWindow:
             self.say("Ce profil ne sait pas encore comment joindre son compagnon : « Ajouter un compagnon… ».",
                      "#b26b00")
             return
+        self.attendu = str(target)
         self.app.cfg["adresse"] = target
         self.app.cfg["appareil"] = cx.get("appareil") or self.app.cfg.get("appareil") or target
         save_config(self.app.cfg)
@@ -282,7 +292,7 @@ class LiaisonWindow:
     def toggle(self):
         if self.app.connected or self.app.worker.want:
             self.say("Déconnexion du compagnon (son profil reste affiché)…")
-            self.reprise = False
+            self.reprise, self.attendu = False, None
             self.app.on_disconnect()
             # le bouton devient « Se connecter » : bloqué un instant, sinon un 2e clic reconnecte aussitôt
             self.btn_cx.configure(state="disabled")
@@ -299,7 +309,7 @@ class LiaisonWindow:
 
     def add_module(self):
         coupe = self.app.connected or self.app.worker.want
-        self.reprise = self.reprise or coupe
+        self.reprise, self.attendu = self.reprise or coupe, None
         self.say((f"{MODULE_INFO.get('nom') or 'Le compagnon actuel'} est déconnecté pendant la recherche. " if coupe
                   else "") + "Recherche des compagnons : Bluetooth (8 s) et ports USB… Le téléphone doit être "
                  "déconnecté du compagnon.")
@@ -362,6 +372,7 @@ class LiaisonWindow:
         self.reprise = False
         app, wk = self.app, self.app.worker
         target = x["adresse"]
+        self.attendu = str(target)
         app.cfg["adresse"] = target
         app.cfg["appareil"] = x.get("nom") or target
         save_config(app.cfg)

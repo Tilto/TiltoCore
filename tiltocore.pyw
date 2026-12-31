@@ -196,7 +196,7 @@ DEFAULT_CONFIG = {
     "mes_repeteurs": {},           # répéteurs où je me suis connecté en admin : {clé: nom} (publiés sur la carte)
 }
 PUBLIC_KEY = "8b3387e9c5cdea6ac9e5edbaa115cd72"
-VERSION = "1.12.8"
+VERSION = "1.13.0"
 LICENCE = "Creative Commons BY-NC-SA 4.0"
 LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.fr"
 AUTEUR = "Tilto / Pascal Duc"
@@ -1130,7 +1130,11 @@ def _tray_image(alert=False):
 class Tray:
     """Icône TiltoCore dans la zone de notification de Windows."""
 
-    def __init__(self, ui_queue):
+    def __init__(self, ui_queue, vigie=None):
+        def sortir(relance):
+            if vigie is not None:                    # fenêtre figée : la vigie ferme de force
+                vigie.quitter(relance)
+            ui_queue.put(("tray_restart" if relance else "tray_quit", {}))
         # macOS : pystray exige le fil principal, déjà occupé par tkinter -> pas d'icône dans la barre des
         # menus ; la fenêtre se réduit dans le Dock et les notifications passent par osascript.
         self.ok = pystray is not None and not IS_MAC
@@ -1143,8 +1147,8 @@ class Tray:
             pystray.MenuItem("Afficher / réduire", lambda *a: ui_queue.put(("tray_toggle", {})),
                              default=True, visible=False),
             pystray.MenuItem("Ouvrir TiltoCore", lambda *a: ui_queue.put(("tray_show", {}))),
-            pystray.MenuItem("Redémarrer l'application", lambda *a: ui_queue.put(("tray_restart", {}))),
-            pystray.MenuItem("Quitter", lambda *a: ui_queue.put(("tray_quit", {}))),
+            pystray.MenuItem("Redémarrer l'application", lambda *a: sortir(True)),
+            pystray.MenuItem("Quitter", lambda *a: sortir(False)),
         )
         self.icon = pystray.Icon("TiltoCore", self.img, "TiltoCore", menu)
         self._hook_balloon_click(ui_queue)
@@ -1314,6 +1318,8 @@ class App(MajApp):
         root.title(f"TiltoCore {VERSION}")
         root.geometry(taille(1050, 600))
         root.minsize(650, 400)
+        proteger_tk(root)
+        surveiller_fenetres(root)              # toutes les fenêtres s'ouvrent entièrement dans l'écran
 
         # --- barre du haut
         top = ttk.Frame(root, padding=6)
@@ -1434,6 +1440,7 @@ class App(MajApp):
         sb.pack(side="right", fill="y")          # d'abord : jamais poussé hors de la fenêtre
         self.txt.pack(side="left", fill="both", expand=True)
         self.txt.tag_configure("time", foreground="#888")
+        self.txt.tag_configure("time_faux", foreground="#e57373")      # heure d'envoi dans le futur
         self.txt.tag_configure("meta", foreground="#9a9a9a", font=(UI_FONT, 8))
         self.txt.tag_configure("pv_ok", foreground="#1a7f37", font=(UI_FONT, 8))
         self.txt.tag_configure("pv_ko", foreground="#c00000", font=(UI_FONT, 8))
@@ -1506,7 +1513,8 @@ class App(MajApp):
         root.bind_all("<Escape>", self.on_escape, add="+")
         root.bind_all("<KeyRelease-Escape>", lambda e: self._esc.__setitem__(0, False), add="+")
         listen_for_instances(self.ui_queue)
-        self.tray = Tray(self.ui_queue)
+        self.vigie = tc_commun.Vigie(root, os.path.join(APP_DIR, "tiltocore.log"), relaunch)
+        self.tray = Tray(self.ui_queue, self.vigie)
         root.bind("<Unmap>", self.on_unmap)
         root.after(50, self.initial_view)
         root.after(100, self.update_upd_label)
@@ -1927,7 +1935,9 @@ class App(MajApp):
                     last_day = when.date()
                     self.txt.insert("end", f"— {JOURS[when.weekday()]} {when:%d/%m/%Y} —\n", "day")
                 line = self.txt.index("end-1c")
-                self.txt.insert("end", f"{when:%H:%M} ", "time")
+                # envoyé « après » sa réception : l'horloge de l'expéditeur avance (1 min tolérée)
+                self.txt.insert("end", f"{when:%H:%M} ",
+                                "time_faux" if when - m["recu"] > datetime.timedelta(minutes=1) else "time")
                 if m["sortant"]:
                     tag = f"nk{len(self.link_urls)}"            # moi : clic droit = mon compagnon, paquet relayé
                     self.link_urls[tag] = m["de"]
@@ -3358,6 +3368,11 @@ class App(MajApp):
                             + (f"  [{mid}]" if mid else ""))
             self.update_tray()
             self.liaison_refresh()
+            if up and self.liaison_win is not None:
+                try:
+                    self.liaison_win.connexion_etablie()
+                except tk.TclError:                  # fenêtre déjà fermée
+                    self.liaison_win = None
         elif kind == "channels":
             self.channels = d["channels"]
             self.channels_loaded = True
@@ -3511,6 +3526,7 @@ def main():
         except Exception:
             log.exception("Commandes macOS")
     root.mainloop()
+    app.vigie.fini = True
     if getattr(root, "_tilto_restart", False):
         relaunch()
 

@@ -3,7 +3,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, config…) et des autres modules y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.8 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.13.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -328,6 +328,100 @@ def cmds_radio(cmds):
     return None
 
 
+def _duree(v, unite):
+    n = float(v)
+    if unite == "min" and n >= 60 and n % 60 == 0:
+        n, unite = n / 60, "h"
+    return f"{n:g} {unite}".replace(".", ",")
+
+
+def conf_en_clair(cmds):
+    """Un modèle de configuration (répéteur ou compagnon) expliqué en une ou deux phrases, sans les commandes."""
+    v = {}
+    for c in cmds or []:
+        a = re.sub(r"^set\s+", "", str(c).strip()).split(None, 1)
+        if len(a) == 2:
+            v[a[0].lower()] = a[1].strip()
+    if not v:
+        return "Aucun réglage envoyé : le module garde les siens."
+    out, vus = [], set()
+
+    def prend(k):
+        vus.add(k)
+        return v.get(k)
+    rd = cmds_radio(cmds)
+    prend("radio")
+    tx, duty, reg = prend("tx"), prend("dutycycle"), prend("region")
+    p = []
+    if rd:
+        b = bande_freq(rd[0])
+        p.append(f"radio sur {rd[0].replace('.', ',')} MHz" + (f" (bande {b})" if b else ""))
+    if tx:
+        p.append(f"puissance {tx} dBm")
+    if duty:
+        p.append(f"émission limitée à {duty} % du temps")
+    if reg:
+        p.append("région par défaut : " + nom_region(reg.lstrip("#")))
+    if p:
+        t = ", ".join(p)
+        out.append(t[0].upper() + t[1:] + ".")
+    try:
+        pres, loin = float(prend("advert.interval") or 0), float(prend("flood.advert.interval") or 0)
+    except ValueError:
+        pres = loin = 0
+    ann = ([f"à ses voisins toutes les {_duree(pres, 'min')}"] if pres else []) + (
+        [f"à tout le réseau toutes les {_duree(loin, 'h')}"] if loin else [])
+    if ann:
+        out.append("Il s'annonce " + " et ".join(ann) + ".")
+    if (prend("loop.detect") or "off") != "off":
+        out.append("Il arrête les messages qui tournent en boucle.")
+    if prend("guest.password"):
+        out.append(f"Mot de passe invité : {v['guest.password']}.")
+    n = len(set(v) - vus)
+    if n:
+        out.append(f"Plus {n} réglage{'s' if n > 1 else ''} technique{'s' if n > 1 else ''} conseillé{'s' if n > 1 else ''}.")
+    return " ".join(out)
+
+
+def nom_region(code):
+    """« be » → « Belgique » ; le code lui-même s'il n'a pas de description."""
+    return region_texte(code).split(" — ", 1)[-1]
+
+
+def regions_en_clair(cmds):
+    """Un modèle de région expliqué à un débutant, sans les commandes."""
+    if not cmds:
+        return "Rien n'est changé aux régions du module."
+    oui, defaut, sans, limite = [], "", None, ""
+    for c in cmds:
+        a = str(c).split()
+        if a[:2] == ["region", "allowf"] and len(a) > 2:
+            if a[2] == "*":
+                sans = True
+            elif a[2] not in oui:
+                oui.append(a[2])
+        elif a[:2] == ["region", "denyf"] and len(a) > 2:
+            if a[2] == "*":
+                sans = False
+            elif a[2] in oui:
+                oui.remove(a[2])
+        elif a[:2] == ["region", "default"] and len(a) > 2:
+            defaut = a[2]
+        elif a[:2] == ["set", "flood.max.unscoped"] and len(a) > 2:
+            limite = a[2]
+    out = ["Une région indique jusqu'où un message doit voyager. Le répéteur ne relaie que les messages des régions qu'il "
+           "accepte : ça évite d'encombrer tout le réseau."]
+    if oui:
+        out.append("Ici, il relaie : " + ", ".join(nom_region(x) for x in oui) + ".")
+    if sans is False:
+        out.append("Les messages sans région ne sont pas relayés.")
+    elif limite.isdigit() and int(limite) < 64:
+        out.append(f"Les messages sans région sont relayés sur {limite} saut{'s' if int(limite) > 1 else ''} au maximum.")
+    if defaut:
+        out.append(f"Sa propre région : {nom_region(defaut)}.")
+    return " ".join(out)
+
+
 def conf_bande(m):
     """Bande (433 / 868 / None) d'un modèle de configuration."""
     rd = cmds_radio((m or {}).get("commandes"))
@@ -436,7 +530,7 @@ def config_model_dialog(app, parent, select, ctype, region_labels, on_use, wkey=
     commandes et le modèle de région associé, enregistrer comme modèle perso, supprimer ;
     le bouton `apply_label` appelle on_use(libellé, commandes, libellé du modèle de région ou « Aucun »).
     canaux : modèle « Canaux et contacts » proposé (None = pas de choix) ; le choisi est alors le 4e argument.
-    Utilisée par « Préparer un module », l'administration d'un répéteur et « Mon compagnon »."""
+    Utilisée par « Installer un module », l'administration d'un répéteur et « Mon compagnon »."""
     if reuse_window(app, wkey):
         return
     d = tk.Toplevel(parent)

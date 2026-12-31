@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.8 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.13.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -300,6 +300,230 @@ class AclWindow:
         cb.focus_set()
 
 
+class ArretWindow:
+    """« Désactiver le module… » : pause du relais (réversible à distance), redémarrage, arrêt total (extinction)."""
+    ATTENTE = 25                           # secondes laissées au module pour redémarrer
+    DELAI = 12                             # secondes d'attente d'une réponse après l'arrêt total
+    wins = {}
+
+    @classmethod
+    def open(cls, adm):
+        w = cls.wins.get(adm.key)
+        try:
+            if w and w.win.winfo_exists():
+                w.win.deiconify()
+                w.win.lift()
+                return
+        except tk.TclError:
+            pass
+        cls.wins[adm.key] = cls(adm)
+
+    def __init__(self, adm):
+        self.adm, self.app, self.occupe = adm, adm.app, False
+        w = self.win = tk.Toplevel(adm.win)
+        w.title(f"TiltoCore — désactiver {adm.name}")
+        w.geometry(taille(640, 620))
+        f = ttk.Frame(corps_defilant(w), padding=10)
+        f.pack(fill="both", expand=True)
+
+        def bloc(titre, texte, couleur="#0b57d0"):
+            lf = ttk.LabelFrame(f, labelwidget=ttk.Label(f, text=titre, font=(UI_FONT, 10, "bold"), foreground=couleur),
+                                padding=8)
+            lf.pack(fill="x", pady=(0, 10))
+            ttk.Label(lf, text=texte, wraplength=ech(580), justify="left").pack(anchor="w")
+            b = ttk.Frame(lf)
+            b.pack(fill="x", pady=(8, 0))
+            return b
+        b = bloc("Mettre en pause", (
+            "Le module ne relaie plus les messages des autres. Sa radio reste allumée : il écoute, répond à ta "
+            "configuration et continue ses annonces. C'est ce qui permet de le réactiver à distance.\n"
+            "La pause est enregistrée : elle reste après un redémarrage ou une coupure de courant, jusqu'à "
+            "« Réactiver ».\n"
+            "Attention : si tu joins d'autres répéteurs en passant par lui, ils ne répondront plus par ce chemin."))
+        self.b_pause = ttk.Button(b, text="Mettre en pause", command=lambda: self.relais(False))
+        self.b_pause.pack(side="left")
+        self.b_actif = ttk.Button(b, text="Réactiver", command=lambda: self.relais(True))
+        self.b_actif.pack(side="left", padx=6)
+        self.etat = ttk.Label(b, text="État : lecture…", foreground="#555")
+        self.etat.pack(side="left", padx=6)
+        b = bloc("Redémarrer", (
+            "Le module s'éteint et se rallume tout seul en moins d'une minute, avec les mêmes réglages. S'il était en "
+            "pause, il y reste. Sur beaucoup de modules l'horloge est perdue : elle est vérifiée au retour."))
+        self.b_reb = ttk.Button(b, text="Redémarrer", command=self.redemarrer)
+        self.b_reb.pack(side="left")
+        b = bloc("Arrêt total", (
+            "Pour le stockage ou le transport. Le module s'éteint, radio comprise.\n"
+            "IMPOSSIBLE de le rallumer à distance : il faut aller sur place et appuyer sur reset, ou couper puis "
+            "remettre l'alimentation (batterie comprise). Certains modules se réveillent aussi avec leur bouton ou en "
+            "branchant l'USB. En général, le retour du soleil sur un panneau ne le rallume pas.\n"
+            "Ancien firmware : la commande peut ne pas exister, TiltoCore te le dira."), "#c00000")
+        self.acces = tk.BooleanVar(master=w, value=False)
+        ttk.Checkbutton(b, text="Je peux aller sur place pour le rallumer", variable=self.acces,
+                        command=self.boutons).pack(side="left")
+        self.b_off = ttk.Button(b, text="Éteindre le module…", command=self.eteindre)
+        self.b_off.pack(side="left", padx=10)
+        self.info = ttk.Label(f, text="", wraplength=ech(600), justify="left")
+        self.info.pack(anchor="w", fill="x")
+        ttk.Button(f, text="Fermer", command=w.destroy).pack(anchor="e", pady=(6, 0))
+        w.bind("<Escape>", lambda e: w.destroy())
+        self.boutons()
+        self.lancer(self._lire, "")
+
+    # ---------------------------------------------------------------- outils
+    def boutons(self):
+        try:
+            st = "disabled" if self.occupe else "normal"
+            for b in (self.b_pause, self.b_actif, self.b_reb):
+                b.configure(state=st)
+            self.b_off.configure(state=st if self.acces.get() else "disabled")
+        except tk.TclError:                          # fenêtre fermée
+            pass
+
+    def dire(self, txt, couleur="#555", terminal=True):
+        """Résultat dans cette fenêtre et dans le terminal (appelable depuis le fil du compagnon)."""
+        def fait():
+            if terminal:
+                self.adm.write(txt + "\n\n", "err" if couleur == "#c00000" else "info")
+            try:
+                self.info.configure(text=txt, foreground=couleur)
+            except tk.TclError:
+                pass
+        if terminal:
+            log.info("Administration %s : %s", self.adm.name, txt)
+        self.adm.ui(fait)
+
+    def montrer(self, actif):
+        def fait():
+            try:
+                self.etat.configure(text="État : inconnu" if actif is None else "État : il relaie" if actif else "État : EN PAUSE",
+                                    foreground="#555" if actif is None else "#1a7f37" if actif else "#a15c00")
+            except tk.TclError:
+                pass
+        self.adm.ui(fait)
+
+    def lancer(self, travail, cmd):
+        """Une action à la fois ; les boutons sont grisés pendant ce temps."""
+        a = self.adm
+        if self.occupe:
+            return False
+        if not self.app.connected or not a.admin:
+            self.dire("Compagnon non connecté, ou pas connecté au module en administrateur.", "#c00000", terminal=bool(cmd))
+            return False
+        if getattr(a, "_extrait", False) or getattr(a, "seq_nb", 0) > 0:
+            self.dire("Une extraction ou un envoi est en cours : attends la fin, ou « Stop ».", "#c00000", terminal=bool(cmd))
+            return False
+        self.occupe = True
+        a.seq_nb = getattr(a, "seq_nb", 0) + 1
+        self.boutons()
+        if cmd:
+            a.write(f"> {cmd}\n", "cmd")
+
+        def fini():
+            a.seq_nb -= 1
+            self.occupe = False
+            self.boutons()
+
+        async def seq():
+            try:
+                await travail()
+            except Exception as e:
+                log.exception("Arrêt du module")
+                self.dire(f"Erreur : {e}", "#c00000")
+            finally:
+                a.ui(fini)
+        self.app.worker.submit(seq())
+        return True
+
+    async def _repeat(self):
+        """Vrai : relaie ; faux : en pause ; None : pas de réponse claire."""
+        m = re.search(r"\b(on|off)\b", await self.adm.cmd_sure("get repeat"), re.I)
+        return None if m is None else m.group(1).lower() == "on"
+
+    async def _lire(self):
+        self.montrer(await self._repeat())
+
+    # ---------------------------------------------------------------- actions
+    def relais(self, actif):
+        if not actif and not messagebox.askyesno(
+                "TiltoCore", f"Mettre {self.adm.name} en pause ?\n\nIl ne relaiera plus rien jusqu'à « Réactiver ».",
+                parent=self.win):
+            return
+        cmd = f"set repeat {'on' if actif else 'off'}"
+
+        async def travail():
+            self.dire("Envoi…", terminal=False)
+            res = await self.adm.cmd_sure(cmd)
+            vu = await self._repeat()                # relu : la réponse a pu se perdre
+            self.montrer(vu)
+            if vu is actif:
+                self.dire("Le module relaie à nouveau." if actif else
+                          "Module en pause : il ne relaie plus. « Réactiver » le remet en service.", "#1a7f37")
+            elif vu is None:
+                self.dire(f"Pas de confirmation du module ({res}). Vérifie plus tard en rouvrant cette fenêtre.", "#c00000")
+            else:
+                self.dire(f"Le module n'a pas changé d'état ({res}).", "#c00000")
+        self.lancer(travail, cmd)
+
+    async def _envoi(self, cmd):
+        a = self.adm
+        if await self.app.worker.admin_envoi(a.key, cmd, a.name, a.typ):
+            return True
+        self.dire("Le compagnon n'a pas pu envoyer la commande.", "#c00000")
+        return False
+
+    def redemarrer(self):
+        if not messagebox.askyesno("TiltoCore", f"Redémarrer {self.adm.name} ?", parent=self.win):
+            return
+
+        async def travail():
+            if not await self._envoi("reboot"):
+                return
+            self.dire(f"Commande envoyée, le module redémarre. Vérification dans {self.ATTENTE} s…", terminal=False)
+            await asyncio.sleep(self.ATTENTE)
+            res = await self.adm.cmd_sure("clock")
+            if res.startswith("Erreur"):
+                self.dire("Pas encore de réponse du module. Attends une minute, puis « Lire l'heure » dans sa "
+                          "configuration, ou reconnecte-toi.", "#c00000")
+                return
+            self.dire(f"Le module répond. Son heure : {res}", "#1a7f37")
+            self.adm.ui(lambda: self.adm.learn("clock", res))      # remise à l'heure si elle retarde
+        self.lancer(travail, "reboot")
+
+    def eteindre(self):
+        a = self.adm
+        if not self.acces.get() or not messagebox.askyesno(
+                "TiltoCore — arrêt total", f"Éteindre complètement {a.name} ?\n\nIl ne relaiera plus et ne répondra plus. "
+                "Pour le rallumer, il faudra aller sur place : reset, ou couper et remettre l'alimentation.",
+                parent=self.win, icon="warning", default="no"):
+            return
+
+        async def demande(cmd, etiq):
+            return await self.app.worker.admin_cmd(a.key, cmd, a.name, a.typ, delai=self.DELAI, etiq=etiq)
+
+        async def travail():
+            self.dire("Commande envoyée, vérification que le module est bien éteint…", terminal=False)
+            res = await demande("poweroff", "98")
+            if "pas pu envoyer" in res or "non connecté" in res:
+                self.dire(res, "#c00000")
+                return
+            if not res.startswith("Erreur"):         # éteint, il ne répond pas : une réponse est donc un refus
+                self.dire(f"Le module n'est PAS éteint, il a répondu : {res}\nSon firmware ne connaît sans doute pas cette "
+                          "commande : mets-le à jour, ou utilise la pause.", "#c00000")
+                return
+            for _ in range(2):
+                if not (await demande("ver", "99")).startswith("Erreur"):
+                    self.dire("Le module répond encore, il n'est PAS éteint : la commande s'est sans doute perdue. "
+                              "Réessaie.", "#c00000")
+                    return
+            if not self.app.connected:
+                self.dire("Compagnon déconnecté pendant la vérification : impossible de dire si le module est éteint.", "#c00000")
+                return
+            self.dire("Le module ne répond plus : il est très probablement éteint. Pour le rallumer : reset, ou couper et "
+                      "remettre son alimentation.", "#1a7f37")
+            self.montrer(None)
+        self.lancer(travail, "poweroff")
+
+
 class RepeaterAdminWindow:
     """Configuration à distance d'un répéteur : connexion admin, terminal CLI, raccourcis."""
     PASSWORDS = {}                 # mots de passe gardés en mémoire seulement (jamais écrits sur disque)
@@ -343,7 +567,8 @@ class RepeaterAdminWindow:
         lignes = [                             # une liste par ligne de boutons (5 au maximum)
             [("Firmware…", None, "fw"),
              ("Envoyer toute la configuration…", None, "conf"),
-             ("M'annoncer", "@annonces", None)],
+             ("M'annoncer", "@annonces", None),
+             ("Extraire la config", "@extraire", None)],
             [("Modèle de région…", None, None),
              ("Lire les régions", "@regions", None),
              ("Voisins…", None, "nb"),
@@ -355,7 +580,7 @@ class RepeaterAdminWindow:
              ("Lire le hash", "get path.hash.mode", None),
              ("Version", "ver", None),
              ("Redémarrer", "reboot", "Redémarrer le répéteur ?"),
-             ("Extraire la config", "@extraire", None)]]
+             ("Désactiver le module…", "@arret", None)]]
         acts = [(li, co, *a) for li, lg in enumerate(lignes) for co, a in enumerate(lg)]
         self.need_admin, self.need_login = [], []      # boutons grisés tant que pas connecté (admin / invité)
         for li, co, lbl, cmd, conf in acts:
@@ -371,6 +596,8 @@ class RepeaterAdminWindow:
             else:
                 b = ttk.Button(qf, text=lbl, command=lambda c=cmd, q=conf: self.run(c, q))
             b.grid(row=li, column=co, padx=2, pady=2, sticky="we")
+            if cmd == "@arret":
+                Tooltip(b, "Pause du relais, redémarrage ou arrêt total, avec les explications.")
             if cmd == "@annonces":
                 Tooltip(b, "C'est ce répéteur qui s'annonce (pas ton compagnon) : 0 saut, puis flood 3 s après.")
             if conf == "nb":
@@ -728,6 +955,9 @@ class RepeaterAdminWindow:
     def run(self, cmd, confirm=None):
         if cmd == "@extraire":                 # toute la configuration, gardée sur le PC
             self.extraire()
+            return
+        if cmd == "@arret":                    # pause, redémarrage, arrêt total
+            ArretWindow.open(self)
             return
         if cmd == "@annonces":                 # annonce 0 saut, 3 s, puis annonce flood
             self.adverts()
@@ -1162,7 +1392,7 @@ class RepeaterAdminWindow:
                             "Appliquer au répéteur")
 
     def config_model(self):
-        """Modèle de configuration (la même boîte que « Préparer un module »), puis son modèle de région."""
+        """Modèle de configuration (la même boîte que « Installer un module »), puis son modèle de région."""
         if fw_zeph((self.app.worker.nb.nodes.get(self.key) or {}).get("firmware")):
             messagebox.showinfo("TiltoCore", ZEPH_CONF, parent=self.win)
             return
@@ -1440,7 +1670,7 @@ MODELES_INTEGRES = {"Belgique Tchiniss.net": MODELE_BE, "Région unique ({region
 def region_model_dialog(app, parent, wkey, reg, select, default_cmds, on_apply, apply_label):
     """Boîte « Modèle de région » : choisir, modifier, enregistrer comme modèle perso, supprimer ; le bouton
     `apply_label` appelle on_apply(libellé, "c:nom", "p:nom" ou "a:Aucun", commandes avec la région remplacée).
-    Utilisée par l'administration d'un répéteur et par « Préparer un module »."""
+    Utilisée par l'administration d'un répéteur et par « Installer un module »."""
     if reuse_window(app, wkey):
         return
     d = tk.Toplevel(parent)

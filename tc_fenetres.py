@@ -3,7 +3,7 @@ paquets radio, notes, positions (PC, distances), bulles d'aide (Tooltip), liens 
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.8 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.13.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -1738,10 +1738,12 @@ class RadioWindow:
                            (3, "#777777"), (8, "#777777"), (9, "#a02020"), (7, "#8a5a00")):
             t.tag_configure(f"t{typ}", foreground=color)
         t.bind("<Double-1>", self.details)
-        ttk.Label(w, foreground="#888", padding=(8, 0, 8, 6), text=(
+        bas = ttk.Label(w, foreground="#888", padding=(8, 0, 8, 6), justify="left", text=(
             "Tous les paquets captés par ton compagnon (y compris les copies relayées). Seuls les canaux connus "
             "sont déchiffrés ; les messages privés restent chiffrés. Double-clic : détail complet et "
-            "paquet brut. Durée de conservation : Réglages > Archives.")).pack(anchor="w")
+            "paquet brut. Durée de conservation : Réglages > Archives."))
+        bas.pack(fill="x")
+        bas.bind("<Configure>", lambda e: bas.configure(wraplength=max(200, e.width - 20)))    # à la ligne, jamais coupée
         self.recs = {}
         self.reload()
 

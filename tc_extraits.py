@@ -4,7 +4,7 @@ gardant l'identité et un maximum de réglages (les commandes de la console sont
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de tiltocore.pyw et des autres
 modules (tc_preparation, tc_firmware, tc_carte…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.8 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.13.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -709,7 +709,7 @@ def carte_autre_marque(carte, vers_z, boards, tx_max=None):
 
 
 class ChangerFirmware:
-    """Boîte « Changer de firmware » de Préparer un module (q) : répéteur branché en USB, déjà détecté."""
+    """Boîte « Changer de firmware » de Installer un module (q) : répéteur branché en USB, déjà détecté."""
 
     def __init__(self, q):
         self.q, d = q, q.det
@@ -832,7 +832,7 @@ def changer_firmware(q, p, a, vers_z, pwd):
 
 
 def lancer(q, fn):
-    """Exécute fn dans un fil, avec l'affichage et les boutons de Préparer un module ; nouvelle détection à la fin."""
+    """Exécute fn dans un fil, avec l'affichage et les boutons de Installer un module ; nouvelle détection à la fin."""
     q.busy = True
     q.update_ui()
     q.btn_det.configure(state="disabled")
@@ -895,7 +895,7 @@ def texte_extrait(parent, x, li):
 
 
 class ExtraitsWindow:
-    """Liste des modules extraits (modules_extraits.json). q : fenêtre Préparer un module, pour lire ou remettre en USB."""
+    """Liste des modules extraits (modules_extraits.json). q : fenêtre Installer un module, pour lire ou remettre en USB."""
 
     @staticmethod
     def open(app, q=None):
@@ -996,7 +996,7 @@ class ExtraitsWindow:
                 m.grab_release()
 
     def port_usb(self):
-        """Port d'un répéteur branché et reconnu par Préparer un module, sinon ""."""
+        """Port d'un répéteur branché et reconnu par Installer un module, sinon ""."""
         q = self.q
         try:
             if q is None or not q.win.winfo_exists() or q.busy or not q.det_is_cli():
@@ -1013,7 +1013,7 @@ class ExtraitsWindow:
         self.b_det.configure(state="normal" if s else "disabled")
         self.b_sup.configure(state="normal" if s else "disabled")
         if self.d or p:
-            self.info.configure(foreground="#555", text="" if p else "Pour lire ou remettre en USB : Outils > « Préparer un module… », "
+            self.info.configure(foreground="#555", text="" if p else "Pour lire ou remettre en USB : Outils > « Installer un module… », "
                                 "branche le répéteur, « Détecter », puis « Modules extraits… ».")
 
     def extraire(self):
@@ -1027,7 +1027,7 @@ class ExtraitsWindow:
             extrait_noter(x)
             q.say(f"« {x['nom']} » enregistré dans modules_extraits.json (rien n'a changé dans le module).\n", "ok")
             q.ui(self.refresh)
-        self.info.configure(text="Lecture en cours (détail dans la fenêtre « Préparer un module »)…")
+        self.info.configure(text="Lecture en cours (détail dans la fenêtre « Installer un module »)…")
         lancer(q, fn)
 
     def remettre(self):

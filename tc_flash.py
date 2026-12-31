@@ -3,7 +3,7 @@ GitHub, dossier « firmware » (flasher sans Internet), flash USB (esptool, UF2)
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, config…) et des autres modules y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.12.8 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.13.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -533,7 +533,7 @@ def fw_local(path):
         return dict(a, forme="merged" if complet else "bin", puce=ESP_PUCES.get(n, f"ESP32 (type {n})"))
     if a["marque"] == "ZephCore":
         raise RuntimeError("c'est un ZephCore pour ESP32 : il ne s'installe pas comme fichier local. Pour un répéteur, "
-                           "utilise « Passer à ZephCore… » dans « Préparer un module »")
+                           "utilise « Passer à ZephCore… » dans « Installer un module »")
     if d[:1] == b"\xe9":
         raise RuntimeError("c'est un morceau de firmware ESP32 (bootloader ?), pas le programme : prends firmware.bin ou "
                            "le fichier « merged »")
@@ -646,7 +646,7 @@ def fw_local_marque(a, zeph, connu=True):
     module (fw_zeph), None s'il n'en a pas ; connu : False si le module n'a ni MeshCore ni ZephCore."""
     m = a.get("marque")
     suite = ("Les deux ne rangent pas la mémoire de la même façon : le nom, la clé et TOUS les réglages seront perdus. "
-             "Pour un répéteur, « Passer à … » dans « Préparer un module » les reprend.")
+             "Pour un répéteur, « Passer à … » dans « Installer un module » les reprend.")
     if m == "ZephCore" and not zeph and connu:
         return f"\n\nATTENTION, AUTRE MARQUE : ce fichier est un ZephCore, et le module est en MeshCore officiel. {suite}"
     if zeph and m != "ZephCore":
