@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.13.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.14.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -210,9 +210,184 @@ MAP_API = "https://map.meshcore.io/api/v1/nodes"
 MAP_UPLOAD_API = "https://map.meshcore.io/api/v1/uploader/node"
 
 
-def map_nodes_stream(wanted, timeout=60, progress=None):
+# ---------------------------------------------------------------- relais inconnus (identifiant court sans nom)
+ANALYSEUR = "https://analyzer.on8ar.eu"        # CoreScope d'ON8AR : les nœuds entendus par les observateurs belges
+PORTEE_KM = 150                                # un relais plus loin de ses voisins de chemin n'est pas le bon
+
+
+def id_cherchable(h):
+    """Identifiant d'au moins 2 octets : un seul octet correspond à trop de nœuds."""
+    return isinstance(h, str) and 4 <= len(h) < 64 and len(h) % 2 == 0 and all(c in "0123456789abcdef" for c in h.lower())
+
+
+def analyseur_json(chemin, timeout=20):
+    req = urllib.request.Request(ANALYSEUR + chemin, headers={"User-Agent": "TiltoCore"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read(4 << 20).decode("utf-8"))
+
+
+def analyseur_relais(ids):
+    """Relais connus de l'analyseur pour ces identifiants : {id: (sûr, [{cle, nom, lat, lon}])}."""
+    out, ids = {}, [h.lower() for h in ids]
+    for i in range(0, len(ids), 40):
+        d = analyseur_json("/api/resolve-hops?hops=" + ",".join(ids[i:i + 40]))
+        for h, x in (d.get("resolved") or {}).items():
+            c = [{"cle": str(y.get("pubkey") or "").lower(), "nom": str(y.get("name") or ""), "lat": y.get("lat"),
+                  "lon": y.get("lon")} for y in (x or {}).get("candidates") or []]
+            out[h] = ((x or {}).get("confidence") == "unique_prefix",
+                      [y for y in c if len(y["cle"]) == 64 and y["cle"].startswith(h) and y["nom"]])
+    return out
+
+
+def choisir_relais(cands, voisins, sur):
+    """Le bon relais parmi ceux qui ont cet identifiant, ou None. `voisins` : positions connues des relais d'avant et
+    d'après dans les chemins. Seul candidat annoncé sûr : gardé, sauf s'il est bien trop loin d'eux. Sinon, il doit
+    être le seul à leur portée (un autre sans position laisse le doute)."""
+    def loin(c):
+        if not voisins or not c.get("lat") or not c.get("lon"):
+            return None
+        return min(distance_km((float(c["lat"]), float(c["lon"])), v) for v in voisins) > PORTEE_KM
+    reste = [c for c in cands if loin(c) is not True]
+    if len(reste) != 1:
+        return None
+    return reste[0] if (sur and len(cands) == 1) or loin(reste[0]) is False else None
+
+
+def enregistrer_relais(nb, c, source):
+    """Ajoute aux voisins un relais trouvé ailleurs que par la radio (source « on8ar » ou « carte »)."""
+    with nb.lock:
+        n = nb._node(c["cle"], c["nom"])
+        if n.get("type") is None:
+            n["type"] = c.get("type") or 2
+        if c.get("lat") and c.get("lon") and not n.get("lat"):
+            n["lat"], n["lon"] = float(c["lat"]), float(c["lon"])
+        if source not in n.setdefault("sources", []):
+            n["sources"].append(source)
+    log.info("Relais %s trouvé (%s) : %s", c["cle"][:8], source, c["nom"])
+
+
+def relais_inconnus(nb, chemins):
+    """Identifiants (2 octets ou plus) sans nœud connu dans ces chemins : {id: [positions des relais voisins]}."""
+    with nb.lock:
+        nds = [(n["cle"].lower(), n) for n in nb.nodes.values() if n.get("cle")]
+    vus = {}
+
+    def qui(h):
+        if h not in vus:
+            vus[h] = [n for k, n in nds if k.startswith(h)]
+        return vus[h]
+    out = {}
+    for ch in chemins:
+        ch = [str(h).lower() for h in ch or []]
+        for i, h in enumerate(ch):
+            if not id_cherchable(h) or qui(h):
+                continue
+            pos = out.setdefault(h, [])
+            for v in ch[max(0, i - 1):i] + ch[i + 1:i + 2]:
+                q = qui(v) if id_cherchable(v) else []
+                if len(q) == 1 and q[0].get("lat") and q[0].get("lon"):
+                    p = (float(q[0]["lat"]), float(q[0]["lon"]))
+                    if p not in pos:
+                        pos.append(p)
+    return out
+
+
+CARTE_RELAIS = os.path.join(APP_DIR, "carte_relais.json.gz")      # répéteurs et room servers de la carte MeshCore (copie locale)
+
+
+def carte_relais_age():
+    """Âge en heures de la copie locale de la carte, ou None si elle n'existe pas."""
+    try:
+        return (time.time() - os.path.getmtime(CARTE_RELAIS)) / 3600
+    except OSError:
+        return None
+
+
+def carte_relais_ecrire(lst):
+    import gzip
+    tmp = CARTE_RELAIS + ".tmp"
+    with gzip.open(tmp, "wt", encoding="utf-8") as f:
+        json.dump(lst, f, ensure_ascii=False, separators=(",", ":"))
+    os.replace(tmp, CARTE_RELAIS)
+
+
+def carte_relais(ids):
+    """Relais de la copie locale de la carte dont la clé commence par ces identifiants : {id: [{cle, nom, lat, lon, type}]}."""
+    import gzip
+    out, pre = {}, tuple(ids)
+    if not pre or carte_relais_age() is None:
+        return out
+    with gzip.open(CARTE_RELAIS, "rt", encoding="utf-8") as f:
+        lst = json.load(f)
+    for cle, nom, lat, lon, typ in lst:
+        if cle.startswith(pre):
+            for h in pre:
+                if cle.startswith(h):
+                    out.setdefault(h, []).append({"cle": cle, "nom": nom, "lat": lat, "lon": lon, "type": typ})
+    return out
+
+
+def a_portee(c, voisins):
+    """Relais à portée d'un de ses voisins de chemin (position connue des deux côtés)."""
+    return bool(voisins and c.get("lat") and c.get("lon")) and min(
+        distance_km((float(c["lat"]), float(c["lon"])), v) for v in voisins) <= PORTEE_KM
+
+
+def chercher_relais(nb, chemins, maxi=200, on8ar=True, carte=True):
+    """Cherche les relais inconnus de ces chemins dans les sources permises, l'une après l'autre : autres compagnons et
+    journaux radio, copie locale de la carte officielle MeshCore, analyseur d'ON8AR. Enregistre les sûrs.
+    Renvoie ({id: (nom, source)}, {id: ([noms possibles], source)}, [sources qui n'ont pas répondu])."""
+    trouves, possibles, pannes = {}, {}, []
+    for h in list(relais_inconnus(nb, chemins)):
+        if nb.link_prefix(h):
+            trouves[h] = ((nb.names_for(h) or [h])[0], "autre compagnon")
+    if carte:
+        inc = relais_inconnus(nb, chemins)
+        try:
+            rep = carte_relais(inc) if inc else {}
+        except (OSError, ValueError) as e:
+            log.warning("Copie de la carte MeshCore illisible : %s", e)
+            rep = {}
+        for h, cands in rep.items():
+            c = choisir_relais(cands, inc[h], False)
+            pres = [x["nom"] for x in cands if a_portee(x, inc[h])]
+            if c:
+                enregistrer_relais(nb, c, "carte")
+                trouves[h] = (c["nom"], SOURCES_WEB["carte"])
+            elif pres:
+                possibles[h] = (pres, SOURCES_WEB["carte"])
+    inc = relais_inconnus(nb, chemins)           # les relais tout juste trouvés servent de voisins aux suivants
+    if inc and on8ar:
+        ids = list(inc)[:maxi]
+        try:
+            rep = analyseur_relais(ids)
+        except Exception as e:
+            log.info("Relais inconnus : analyzer.on8ar.eu ne répond pas (%s)", e)
+            rep = {}
+            pannes.append("on8ar")
+        for h, (sur, cands) in rep.items():
+            c = choisir_relais(cands, inc.get(h) or [], sur)
+            if c:
+                try:                             # répéteur ou room server ? sans réponse : répéteur
+                    role = (analyseur_json(f"/api/nodes/{c['cle']}", 10).get("node") or {}).get("role") if len(ids) < 10 else ""
+                    c["type"] = {"room": 3}.get(role, 2)
+                except Exception as e:
+                    log.debug("Rôle de %s : %s", c["cle"][:8], e)
+                enregistrer_relais(nb, c, "on8ar")
+                trouves[h] = (c["nom"], SOURCES_WEB["on8ar"])
+                possibles.pop(h, None)
+            elif cands:
+                possibles.setdefault(h, ([x["nom"] for x in cands], SOURCES_WEB["on8ar"]))
+    if trouves:
+        nb.save(force=True)
+    return trouves, possibles, pannes
+
+
+def map_nodes_stream(wanted, timeout=60, progress=None, ids=(), relais=None):
     """Lit la liste publique des nœuds de la carte MeshCore (~60 Mo, ~80 000 nœuds) objet par objet, sans tout
-    charger en mémoire, et ne garde que ceux dont le nom réduit (name_norm) est dans `wanted`."""
+    charger en mémoire, et ne garde que ceux dont le nom réduit (name_norm) est dans `wanted` ou dont la clé commence
+    par un des identifiants `ids`. `relais` : liste remplie avec tous les répéteurs et room servers."""
+    ids = tuple(ids)
     import codecs
     req = urllib.request.Request(MAP_API, headers={"User-Agent": "TiltoCore"})
     dec, raw = codecs.getincrementaldecoder("utf-8")(), json.JSONDecoder()
@@ -238,13 +413,17 @@ def map_nodes_stream(wanted, timeout=60, progress=None):
                 except ValueError:
                     break                        # objet incomplet : on attend la suite
                 pos = end
-                if isinstance(o, dict) and o.get("public_key") and name_norm(o.get("adv_name")) in wanted:
+                if relais is not None and isinstance(o, dict) and o.get("type") in (2, 3) and o.get("adv_name") \
+                        and len(str(o.get("public_key"))) == 64:
+                    relais.append([o["public_key"].lower(), o["adv_name"], o.get("adv_lat"), o.get("adv_lon"), o["type"]])
+                if isinstance(o, dict) and o.get("public_key") and (name_norm(o.get("adv_name")) in wanted or (
+                        ids and str(o["public_key"]).lower().startswith(ids))):
                     found.append(o)
             txt = txt[pos:]
     return found, total
 
 
-def sync_map_keys(nb, ref=None, progress=None):
+def sync_map_keys(nb, ref=None, progress=None, chemins=()):
     """Fiches connues seulement par leur nom : clé publique cherchée sur la carte publique MeshCore.
     Rattache seulement si le nom correspond à un seul nœud de la carte (ou, s'il y en a plusieurs, à un seul
     près de chez nous). Renvoie (trouvées, cherchées, octets lus)."""
@@ -255,9 +434,21 @@ def sync_map_keys(nb, ref=None, progress=None):
         nn = name_norm(nm)
         if len(nn) >= 3:
             want.setdefault(nn, []).append(nm)
-    if not want:
-        return 0, 0, 0
-    found, total = map_nodes_stream(set(want), progress=progress)
+    inc = relais_inconnus(nb, chemins)
+    tous = []
+    found, total = map_nodes_stream(set(want), progress=progress, ids=inc, relais=tous)
+    if tous:                                     # copie locale : chaque chemin ouvert peut ensuite y chercher, sans Internet
+        carte_relais_ecrire(tous)
+    relies = 0
+    for h, pos in inc.items():                   # relais inconnus des chemins : seulement à portée de leurs voisins
+        c = choisir_relais([{"cle": o["public_key"].lower(), "nom": o.get("adv_name") or "", "lat": o.get("adv_lat"),
+                             "lon": o.get("adv_lon"), "type": o["type"]} for o in found
+                            if o["public_key"].lower().startswith(h) and o.get("type") in (2, 3)
+                            and len(o["public_key"]) == 64 and o.get("adv_name")], pos, False)
+        if c:
+            enregistrer_relais(nb, c, "carte")
+            relies += 1
+    found = [o for o in found if name_norm(o.get("adv_name")) in want]
     by = {}
     for o in found:
         by.setdefault(name_norm(o["adv_name"]), []).append(o)
@@ -294,6 +485,6 @@ def sync_map_keys(nb, ref=None, progress=None):
                     n["sources"].append("carte")
                 ok += 1
                 log.info("Carte MeshCore : « %s » → clé %s", nm, key[:8])
-    if ok:
+    if ok or relies:
         nb.save(force=True)
-    return ok, len(names), total
+    return ok + relies, len(names) + len(inc), total

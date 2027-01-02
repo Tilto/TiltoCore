@@ -6,7 +6,7 @@ BOOT + RESET), flashe, puis configure le module : il est prêt à l'emploi.
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) et des autres modules (tc_firmware, tc_repeteur…) y sont
 reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.13.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.14.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -17,11 +17,15 @@ class PrepareWindow:
     """Assistant : détecter -> choisir -> installer et configurer."""
 
     @classmethod
-    def open(cls, app):
-        w = reuse_window(app, ("preparation",))
-        if w:
-            return
-        register_window(app, ("preparation",), cls(app))
+    def open(cls, app, role=None):
+        if reuse_window(app, ("preparation",)):
+            q = app.detail_wins.get(("preparation",))
+        else:
+            q = cls(app)
+            register_window(app, ("preparation",), q)
+        if role and not q.busy and not q.det and q.role.get() != role:     # rôle demandé (« Bienvenue »)
+            q.role.set(role)
+            q.role_changed()
 
     def __init__(self, app):
         self.app = app
@@ -299,8 +303,25 @@ class PrepareWindow:
         self.lbl_conf_hint = ttk.Label(f4, text="", foreground="#555", wraplength=ech(520), justify="left")
         self.lbl_conf_hint.grid(row=r, column=2, columnspan=2, sticky="w", pady=(8, 0))
 
-        # 5. arrêt total, une fois le module prêt
-        f5 = self.sec_f5 = ttk.LabelFrame(body, text="  5. Désactiver pour le stockage (facultatif)  ", padding=8)
+        # 5. copie de la configuration et des clés sur ce PC
+        fs = self.sec_sauve = ttk.LabelFrame(body, text="  5. Extraire la configuration  ", padding=8)
+        fs.pack(fill="x", padx=10, pady=4)
+        ttk.Label(fs, wraplength=ech(800), justify="left", text=(
+            "TiltoCore garde sur ce PC la configuration du module, avec sa clé publique et sa clé privée, pour le jour où il "
+            "tombe en panne ou doit être remplacé. C'est fait tout seul après « Envoyer la configuration ». La clé privée est "
+            "l'identité du module : ne la donne à personne.")).pack(anchor="w")
+        bfs = ttk.Frame(fs)
+        bfs.pack(fill="x", pady=(8, 0))
+        self.btn_sauve = ttk.Button(bfs, text="Extraire maintenant", command=self.sauver, state="disabled")
+        self.btn_sauve.pack(side="left")
+        self.btn_extraits = ttk.Button(bfs, text="Modules extraits…", command=lambda: ExtraitsWindow.open(self.app, self))
+        self.btn_extraits.pack(side="left", padx=6)
+        Tooltip(self.btn_extraits, "La liste des configurations gardées : les voir, ou les remettre dans un répéteur.")
+        self.lbl_sauve = ttk.Label(bfs, text="", foreground="#555", wraplength=ech(520), justify="left")
+        self.lbl_sauve.pack(side="left", padx=6)
+
+        # 6. arrêt total, une fois le module prêt
+        f5 = self.sec_f5 = ttk.LabelFrame(body, text="  6. Désactiver pour le stockage (facultatif)  ", padding=8)
         f5.pack(fill="x", padx=10, pady=4)
         ttk.Label(f5, wraplength=ech(800), justify="left", text=(
             "Éteint complètement le module, radio comprise, en gardant toute sa configuration. Il ne se rallume pas à distance : "
@@ -313,8 +334,8 @@ class PrepareWindow:
         self.lbl_off = ttk.Label(bf5, text="", foreground="#555", wraplength=ech(600), justify="left")
         self.lbl_off.pack(side="left", padx=10)
 
-        # 6. suivi
-        f3 = self.sec_f3 = ttk.LabelFrame(body, text="  6. Suivi  ", padding=8)
+        # 7. suivi
+        f3 = self.sec_f3 = ttk.LabelFrame(body, text="  7. Suivi  ", padding=8)
         f3.pack(fill="both", expand=True, padx=10, pady=4)
         self.banner = tk.Label(f3, text="", bg="#fff3cd", fg="#7a4b00", font=(UI_FONT, 12, "bold"),
                                wraplength=ech(800), justify="left", padx=8, pady=6)
@@ -364,10 +385,9 @@ class PrepareWindow:
 
     # ------------------------------------------------------------
     def ui(self, fn):
-        try:
-            self.app.root.after(0, fn)
-        except Exception:
-            pass
+        """Fait exécuter fn par le fil de l'interface. Par la file de TiltoCore : appeler Tk depuis un fil de fond peut
+        le faire planter."""
+        self.app.ui_queue.put(("call", {"fn": fn}))
 
     def write(self, text, tag=None):
         try:
@@ -421,9 +441,23 @@ class PrepareWindow:
         reg = str(self.app.cfg.get("region_attendue", "be") or "be").lstrip("#").lower()
         self.region = reg
         self.load_region_models()
-        mods = self.models
-        best = next((n for n in mods if f"region default {reg}" in mods[n]), None)
-        self.set_region(best or next(iter(mods), "Aucun"))
+        self.set_region(self.region_conseillee())
+
+    def region_conseillee(self):
+        """Modèle de région qui va avec la région du programme : celui dont c'est la région par défaut, sinon celui qui la
+        laisse passer, sinon celui du pays ; « Région unique » en dernier."""
+        mods, reg = self.models, self.region
+        noms = sorted(mods, key=lambda n: n.startswith("Région unique"))
+        for c in (f"region default {reg}", f"region allowf {reg}", f"region default {reg.split('-')[0]}"):
+            n = next((n for n in noms if c in mods[n] and not (n.startswith("Région unique") and "-" in reg)), None)
+            if n:
+                return n
+        return next((n for n in noms if f"region default {reg}" in mods[n]), None) or next(iter(mods), "Aucun")
+
+    def autre_pays(self, cmds):
+        """Vrai si ces commandes de région sont celles d'un autre pays que la région du programme."""
+        d = next((str(c).split()[-1].lstrip("#") for c in cmds if str(c).startswith("region default ")), "")
+        return bool(d) and d.split("-")[0] != self.region.split("-")[0]
 
     def load_region_models(self):
         """Modèles de région, avec les mêmes libellés que la boîte « Modèle de région » (région remplacée)."""
@@ -476,7 +510,11 @@ class PrepareWindow:
             self.sec_f5.pack(fill="x", padx=10, pady=4, before=self.sec_f3)
         else:
             self.sec_f5.pack_forget()
-        self.sec_f3.configure(text=f"  {6 if cli else 5}. Suivi  ")
+        if self.role_def()[4] == "ble":        # un compagnon Bluetooth ne se lit pas par l'USB
+            self.sec_sauve.pack_forget()
+        else:
+            self.sec_sauve.pack(fill="x", padx=10, pady=4, before=self.sec_f5 if cli else self.sec_f3)
+        self.sec_f3.configure(text=f"  {7 if cli else 5 if self.role_def()[4] == 'ble' else 6}. Suivi  ")
         self.show_canaux()
 
     def canaux_lignes(self):
@@ -583,7 +621,11 @@ class PrepareWindow:
         if getattr(self, "conf_override", None) is not None:
             return list(self.conf_override)
         m = self.confs.get(self.conf.get()) or {}
-        return [str(c) for c in m.get("commandes") or []]
+        cmds = [str(c) for c in m.get("commandes") or []]
+        if self.app.cfg.get("region_defaut") and self.conf.get() in noms_config_communs():
+            # modèle commun : la région est celle choisie dans « Bienvenue », pas celle de la Wallonie
+            cmds = [f"region {self.region}" if re.match(r"region \S+$", c) else c for c in cmds]
+        return cmds
 
     def conf_radio(self):
         return cmds_radio(self.conf_cmds())
@@ -595,7 +637,7 @@ class PrepareWindow:
         if m.get("region"):
             names = list(self.models)
             hit = next((n for n in names if n == m["region"] or n == m["region"] + " (perso)"), None)
-            if hit:
+            if hit and not (self.autre_pays(self.models[hit]) and self.conf.get() in noms_config_communs()):
                 self.set_region(hit)
         rd = self.conf_radio()
         if rd:
@@ -1360,6 +1402,8 @@ class PrepareWindow:
                 self._after_conf = False
                 if self.ready:
                     msg = f"✔ Module prêt : « {d.get('nom') or '?'} » peut être mis en place."
+                    if etat_sauvegarde(d.get("publique"))[1]:
+                        msg += "\nSa configuration et ses clés sont gardées sur ce PC."
                     self.write("\n" + msg + "\n", "ok")
                     self.ready_banner.configure(text=msg)
                     self.ready_banner.pack(fill="x", pady=(6, 0), before=self.out)
@@ -1368,6 +1412,12 @@ class PrepareWindow:
                                                                  ["voir l'analyse"])
                                + " (détails dans « 2. Analyse du module »).\n", "warn")
                 self.scroll_to(None, bottom=True)
+            elif getattr(self, "sauve_apres", False):        # détection demandée par « Extraire maintenant »
+                self.scroll_to(self.sec_sauve)
+                if self.sauvable():
+                    self.win.after(300, self.sauver)
+                elif not self.lbl_sauve.cget("text"):
+                    self.lbl_sauve.configure(text="Ce module ne répond pas comme un module MeshCore : rien n'a été extrait.")
             elif getattr(self, "off_apres", False):          # détection demandée par « Désactiver le module… »
                 self.scroll_to(self.sec_f5)
                 if self.analyse_bonne() and self.det_is_cli():
@@ -1376,7 +1426,7 @@ class PrepareWindow:
                     self.lbl_off.configure(text="Ce module ne répond pas comme un répéteur MeshCore : rien n'a été éteint.")
             else:
                 self.scroll_to(self.sec_fa)
-            self.off_apres = False
+            self.off_apres = self.sauve_apres = False
         self.ui(done)
 
     # ------------------------------------------------------------ 3. installation
@@ -1791,16 +1841,7 @@ class PrepareWindow:
                     except Exception as e:
                         log.exception("Canaux et contacts par l'USB")
                         self.say(f"  canaux et contacts : échec ({e or 'pas de réponse'})\n", "err")
-                try:
-                    r = await c.export_private_key()
-                    prv = (r.payload or {}).get("private_key") if r is not None and r.type == EventType.PRIVATE_KEY else None
-                    if not prv:
-                        raise RuntimeError("ce firmware ne la donne pas")
-                    priv_key_garder((mc.self_info or {}).get("public_key") or "", bytes(prv).hex(), p["name"], 1)
-                    self.say("Clé privée du compagnon gardée sur ce PC.\n", "ok")
-                except Exception as e:
-                    log.warning("Clé privée du compagnon pas gardée : %s", e)
-                    self.say(f"Clé privée du compagnon pas gardée : {e or 'pas de réponse'}\n", "warn")
+                await garder_compagnon_usb(self, mc, port)
                 try:
                     await c.reboot()
                 except Exception:
@@ -2110,7 +2151,8 @@ class PrepareWindow:
         return bool(self.det.get("firmware")) and not self.det_vieux and self.det.get("port") in (self.usb_la or ())
 
     def maj_off(self):
-        """Bouton « Désactiver le module… » : actif dès qu'un module est branché, sauf si ce n'est pas un répéteur."""
+        """Boutons « Désactiver le module… » (répéteur) et « Extraire maintenant » : actifs dès qu'un module est branché."""
+        self.maj_sauve()
         bonne, txt = self.analyse_bonne(), ""
         if self.usb_la is None:                       # premier relevé pas encore fait
             ok = False
@@ -2126,6 +2168,63 @@ class PrepareWindow:
             self.lbl_off.configure(text=txt)
         except tk.TclError:
             pass
+
+    def sauvable(self):
+        return self.analyse_bonne() and (self.det_is_cli() or self.det.get("firmware") == "MeshCore compagnon USB")
+
+    def maj_sauve(self):
+        bonne = self.analyse_bonne()
+        if self.usb_la is None:
+            ok, txt = False, ""
+        elif not self.usb_la:
+            ok, txt = False, "Aucun module branché en USB."
+        elif bonne and not self.sauvable():
+            ok, txt = False, "Ce module ne peut pas être lu par l'USB."
+        else:
+            ok = True
+            txt = f"« {self.det.get('nom') or '?'} » : " + etat_sauvegarde(self.det.get("publique"))[0] if bonne else ""
+        try:
+            self.btn_sauve.configure(state="normal" if ok and not self.busy else "disabled")
+            self.lbl_sauve.configure(text=txt)
+        except tk.TclError:
+            pass
+
+    def sauver(self):
+        """« Extraire maintenant » : configuration et clés du module branché, sans rien changer dedans."""
+        if self.busy or str(self.btn_det.cget("state")) == "disabled":       # détection en cours
+            return
+        if not self.analyse_bonne():                 # pas encore analysé : détection, puis la sauvegarde
+            self.sauve_apres = True
+            self.detect()
+            return
+        if not self.sauvable():
+            return
+        port, cli = self.det["port"], self.det_is_cli()
+        self.busy = True
+        self.update_ui()
+        self.btn_det.configure(state="disabled")
+        self.lbl_sauve.configure(text="Lecture du module… (une vingtaine de secondes)")
+
+        def work():
+            ok = False
+            try:
+                self.say("\n")
+                ok = (garder_module_usb if cli else sauver_compagnon_usb)(self, port)
+            except Exception as e:
+                log.warning("Sauvegarde du module : %s", e)
+                self.say(f"Extraction impossible : {e or 'pas de réponse'}\n", "err")
+
+            def done():
+                self.busy = False
+                try:
+                    self.update_ui()
+                    self.btn_det.configure(state="normal")
+                    if not ok:
+                        self.lbl_sauve.configure(text="L'extraction n'est pas complète : voir le suivi.")
+                except tk.TclError:                  # fenêtre fermée
+                    pass
+            self.ui(done)
+        threading.Thread(target=work, daemon=True).start()
 
     def desactiver(self):
         if self.busy or str(self.btn_det.cget("state")) == "disabled":       # détection en cours
@@ -2305,5 +2404,5 @@ class PrepareWindow:
         wk.submit(seq())
 
 
-def open_prepare(app):
-    PrepareWindow.open(app)
+def open_prepare(app, role=None):
+    PrepareWindow.open(app, role)

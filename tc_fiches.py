@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.13.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.14.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -555,6 +555,8 @@ class NodeInfoWindow:
         if not key and mine and node_id and node_id.lower() == mine.lower():
             key = mine
             display_name = display_name or MODULE_INFO.get("nom") or app.worker.my_name
+        if not key and re.fullmatch(r"[0-9a-fA-F]{64}", node_id or ""):      # pas entendu, mais sa clé est donnée
+            key = node_id.lower()
         name = n.get("nom") or (d or {}).get("nom") or display_name or (direct_id or "?")
         typ = n.get("type")
         is_mine = bool(key and mine and key.lower() == mine.lower())
@@ -644,7 +646,7 @@ class NodeInfoWindow:
             ("Dernière réception", date_fr(n.get("derniere") or (d or {}).get("derniere")) or "—"),
             ("Dernière annonce", date_fr(n.get("derniere_annonce")) or "—"),
             ("Paquets reçus", fmt(n.get("paquets"))),
-            ("Sources", ", ".join(n.get("sources", [])) or "—"),
+            ("Sources", ", ".join(source_texte(s) for s in n.get("sources", [])) or "—"),
         ]
         for i, (k, v) in enumerate(rows):
             ttk.Label(left, text=k + " :", foreground="#555").grid(row=i, column=0, sticky="nw", pady=1)
@@ -996,8 +998,16 @@ class NeighboursWindow:
 
     def refresh(self):
         nodes, direct, since, packets = self.nb.snapshot()
-        mods = sum(1 for _ in nodes)
-        self.info.set(f"Depuis le {date_fr(since)} — {len(direct)} voisin(s) direct(s), {mods} nœud(s) connu(s), "
+        # seulement ceux reçus un jour par la radio, pas plus vieux que le réglage ; les autres gardent leur fiche
+        nodes = {k: n for k, n in nodes.items() if entendu(n)}
+        try:
+            jours = float(self.app.cfg.get("arch_voisins_jours") or 0)
+        except (TypeError, ValueError):
+            jours = 0
+        lim = (datetime.datetime.now() - datetime.timedelta(days=jours)).strftime(DT_FMT) if jours > 0 else ""
+        vieux = {k for k, n in nodes.items() if "" < (n.get("derniere") or n.get("derniere_annonce") or "") < lim}
+        mods = len(nodes) - len(vieux)
+        self.info.set(f"Depuis le {date_fr(since)} — {len(direct)} voisin(s) direct(s), {mods} nœud(s) entendu(s), "
                       f"{packets} paquet(s) radio reçu(s) depuis le lancement")
         # voisins directs
         rows = []
@@ -1033,22 +1043,25 @@ class NeighboursWindow:
                          "rssi": n.get("rssi"),
                          "derniere": n.get("derniere") or n.get("derniere_annonce", ""),
                          "age": _age(n.get("derniere") or n.get("derniere_annonce")),
-                         "position": pos, "sources": ", ".join(n.get("sources", []))})
+                         "position": pos, "sources": ", ".join(
+                             SOURCES_WEB.get(s, s).replace("repris du module", "compagnon") for s in n.get("sources", []))})
             if pos:
                 self.positions[k] = (n["lat"], n["lon"])
         q = self.filt.get().strip().lower()
         if q:
             total = len(rows)
-            rows = [r for r in rows if q in " ".join(str(r.get(c) or "") for c in
+            rows = [r for r in rows if q in " ".join(str(r.get(c) or "") for c in      # les anciens aussi
                                                     ("nom", "id", "type", "sources")).lower()]
             self.filt_info.configure(text=f"{len(rows)} / {total} nœud(s)")
         else:
+            rows = [r for r in rows if r["_id"] not in vieux]
             self.filt_info.configure(text="un morceau du nom, de l'ID, du type ou des sources (ex. tchs)")
         self._fill(self.t2, self.N_COLS, rows, "n")
 
     def _fill(self, tree, cols, rows, which):
         col, rev = self.sort[which]
         rows.sort(key=lambda r: self._sortkey(r.get(col)), reverse=rev)
+        rows.sort(key=lambda r: r.get(col) in (None, ""))        # sans valeur (jamais entendu…) : toujours à la fin
         sel = tree.selection()
         tree.delete(*tree.get_children())
         for i, r in enumerate(rows):

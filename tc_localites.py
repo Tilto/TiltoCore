@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.13.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.14.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -12,6 +12,40 @@ from tc_commun import *  # noqa: F401,F403
 LOCALITES = None
 LIEU_CODE_RX = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]{2})-([A-Za-z0-9]{3})(?=[-_.\s)\]]|$)")
 PAYS = {"BE": "Belgique", "NL": "Pays-Bas", "LU": "Luxembourg", "FR": "France", "DE": "Allemagne"}
+
+
+def sync_localites(cfg, timeout=20):
+    """Table des localités : reprise sur GitHub seulement si elle y a changé (ou si elle manque ici). Renvoie
+    "à jour", "mise à jour", ou None sans accès."""
+    global LOCALITES
+    import gzip
+    dest = os.path.join(APP_DIR, "localites.json.gz")
+    la = os.path.exists(dest)
+    ent = {"User-Agent": "TiltoCore"}
+    if la and cfg.get("localites_etag"):
+        ent["If-None-Match"] = cfg["localites_etag"]
+    try:
+        req = urllib.request.Request(f"https://raw.githubusercontent.com/{app_repo()}/main/localites.json.gz", headers=ent)
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data, etag = r.read(), r.headers.get("ETag") or ""
+        json.loads(gzip.decompress(data).decode("utf-8"))        # abîmée : erreur, la table actuelle est gardée
+        pareil = False
+        if la:
+            with open(dest, "rb") as f:
+                pareil = f.read() == data
+        if not pareil:
+            ecrire_octets(dest, data)
+            LOCALITES = None
+            log.info("Table des localités mise à jour depuis GitHub (%d octets)", len(data))
+        cfg["localites_etag"] = etag
+        return "à jour" if pareil else "mise à jour"
+    except urllib.error.HTTPError as e:
+        if e.code == 304:
+            return "à jour"
+        log.info("Table des localités (GitHub) : %s", e)
+    except Exception as e:
+        log.info("Table des localités (GitHub) : %s", e)
+    return None
 
 
 def localites():

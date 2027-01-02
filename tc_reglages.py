@@ -1,8 +1,8 @@
-"""TiltoCore — Fenêtre des réglages (onglets Affichage, MeshCore, TCP, MQTT, Archives, Mises à jour, Partage, À propos).
+"""TiltoCore — Fenêtre des réglages (onglets Affichage, MeshCore, TCP, MQTT, Archives, Mises à jour, Sources d'info, Partage, À propos).
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.13.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.14.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -268,7 +268,7 @@ class SettingsWindow:
         row(f, 3, "Voisins directs", spin(f, "arch_directs_jours", 0, 3650),
             "jours — non entendus depuis : retirés des directs, gardés dans les nœuds entendus")
         row(f, 4, "Nœuds entendus", spin(f, "arch_voisins_jours", 0, 3650),
-            "jours — non entendus depuis : oubliés, sauf avec note, configuration extraite ou ajout à la main")
+            "jours — non entendus depuis : plus affichés dans « Voisins », mais leur fiche est gardée")
         row(f, 5, "Canaux détectés", spin(f, "arch_detectes_jours", 0, 3650),
             "jours — canaux non revus depuis oubliés")
         row(f, 6, "Journal tiltocore.log", spin(f, "arch_journal_mo", 0, 1000),
@@ -328,52 +328,85 @@ class SettingsWindow:
         b_re.grid(row=6, column=0, columnspan=2, sticky="w", pady=(10, 2))
         Tooltip(b_re, "Reprend les fichiers du programme sur GitHub, même si le numéro de version est le même : pour tester "
                       "une correction pas encore publiée, ou réparer une installation abîmée. Une confirmation est demandée.")
-        # 2. données partagées : liste commune des canaux, table des localités
         fmaj = f
+
+        def lien(parent, text, url):
+            lk = tk.Label(parent, text=text, fg="#0645ad", cursor="hand2", font=(UI_FONT, 9, "underline"))
+            lk.bind("<Button-1>", lambda e: webbrowser.open(url))
+            return lk
+
+        def map_link(parent, text="map.meshcore.io"):
+            return lien(parent, text, "https://map.meshcore.io/")
+        # 2. ce qui rentre : où trouver les noms et les clés, listes communes
+        f = page("Sources d'info")
+        f.columnconfigure(0, weight=1)
+        ttk.Label(f, wraplength=ech(620), justify="left", text=(
+            "Ce qui rentre : les sources que TiltoCore utilise pour trouver le nom et la clé publique des nœuds qu'il ne "
+            "connaît pas (relais inconnu dans un chemin, expéditeur sans clé…). Décoche celles que tu ne veux pas. La fiche "
+            "d'un nœud dit d'où vient l'information : écoute radio ou recherche web.")).grid(row=0, column=0, sticky="w")
+        fs = ttk.LabelFrame(f, text="  Noms et clés publiques des nœuds  ", padding=10)
+        fs.grid(row=1, column=0, sticky="we", pady=(8, 0))
+        fs.columnconfigure(0, weight=1)
+
+        def source(r, case, texte, url=None):
+            """Une source : case à cocher (et lien), puis son explication."""
+            lg = ttk.Frame(fs)
+            lg.grid(row=r, column=0, sticky="w", pady=(10 if r else 0, 0))
+            case(lg).pack(side="left")
+            if url:
+                lien(lg, url.split("/")[2], url).pack(side="left", padx=(4, 0))
+            ttk.Label(fs, foreground="#777", wraplength=ech(580), justify="left", text=texte).grid(
+                row=r + 1, column=0, sticky="w", padx=(ech(20), 0))
+
+        def relance(r, texte, dernier, cmd):
+            lg = ttk.Frame(fs)
+            lg.grid(row=r, column=0, sticky="w", padx=(ech(20), 0), pady=(3, 0))
+            lb = ttk.Label(lg, foreground="#555", text="Dernière recherche : " + (app.cfg.get(dernier) or "jamais"),
+                           wraplength=ech(430), justify="left")
+            ttk.Button(lg, text=texte, command=lambda: cmd(lb)).pack(side="left")
+            lb.pack(side="left", padx=8)
+        toujours = self.toujours = tk.BooleanVar(value=True)
+        source(0, lambda p: ttk.Checkbutton(p, text="Écoute radio (toujours utilisée)", variable=toujours, state="disabled"),
+               "Annonces et messages reçus par ton compagnon, et ses contacts : la source la plus sûre.")
+        source(3, lambda p: check(p, "source_compagnons", "Tes autres compagnons et les journaux radio de ce PC"),
+               "Rien ne passe par Internet. Un nœud n'est repris que si une seule clé correspond.")
+        source(6, lambda p: check(p, "cles_carte", "Recherche web : carte officielle MeshCore"),
+               "Nœuds sans clé et relais inconnus. Une copie des relais est gardée sur ce PC et refaite tous les 3 jours "
+               "(lecture seule, environ 60 Mo téléchargés) : chaque chemin ouvert y est cherché. Seuls les nœuds "
+               "ajoutés à la carte par leur propriétaire y figurent ; un nœud n'est retenu que s'il n'y a pas de doute.",
+               "https://map.meshcore.io/")
+        relance(8, "Chercher maintenant", "cles_carte_dernier", lambda lb: app.map_keys_now(lb))
+        source(9, lambda p: check(p, "relais_on8ar", "Recherche web : analyseur d'ON8AR"),
+               "Relais inconnus des chemins : à l'ouverture d'un chemin, et une fois par jour pour les messages récents. Seuls "
+               "leurs identifiants sont envoyés. Un relais n'est enregistré que s'il n'y en a qu'un possible, à portée de ses "
+               "voisins dans le chemin.", "https://analyzer.on8ar.eu/#/map")
+        relance(11, "Chercher maintenant", "relais_on8ar_dernier", lambda lb: app.relais_tick(lb))
+        fd = ttk.LabelFrame(f, text="  Données du projet TiltoCore (GitHub)  ", padding=10)
+        fd.grid(row=2, column=0, sticky="we", pady=(12, 0))
+        fd.columnconfigure(1, weight=1)
+        ttk.Label(fd, wraplength=ech(600), justify="left", text=(
+            "Les listes fournies par le projet TiltoCore à tous ses utilisateurs : noms de canaux et de régions, modèles de "
+            "région, de configuration et de canaux, table des localités.")).grid(row=0, column=0, columnspan=2, sticky="w")
+        check(fd, "canaux_communs", "Les tenir à jour (au démarrage puis 1 fois par jour)").grid(
+            row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        sy = ttk.Frame(fd)
+        sy.grid(row=2, column=0, columnspan=2, sticky="w", padx=(ech(20), 0), pady=(3, 0))
+        b_sy = ttk.Button(sy, text="Synchroniser maintenant", command=lambda: app.names_sync_now(sync_lbl))
+        b_sy.pack(side="left", anchor="n")
+        Tooltip(b_sy, "noms_canaux.json et noms_regions.json : les noms qui manquent sont ajoutés, et les canaux inconnus\n"
+                      "réessayés. modeles_region.json, modeles_config.json, modeles_canaux.json et localites.json.gz :\n"
+                      "remplacés s'ils ont changé. Les fichiers « _perso » ne sont jamais touchés.")
+        sync_lbl = ttk.Label(sy, foreground="#555", wraplength=ech(430), justify="left",
+                             text="Dernière synchro : " + (app.cfg.get("canaux_communs_dernier") or "jamais"))
+        sync_lbl.pack(side="left", padx=8)
+        ttk.Label(fd, foreground="#777", text="Tes propres noms et modèles ne sont jamais effacés.").grid(
+            row=3, column=0, columnspan=2, sticky="w", padx=(ech(20), 0), pady=(3, 0))
+        # ce qui sort
         f = page("Partage")
         f.columnconfigure(0, weight=1)
-        fd = ttk.LabelFrame(f, text="  Données partagées (GitHub, carte MeshCore)  ", padding=10)
-        fd.grid(row=0, column=0, sticky="we")
-        fd.columnconfigure(1, weight=1)
-        check(fd, "canaux_communs", "Noms de canaux et de régions, modèles communs (région, configuration) : mettre à "
-                                    "jour depuis GitHub (au démarrage puis 1 fois par jour)").grid(row=0, column=0, columnspan=2,
-                                                                               sticky="w")
-        ttk.Label(fd, text="Dernière synchro :").grid(row=1, column=0, sticky="w", pady=3)
-        sync_lbl = ttk.Label(fd, foreground="#555", text=app.cfg.get("canaux_communs_dernier") or "jamais")
-        sync_lbl.grid(row=1, column=1, sticky="w", padx=6)
-        ttk.Button(fd, text="Synchroniser maintenant",
-                   command=lambda: app.names_sync_now(sync_lbl)).grid(row=2, column=0, sticky="w", pady=(6, 2))
-        ttk.Label(fd, foreground="#777", wraplength=ech(600), justify="left", text=(
-            "Fichiers noms_canaux.json et noms_regions.json : les noms qui manquent sont ajoutés, tes noms ne sont "
-            "jamais retirés ; les canaux inconnus sont réessayés avec les nouveaux noms. modeles_region.json, "
-            "modeles_config.json et modeles_canaux.json : remplacés par la version de GitHub (tes modèles perso sont dans "
-            "modeles_region_perso.json, modeles_config_perso.json et modeles_canaux_perso.json, jamais touchés).")).grid(row=3, column=0, columnspan=2, sticky="w")
-        lp = os.path.join(APP_DIR, "localites.json.gz")
-        ttk.Label(fd, text="Table des localités :").grid(row=4, column=0, sticky="w", pady=(10, 3))
-        loc_lbl = ttk.Label(fd, foreground="#555", text=(
-            f"présente ({len(localites()[0])} localités)" if os.path.exists(lp) else "absente"))
-        loc_lbl.grid(row=4, column=1, sticky="w", padx=6, pady=(10, 3))
-        ttk.Button(fd, text="Retélécharger la table des localités",
-                   command=lambda: app.localites_refresh(loc_lbl)).grid(row=5, column=0, columnspan=2,
-                                                                       sticky="w", pady=(4, 2))
-        def map_link(parent, text="map.meshcore.io"):
-            lk = tk.Label(parent, text=text, fg="#0645ad", cursor="hand2", font=(UI_FONT, 9, "underline"))
-            lk.bind("<Button-1>", lambda e: webbrowser.open("https://map.meshcore.io/"))
-            return lk
-        ckf = ttk.Frame(fd)
-        ckf.grid(row=6, column=0, columnspan=2, sticky="w", pady=(12, 0))
-        check(ckf, "cles_carte", "Clés manquantes : chercher sur la carte publique MeshCore").pack(side="left")
-        map_link(ckf).pack(side="left", padx=(4, 0))
-        ttk.Label(ckf, text="les nœuds connus seulement par leur nom (tous les 3 jours)").pack(side="left", padx=(4, 0))
-        ttk.Label(fd, text="Dernière recherche :").grid(row=7, column=0, sticky="w", pady=3)
-        map_lbl = ttk.Label(fd, foreground="#555", text=app.cfg.get("cles_carte_dernier") or "jamais")
-        map_lbl.grid(row=7, column=1, sticky="w", padx=6)
-        ttk.Button(fd, text="Synchroniser les clés maintenant",
-                   command=lambda: app.map_keys_now(map_lbl)).grid(row=8, column=0, sticky="w", pady=(6, 2))
-        ttk.Label(fd, foreground="#777", wraplength=ech(600), justify="left", text=(
-            "Lecture seule (rien n'est envoyé) ; environ 60 Mo téléchargés. Une clé n'est rattachée que si le nom "
-            "correspond à un seul nœud de la carte (ou un seul à moins de 150 km). Seuls les nœuds ajoutés à la "
-            "carte par leur propriétaire y figurent.")).grid(row=9, column=0, columnspan=2, sticky="w")
+        ttk.Label(f, wraplength=ech(620), justify="left", text=(
+            "Ce qui sort : ce que TiltoCore publie vers l'extérieur. L'envoi des paquets entendus vers un analyseur se règle "
+            "dans l'onglet « Observateur MQTT ».")).grid(row=0, column=0, sticky="w")
         # 3. publication sur la carte publique MeshCore
         fmt = ttk.Frame(f)
         ttk.Label(fmt, text=" Publier mes modules sur la carte MeshCore (").pack(side="left")
@@ -630,6 +663,7 @@ class SettingsWindow:
             if k == "notif_quand":
                 val = next((code for code, lbl in self.quand_labels.items() if lbl == val), "sans_focus")
             cfg[k] = val
+        regler_sources(cfg)
         save_config(cfg)
         # application immédiate de ce qui peut l'être
         app.worker.poll_minutes = float(cfg.get("verif_messages_minutes") or 0)

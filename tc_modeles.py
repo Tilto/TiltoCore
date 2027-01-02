@@ -3,7 +3,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, config…) et des autres modules y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.13.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.14.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -452,6 +452,14 @@ def _lire_config(path):
         data = json.load(fh)
     mods = data.get("modeles") if isinstance(data, dict) else None
     return {n: m for n, m in (mods or {}).items() if isinstance(m, dict) and isinstance(m.get("commandes"), list)}
+
+
+def noms_config_communs():
+    """Noms des modèles de configuration communs (ni les miens, ni les copies de modules)."""
+    try:
+        return set(_lire_config(MODELES_CONFIG_FILE)) or set(CONFIG_INTEGRE)
+    except Exception:
+        return set(CONFIG_INTEGRE)
 
 
 def modeles_config():

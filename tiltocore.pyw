@@ -111,7 +111,7 @@ from tc_voisins import Neighbours  # noqa: E402
 from tc_fiches import (NodeInfoWindow, NeighboursWindow, MyNodeWindow, node_info_by_name,  # noqa: E402
                        open_sender_relays)
 from tc_reglages import SettingsWindow  # noqa: E402
-from tc_outils import ToolsWindow  # noqa: E402
+from tc_outils import ToolsWindow, BienvenueWindow  # noqa: E402
 from tc_repeteur import regions_repeteurs, sync_modeles_communs  # noqa: E402
 
 try:                                   # QR code (optionnel)
@@ -158,6 +158,8 @@ DEFAULT_CONFIG = {
     "regions": {},                 # région choisie par canal (pour le lien de partage)
     "hash_octets": 2,              # taille des identifiants de nœud dans les chemins (1, 2 ou 3)
     "region_attendue": "be",
+    "region_defaut": "",           # région choisie dans « Bienvenue » : celle des compagnons pas encore connus
+    "bienvenue": False,            # fenêtre de bienvenue à montrer (vrai au tout premier lancement)
     "mon_relais": "",              # nom ou ID de mon répéteur (distance par défaut si mon module n'a pas de
                                    # position) ; vide = le voisin direct répéteur le plus entendu       # région par défaut attendue sur le module (affichée en rouge sinon)
     "notifications": "tous",       # notification Windows si la fenêtre est réduite :
@@ -173,7 +175,7 @@ DEFAULT_CONFIG = {
     "arch_radio_jours": 0,         # … et pas plus vieux que N jours
     "arch_historique_jours": 0,    # messages des canaux (historique/) plus vieux que N jours effacés
     "arch_directs_jours": 30,      # voisins directs non entendus depuis N jours retirés (restent dans les nœuds entendus)
-    "arch_voisins_jours": 0,       # nœuds non entendus depuis N jours oubliés (voisins.json), sauf note ou config extraite
+    "arch_voisins_jours": 0,       # nœuds non entendus depuis N jours : plus affichés dans « Voisins » (fiche gardée)
     "arch_detectes_jours": 0,      # canaux détectés non vus depuis N jours oubliés
     "arch_journal_mo": 5,          # tiltocore.log : archivé en tiltocore-old.log au-delà de N Mo
     "arch_nettoyage_jours": 7,     # nettoyage automatique tous les N jours
@@ -185,8 +187,13 @@ DEFAULT_CONFIG = {
     "maj_app_auto": True,          # vérifie les nouvelles versions de TiltoCore sur GitHub (au démarrage + 1×/jour)
     "depot_github": "Tilto/TiltoCore",
     "maj_app_ignoree": "",         # version que l'utilisateur a choisi d'ignorer
+    "localites_etag": "",          # version de la table des localités sur GitHub
     "canaux_communs": True,        # ajoute aux fichiers locaux les noms de canaux et de régions communs (GitHub), 1×/jour
     "canaux_communs_dernier": "",  # résultat de la dernière synchronisation
+    "relais_on8ar": True,          # relais inconnus des chemins cherchés sur analyzer.on8ar.eu
+    "relais_on8ar_date": "",       # dernière recherche groupée (AAAA-MM-JJ HH:MM:SS)
+    "relais_on8ar_dernier": "",    # son résultat
+    "source_compagnons": True,     # nœuds inconnus repris des autres compagnons et journaux radio de ce PC
     "cles_carte": True,            # clés manquantes cherchées sur la carte publique MeshCore (tous les 3 jours)
     "cles_carte_dernier": "",      # résultat de la dernière recherche
     "cles_carte_date": "",         # date de la dernière recherche (AAAA-MM-JJ HH:MM:SS)
@@ -196,7 +203,7 @@ DEFAULT_CONFIG = {
     "mes_repeteurs": {},           # répéteurs où je me suis connecté en admin : {clé: nom} (publiés sur la carte)
 }
 PUBLIC_KEY = "8b3387e9c5cdea6ac9e5edbaa115cd72"
-VERSION = "1.13.0"
+VERSION = "1.14.0"
 LICENCE = "Creative Commons BY-NC-SA 4.0"
 LICENCE_URL = "https://creativecommons.org/licenses/by-nc-sa/4.0/deed.fr"
 AUTEUR = "Tilto / Pascal Duc"
@@ -274,8 +281,15 @@ def read_module_json(path):
         return {}
 
 
+def defaut_module(cfg, k):
+    """Valeur de départ d'un réglage propre au compagnon, pour un profil qui ne l'a pas encore."""
+    return (cfg.get("region_defaut") if k == "region_attendue" else None) or DEFAULT_CONFIG.get(k)
+
+
 def load_config():
     cfg = dict(DEFAULT_CONFIG)
+    if not os.path.exists(CONFIG_FILE) and not os.path.isdir(MODULES_DIR):      # tout premier lancement
+        cfg["bienvenue"] = True
     en_clair = False
     try:
         with open(CONFIG_FILE, "r", encoding="utf-8") as f:
@@ -312,7 +326,7 @@ def load_config():
             reg["observateur"]["motdepasse"]).startswith(tc_commun.BROUILLE_PREFIXE)
         reg = secrets_fichier(reg, tc_commun.debrouiller)
         for k in MODULE_KEYS:
-            v = reg.get(k, DEFAULT_CONFIG.get(k))
+            v = reg.get(k, defaut_module(cfg, k))
             if v is None:
                 cfg.pop(k, None)
             else:
@@ -1513,6 +1527,7 @@ class App(MajApp):
         root.bind_all("<Escape>", self.on_escape, add="+")
         root.bind_all("<KeyRelease-Escape>", lambda e: self._esc.__setitem__(0, False), add="+")
         listen_for_instances(self.ui_queue)
+        regler_sources(self.cfg)
         self.vigie = tc_commun.Vigie(root, os.path.join(APP_DIR, "tiltocore.log"), relaunch)
         self.tray = Tray(self.ui_queue, self.vigie)
         root.bind("<Unmap>", self.on_unmap)
@@ -1531,10 +1546,12 @@ class App(MajApp):
         root.after(100, self.poll_queue)
         save_config(self.cfg)   # écrit les nouvelles options dans config.json
         self.start_tcp()
+        if self.cfg.get("bienvenue"):              # premier lancement (jusqu'à « Terminer ») : quelques questions simples
+            root.after(600, lambda: BienvenueWindow.open(self))
         if self.cfg.get("adresse"):
             # reprend automatiquement la dernière liaison qui a fonctionné
             root.after(300, self.on_connect)
-        elif not list_module_profiles():           # premier lancement : choisir / ajouter un module
+        elif not self.cfg.get("bienvenue") and not list_module_profiles():           # premier lancement : choisir / ajouter un module
             root.after(600, lambda: LiaisonWindow.open(self))
         liens_demarrage(self)
         if lien_argument():                 # lancé par un clic sur un lien meshcore://
@@ -2863,6 +2880,7 @@ class App(MajApp):
         """Noms de canaux et de régions, modèles de région et de configuration, ensemble."""
         n, nr = sync_common_names(), sync_common_regions()
         nm, nc, nk = sync_modeles_communs(), sync_config_communs(), sync_canaux_communs()
+        loc = sync_localites(self.cfg)
         if n:
             sc = self.worker.scan
             if sc.reload_names_if_changed():
@@ -2879,6 +2897,8 @@ class App(MajApp):
                 res += f" · modèles de configuration : {nc}"
             if nk is not None:
                 res += f" · modèles de canaux : {nk}"
+            if loc is not None:
+                res += f" · localités : {loc}"
         res = f"{datetime.datetime.now():%d/%m/%Y %H:%M} — {res}"
         self.cfg["canaux_communs_dernier"] = res
         save_config(self.cfg)
@@ -2887,11 +2907,11 @@ class App(MajApp):
     def map_keys_tick(self):
         """Toutes les 6 h : si la dernière recherche des clés sur la carte publique date de plus de 3 jours."""
         self.root.after(6 * 3600 * 1000, self.map_keys_tick)
-        if not self.cfg.get("cles_carte", True):
+        if self.cfg.get("bienvenue") or not self.cfg.get("cles_carte", True):      # pas avant la réponse à « Bienvenue »
             return
         last = self.cfg.get("cles_carte_date") or ""
         lim = (datetime.datetime.now() - datetime.timedelta(days=3)).strftime(DT_FMT)
-        if last and last > lim:
+        if last and last > lim and carte_relais_age() is not None:      # pas encore de copie des relais : tout de suite
             return
         self.map_keys_now()
 
@@ -2982,8 +3002,10 @@ class App(MajApp):
                     pass
             self.ui_queue.put(("call", {"fn": show}))
         say("téléchargement de la carte publique…")
+        chemins = self.chemins_recents()
 
         def run():
+            lu = False
             try:
                 nb = self.worker.nb
                 ref = None
@@ -2991,21 +3013,24 @@ class App(MajApp):
                     ref = reference_position(self, nb.snapshot()[0], None)[0]
                 except Exception:
                     pass
-                ok, n, total = sync_map_keys(nb, ref, progress=lambda b: say(f"lecture de la carte… {b >> 20} Mo"))
-                res = (f"{datetime.datetime.now():%d/%m/%Y %H:%M} — {ok} clé(s) trouvée(s) pour {n} fiche(s) "
-                       f"sans clé ({total >> 20} Mo lus)")
+                ok, n, total = sync_map_keys(nb, ref, progress=lambda b: say(f"lecture de la carte… {b >> 20} Mo"),
+                                              chemins=chemins)
+                lu = True
+                res = (f"{datetime.datetime.now():%d/%m/%Y %H:%M} — {ok} nœud(s) trouvé(s) sur {n} cherché(s) "
+                       f"({total >> 20} Mo lus)")
             except Exception as e:
                 log.warning("Carte MeshCore : %s", e)
                 res = f"{datetime.datetime.now():%d/%m/%Y %H:%M} — impossible ({e})"
             self.cfg["cles_carte_dernier"] = res
-            self.cfg["cles_carte_date"] = datetime.datetime.now().strftime(DT_FMT)
+            if lu:                               # échec (pas d'Internet) : nouvel essai dans 6 h, pas dans 3 jours
+                self.cfg["cles_carte_date"] = datetime.datetime.now().strftime(DT_FMT)
             save_config(self.cfg)
             self._map_busy = False
             say(res)
         threading.Thread(target=run, daemon=True).start()
 
     def names_sync_now(self, lbl=None):
-        """Bouton des Réglages : synchronisation immédiate des listes communes (canaux et régions)."""
+        """Bouton des Réglages : synchronisation immédiate des données du projet."""
         if lbl:
             lbl.configure(text="synchronisation…")
 
@@ -3020,29 +3045,6 @@ class App(MajApp):
                     pass
             self.ui_queue.put(("call", {"fn": show}))
         threading.Thread(target=run, daemon=True).start()
-
-    def localites_refresh(self, lbl=None):
-        """Bouton des Réglages : retélécharge la table des localités depuis GitHub."""
-        if lbl:
-            lbl.configure(text="téléchargement…")
-
-        def run():
-            import tc_localites
-            _FETCHED.discard("localites.json.gz")
-            ok = fetch_data_file("localites.json.gz")
-            tc_localites.LOCALITES = None
-            txt = (f"retéléchargée ({len(localites()[0])} localités)" if ok else
-                   "échec du téléchargement (table actuelle gardée)")
-
-            def show():
-                try:
-                    if lbl:
-                        lbl.configure(text=txt)
-                except tk.TclError:
-                    pass
-            self.ui_queue.put(("call", {"fn": show}))
-        threading.Thread(target=run, daemon=True).start()
-
 
     def open_node(self):
         if self.node_win:
@@ -3104,9 +3106,67 @@ class App(MajApp):
                 self.status_var.set(f"{n} nœud(s) inconnu(s) relié(s) grâce aux autres compagnons / journaux radio")
         except Exception:
             log.exception("Jonction automatique")
+        try:
+            self.relais_tick()
+        except Exception:
+            log.exception("Relais inconnus")
         finally:
             if again:
                 self.root.after(600 * 1000, self.link_tick)
+
+    def chemins_recents(self, jours=14):
+        """Chemins différents des messages reçus ces derniers jours, les plus récents d'abord."""
+        lim = datetime.datetime.now() - datetime.timedelta(days=jours)
+        st = self.worker.store
+        with st.lock:
+            return list(dict.fromkeys(tuple(m["chemin"]) for m in reversed(st.msgs) if m.get("chemin") and m["recu"] >= lim))
+
+    def relais_tick(self, lbl=None):
+        """Une fois par jour (ou bouton des Réglages : `lbl`) : tous les relais inconnus des chemins récents, demandés
+        ensemble à analyzer.on8ar.eu."""
+        if getattr(self, "_relais_busy", False) or (lbl is None and self.cfg.get("bienvenue")):
+            return
+        last = self.cfg.get("relais_on8ar_date") or ""
+        carte = self.cfg.get("cles_carte", True)
+        if lbl is None and (not (self.cfg.get("relais_on8ar", True) or carte) or last > (
+                datetime.datetime.now() - datetime.timedelta(days=1)).strftime(DT_FMT)):
+            return
+        self._relais_busy = True
+        if lbl:
+            lbl.configure(text="recherche…")
+        nb, chemins = self.worker.nb, self.chemins_recents()
+
+        def run():
+            ok = None
+            try:
+                n = len(relais_inconnus(nb, chemins))
+                ok, poss, pannes = chercher_relais(nb, chemins, on8ar=bool(lbl) or self.cfg.get("relais_on8ar", True),
+                                                   carte=carte)
+                if pannes:
+                    raise OSError("pas de réponse")  # pas d'Internet : nouvel essai dans 10 min
+                res = f"{len(ok)} relais trouvé(s) sur {n} inconnu(s)" + (f", {len(poss)} à vérifier" if poss else "")
+                log.info("Relais inconnus : %d trouvé(s) sur %d, %d à vérifier", len(ok), n, len(poss))
+            except Exception as e:
+                ok = None
+                log.info("Relais inconnus : analyzer.on8ar.eu ne répond pas (%s)", e)
+                res = "analyzer.on8ar.eu ne répond pas"
+            res = f"{datetime.datetime.now():%d/%m/%Y %H:%M} — {res}"
+
+            def fini():
+                self._relais_busy = False
+                self.cfg["relais_on8ar_dernier"] = res
+                try:
+                    if lbl:
+                        lbl.configure(text=res)
+                except tk.TclError:                  # réglages fermés entre-temps
+                    pass
+                if ok is not None:
+                    self.cfg["relais_on8ar_date"] = datetime.datetime.now().strftime(DT_FMT)
+                    save_config(self.cfg)
+                    if ok:
+                        self.status_var.set(f"{len(ok)} relais inconnu(s) trouvé(s)")
+            self.ui_queue.put(("call", {"fn": fini}))
+        threading.Thread(target=run, daemon=True).start()
 
     def run_cleanup(self):
         self.cfg["arch_dernier_nettoyage"] = datetime.datetime.now().strftime(DT_FMT)
@@ -3229,8 +3289,17 @@ class App(MajApp):
         if kind == "call":                       # fonction à exécuter dans le fil de l'interface
             try:
                 d["fn"]()
-            except Exception:
-                log.exception("Appel interface")
+            except Exception as e:
+                if isinstance(e, tk.TclError) and "invalid command name" in str(e):
+                    # le résultat d'une tâche arrive après la fermeture de sa fenêtre : normal, rien n'est perdu
+                    tb = e.__traceback__
+                    while tb.tb_next and "tkinter" not in tb.tb_next.tb_frame.f_code.co_filename:
+                        tb = tb.tb_next
+                    c = tb.tb_frame.f_code
+                    log.info("Fenêtre fermée pendant une tâche en cours (%s, %s) : résultat ignoré, sans gravité",
+                             os.path.basename(c.co_filename), c.co_name)
+                else:
+                    log.exception("Appel interface")
             return
         if kind == "scan_update":
             self.redraw_list()

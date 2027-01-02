@@ -4,7 +4,7 @@ gardant l'identité et un maximum de réglages (les commandes de la console sont
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de tiltocore.pyw et des autres
 modules (tc_preparation, tc_firmware, tc_carte…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.13.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.14.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -132,7 +132,82 @@ def _simple(v):
 
 async def extraire_compagnon(app, dire=lambda quoi, fait, total: None):
     """Lit toute la configuration du compagnon connecté, sans passer par la radio, et la garde. dire : avancement."""
-    w = app.worker
+    return await lire_compagnon(app.worker, dire)
+
+
+class CompagnonUsb:
+    """Compagnon ouvert directement par l'USB (« Installer un module »), lu comme celui de TiltoCore."""
+    max_channels, fw_compagnon, default_scope = None, "", None
+
+    def __init__(self, mc, port):
+        self.mc, self.target = mc, "serial:" + port
+
+    def is_connected(self):
+        return True
+
+    async def _q(self, coro, timeout=6):
+        try:
+            r = await asyncio.wait_for(coro, timeout=timeout)
+        except Exception as e:
+            log.info("Commande compagnon USB : %s", e)
+            return None
+        return None if r is None or r.type == EventType.ERROR else r.payload if r.payload is not None else {}
+
+
+async def garder_compagnon_usb(q, mc, port):
+    """Garde la configuration et les clés d'un compagnon ouvert par l'USB. Un échec est seulement signalé. Vrai si tout y est."""
+    try:
+        q.say("Extraction de la configuration et des clés…\n")
+        w = CompagnonUsb(mc, port)
+        await w._q(mc.commands.send_appstart())      # nom et radio viennent peut-être de changer
+        fn = getattr(mc.commands, "get_default_flood_scope", None)
+        w.default_scope = ((await w._q(fn()) if fn else None) or {}).get("scope_name") or None
+        x = await lire_compagnon(w, lambda *a: None)
+        manque = [m for m in x.get("manque") or []]
+        if manque:
+            q.say(f"Configuration gardée sur ce PC, mais pas lu : {', '.join(manque)}.\n", "warn")
+        else:
+            q.say(f"Configuration, clé publique et clé privée de « {x['nom']} » ({x['cle'][:8]}…) gardées sur ce PC.\n", "ok")
+        return not manque
+    except Exception as e:
+        log.warning("Configuration du compagnon pas gardée : %s", e)
+        q.say(f"Configuration pas gardée : {e or 'pas de réponse'}.\n", "warn")
+        return False
+
+
+def sauver_compagnon_usb(q, port):
+    """Bouton « Extraire maintenant » pour un compagnon USB."""
+    async def seq():
+        from meshcore import MeshCore
+        mc = await asyncio.wait_for(MeshCore.create_serial(port, 115200, auto_reconnect=False), timeout=15)
+        if mc is None:
+            raise RuntimeError("le compagnon USB ne répond pas")
+        try:
+            return await garder_compagnon_usb(q, mc, port)
+        finally:
+            try:
+                await mc.disconnect()
+            except Exception:
+                pass
+    return asyncio.run(seq())
+
+
+def etat_sauvegarde(pub):
+    """Ce que TiltoCore garde de ce module : (texte, complet)."""
+    try:
+        x = extraits_lire().get((pub or "").lower())
+    except Exception as e:
+        log.warning("Modules extraits : %s", e)
+        return "La liste des modules extraits est illisible.", False
+    prive = bool(cle_privee_de((pub or "").lower()))
+    if not x:
+        return ("Pas encore extrait" + (" (sa clé privée est déjà gardée)." if prive else ".")), False
+    return (f"Extrait le {date_fr(x.get('lu_le'))} : configuration, clé publique" + (
+        " et clé privée." if prive else ". Clé privée pas gardée.")), prive
+
+
+async def lire_compagnon(w, dire):
+    """Lecture commune : w est le compagnon de TiltoCore (worker) ou un CompagnonUsb."""
     mc = w.mc
     if mc is None or not w.is_connected():
         raise RuntimeError("compagnon non connecté")
@@ -341,15 +416,17 @@ def garder_module_usb(q, port):
     """Après une installation ou une configuration : garde la clé privée et la configuration du module branché. Un échec est
     seulement signalé, le module est déjà prêt."""
     try:
-        q.say("Sauvegarde de la clé privée et de la configuration sur ce PC…\n")
+        q.say("Extraction de la configuration et des clés…\n")
         attendre_console(q, port, delai=40)
         x = extraire_usb(port)
         extrait_noter(x)
-        q.say(f"Clé privée de {x['nom'] or 'ce module'} ({x['cle'][:8]}…) gardée sur ce PC, avec sa configuration "
-              "(« Modules extraits… »).\n", "ok")
+        q.say(f"Configuration, clé publique et clé privée de « {x['nom'] or 'ce module'} » ({x['cle'][:8]}…) gardées sur ce "
+              "PC.\n", "ok")
+        return True
     except Exception as e:
-        log.warning("Clé privée du module pas gardée : %s", e)
-        q.say(f"Clé privée pas gardée : {e or 'pas de réponse'}. « Modules extraits… » permet de réessayer.\n", "warn")
+        log.warning("Configuration du module pas gardée : %s", e)
+        q.say(f"Configuration et clés pas gardées : {e or 'pas de réponse'}. « Extraire maintenant » permet de réessayer.\n", "warn")
+        return False
 
 
 async def extraire_radio(app, key, name, typ, dire):
@@ -879,18 +956,54 @@ def detail_compagnon(pub, x):
         f"  {c.get('adv_name') or '?'}  ({typ.get(c.get('type'), '?')}, {str(c.get('public_key') or '')[:12]}…)" for c in cts]
 
 
-def texte_extrait(parent, x, li):
+def noms_des_cles(app, debuts):
+    """{clé (ou son début): nom} de ceux que TiltoCore connaît : mes compagnons, les nœuds du compagnon affiché, les
+    modules extraits, puis les contacts de mes autres compagnons."""
+    nb = app.worker.nb
+    sources = [[(p["cle"], p["nom"]) for p in list_module_profiles()],
+               [(n.get("cle") or k, n.get("nom")) for k, n in sorted(list(nb.nodes.items()), key=lambda kn: nb.rang(kn[1]))],
+               [(k, x.get("nom")) for k, x in extraits_lire().items()]]
+    out = {}
+
+    def cherche(src):
+        for d in debuts:
+            if d not in out:
+                noms = list(dict.fromkeys(n for c, n in src if n and c and c.lower().startswith(d.lower())))
+                if noms:
+                    out[d] = " / ".join(noms[:3])          # clé incomplète : plusieurs possibles
+    for s in sources:
+        cherche(s)
+    if len(out) < len(set(debuts)):
+        cherche([(c["cle"], c["nom"]) for c in lignes_des_autres(app) if c["type"] != "canal"])
+    return out
+
+
+def texte_extrait(parent, x, li, liens=()):
+    """liens : [(début de la ligne, texte à souligner, fonction du clic)]."""
     d = tk.Toplevel(parent)
     d.title(f"Module extrait — {x.get('nom')}")
     d.transient(parent)
     f = ttk.Frame(d, padding=8)
     f.pack(fill="both", expand=True)
-    t = tk.Text(f, width=92, height=30, font=(MONO_FONT, 9), wrap="word")
+    t = tk.Text(f, width=112, height=30, font=(MONO_FONT, 9), wrap="word")
     sb = ttk.Scrollbar(f, command=t.yview)
     t.configure(yscrollcommand=sb.set)
     sb.pack(side="right", fill="y")
     t.pack(side="left", fill="both", expand=True)
     t.insert("1.0", "\n".join(li))
+    for i, (debut, mot, fn) in enumerate(liens):
+        n = next((n for n, s in enumerate(li, 1) if s.startswith(debut)), None)
+        if n is None:
+            continue
+        a, tag = t.search(mot, f"{n}.{len(debut)}", f"{n}.end"), f"lien{i}"
+        if not a:
+            continue
+        b = t.search("  (clé incomplète", a, f"{n}.end") or f"{n}.end"
+        t.tag_add(tag, a, b)
+        t.tag_configure(tag, foreground="#0645ad", underline=True)
+        t.tag_bind(tag, "<Button-1>", lambda e, f=fn: f())
+        t.tag_bind(tag, "<Enter>", lambda e: t.configure(cursor="hand2"))
+        t.tag_bind(tag, "<Leave>", lambda e: t.configure(cursor=""))
     t.configure(state="disabled")
 
 
@@ -1088,9 +1201,11 @@ class ExtraitsWindow:
         li += ["", f"Régions :  {quand('régions')}"] + [f"  {r['nom']} (parent {r['parent'] or '-'}) : {'relayée' if r['flood'] else 'bloquée'}"
                                    for r in x.get("regions") or []]
         li += [f"  par défaut : {x.get('region_defaut') or 'aucune'}, maison : {x.get('region_maison') or '?'}", "", f"Droits d'accès :  {quand(EXTRAIT_ELEMENTS[-1])}"]
-        li += [f"  {a['cle']} : {ACL_ROLES[a['droit'] & 3]}" + ("" if len(a["cle"]) == 64 else "  (clé incomplète : ne pourra pas être remise)")
+        noms = noms_des_cles(self.app, [a["cle"] for a in x.get("acces") or []])
+        li += [f"  {a['cle']} : {ACL_ROLES[a['droit'] & 3]}" + (f" — {noms[a['cle']]}" if a["cle"] in noms else "") + ("" if len(a["cle"]) == 64 else "  (clé incomplète : ne pourra pas être remise)")
                for a in x.get("acces") or []] or ["  (aucun)"]
-        texte_extrait(self.win, x, li)
+        texte_extrait(self.win, x, li, [
+            (f"  {c} : ", nom, lambda c=c, nom=nom: NodeInfoWindow(self.app, c, display_name=nom)) for c, nom in noms.items()])
 
     def supprimer(self):
         sel = self.t.selection()

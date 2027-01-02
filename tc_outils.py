@@ -2,7 +2,7 @@
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.13.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.14.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -25,6 +25,9 @@ class ToolsWindow:
         ("Réseau", "Générateur de nom…",
          "Nom de répéteur ou de compagnon selon la règle du réseau (pays-commune-libre, .tchs.be en option), avec la "
          "recherche de la commune et le contrôle de la longueur.", lambda app: NomWindow(app, pos=ma_pos(app))),
+        ("Premiers pas", "Bienvenue…",
+         "Les questions du premier lancement : pays et région, connecter ou installer un compagnon, installer un "
+         "répéteur, participer à l'échange d'informations.", lambda app: BienvenueWindow.open(app)),
     ]
 
     def __init__(self, app):
@@ -57,6 +60,229 @@ class ToolsWindow:
         self.win.destroy()
         self.app.root.update_idletasks()
         fn(self.app)
+
+
+# ---------------------------------------------------------------- premier lancement
+DOCUMENTATION = (
+    ("Consulter la page de TiltoCore", "https://wiki.liegehacker.space/books/developpements/page/client-meshcore-tiltocore"),
+    ("Consulter le wiki de Tchiniss.net", "https://wiki.liegehacker.space/shelves/tchinissnet"))
+HORS_EUROPE = ("au", "ca", "nz", "us")        # autres fréquences que les modèles fournis
+
+
+def pays_du_pc():
+    """Code du pays d'après la langue et la région du PC (fr-BE -> be), "" si inconnu."""
+    try:
+        if IS_WIN:
+            import ctypes
+            b = ctypes.create_unicode_buffer(85)
+            s = b.value if ctypes.windll.kernel32.GetUserDefaultLocaleName(b, 85) else ""
+        else:
+            s = (os.environ.get("LC_ALL") or os.environ.get("LANG") or "").split(".")[0]
+        m = re.search(r"[-_]([A-Za-z]{2})$", s)
+        return {"gb": "uk"}.get(m.group(1).lower(), m.group(1).lower()) if m else ""
+    except Exception:
+        return ""
+
+
+def pays_regions():
+    """{code du pays: [ses régions]} d'après noms_regions.json ; Belgique et France d'abord, puis par nom."""
+    noms = [n.lower() for n in load_region_names()]
+    par = _regions_cache["parents"]
+    pays = [n for n in noms if len(n) == 2 and n not in ("eu", "bx", "gb")]
+
+    def du_pays(n):
+        for _ in range(8):
+            if n in pays:
+                return n
+            n = par.get(n) or n.split("-")[0]
+        return ""
+    out = {p: [] for p in sorted(pays, key=lambda p: (p != "be", p != "fr", nom_cle(nom_region(p))))}
+    for n in noms:
+        p = du_pays(n)
+        if p and p != n:
+            out[p].append(n)
+    return out
+
+
+class BienvenueWindow:
+    """Premier lancement : quelques questions pour un débutant. Rouverte par Outils, elle montre les réglages en place.
+    Rien n'est changé avant « Terminer » ou un bouton d'action."""
+    TOUT = "Tout le pays (conseillé)"
+
+    @classmethod
+    def open(cls, app):
+        if not reuse_window(app, ("bienvenue",)):
+            register_window(app, ("bienvenue",), cls(app))
+
+    def __init__(self, app):
+        self.app, cfg = app, app.cfg
+        w = self.win = tk.Toplevel(app.root)
+        w.title(f"TiltoCore {VERSION} — bienvenue")
+        w.geometry(taille(740, 740))
+        w.transient(app.root)
+        bas = ttk.Frame(w, padding=(12, 6, 12, 10))
+        bas.pack(side="bottom", fill="x")
+        ttk.Button(bas, text="Terminer", command=self.terminer).pack(side="right")
+        ttk.Button(bas, text="Plus tard", command=w.destroy).pack(side="right", padx=6)
+        ttk.Label(bas, text="À retrouver quand tu veux : Outils > Bienvenue…", foreground="#777").pack(side="left")
+        f = ttk.Frame(corps_defilant(w), padding=(12, 10, 12, 4))
+        f.pack(fill="both", expand=True)
+        ttk.Label(f, text=f"Bienvenue dans TiltoCore {VERSION} !", font=(UI_FONT, 14, "bold")).pack(anchor="w")
+        self.texte(f, "MeshCore permet d'envoyer des messages par radio, sans Internet ni abonnement. TiltoCore s'en sert "
+                      "depuis ton PC, grâce à un compagnon : un petit module radio relié en Bluetooth ou en USB. Les "
+                      "répéteurs, eux, relaient les messages plus loin.").pack(anchor="w", pady=(2, 8))
+
+        # 1. pays et région
+        s = self.section(f, "1. Où es-tu ?")
+        self.pays = pays_regions()
+        reg = str(cfg.get("region_attendue") or "be").lstrip("#").lower()
+        if cfg.get("bienvenue") and pays_du_pc() in self.pays:
+            reg = pays_du_pc()
+        p = next((p for p, rs in self.pays.items() if reg == p or reg in rs), "")
+        g = ttk.Frame(s)
+        g.pack(anchor="w")
+        ttk.Label(g, text="Pays :").grid(row=0, column=0, sticky="w")
+        self.cb_pays = ttk.Combobox(g, state="readonly", width=24, values=[nom_region(x) for x in self.pays])
+        self.cb_pays.grid(row=0, column=1, padx=(6, 18))
+        ttk.Label(g, text="Région :").grid(row=0, column=2, sticky="w")
+        self.cb_reg = ttk.Combobox(g, state="readonly", width=34)
+        self.cb_reg.grid(row=0, column=3, padx=6)
+        self.cb_pays.bind("<<ComboboxSelected>>", lambda e: self.pays_change())
+        self.reg0 = reg                       # région hors liste (eu, bx, inventée…) : gardée si on ne choisit rien
+        if p:
+            self.cb_pays.current(list(self.pays).index(p))
+            self.pays_change()
+            if reg != p:
+                self.cb_reg.current(1 + self.pays[p].index(reg))
+        self.texte(s, "La région évite que tes messages publics parcourent toute l'Europe. Une région plus petite que le pays "
+                      "ne sert que si les répéteurs autour de toi la laissent passer.").pack(anchor="w", pady=(4, 0))
+        self.lbl_radio = self.texte(s, "", "#c62828")
+
+        # 2. compagnon
+        s = self.section(f, "2. Ton compagnon")
+        self.lbl_comp = ttk.Label(s, text="", foreground="#1a7f37")
+        self.lbl_comp.pack(anchor="w")
+        g = ttk.Frame(s)
+        g.pack(anchor="w", fill="x", pady=(4, 0))
+        self.ligne(g, 0, "J'en ai déjà un, configuré", "Le connecter…", self.connecter)
+        self.ligne(g, 1, "J'ai un module à préparer, relié ensuite en Bluetooth", "Installer un compagnon…",
+                   lambda: self.installer("Compagnon Bluetooth"))
+        self.ligne(g, 2, "Pareil, mais il restera branché en USB à ce PC", "Installer un compagnon USB…",
+                   lambda: self.installer("Compagnon USB"))
+
+        # 3. répéteur
+        s = self.section(f, "3. Un répéteur ? (facultatif)")
+        g = ttk.Frame(s)
+        g.pack(anchor="w", fill="x")
+        self.ligne(g, 0, "Un second module, placé en hauteur, qui agrandit le réseau", "Installer un répéteur…",
+                   lambda: self.installer("Répéteur"))
+
+        # 4. échange d'informations
+        s = self.section(f, "4. L'échange d'informations")
+        self.v_sources = tk.BooleanVar(value=any(cfg.get(k, True) for k in ("relais_on8ar", "cles_carte")))
+        self.v_carte = tk.BooleanVar(value=bool(cfg.get("carte_publier")))
+        self.sources0 = self.v_sources.get()
+        ttk.Checkbutton(s, variable=self.v_sources,
+                        text="Recevoir : compléter ce que j'entends avec les sources publiques").pack(anchor="w")
+        self.texte(s, "Carte officielle MeshCore et site ON8AR : ils donnent un nom aux relais inconnus. Seuls les identifiants "
+                      "de ces relais sont envoyés, jamais tes messages.").pack(anchor="w", padx=(22, 0), pady=(0, 6))
+        ttk.Checkbutton(s, variable=self.v_carte,
+                        text="Partager : montrer mon compagnon et mes répéteurs sur la carte MeshCore").pack(anchor="w")
+        self.texte(s, "Leur nom et leur position seront visibles de tout le monde sur Internet. Cela aide les autres à savoir "
+                      "où passe le réseau.").pack(anchor="w", padx=(22, 0))
+
+        # 5. documentation
+        s = self.section(f, "5. Documentation")
+        for t, url in DOCUMENTATION:
+            lk = tk.Label(s, text=t, fg="#0645ad", cursor="hand2", font=(UI_FONT, 9, "underline"))
+            lk.pack(anchor="w", pady=1)
+            lk.bind("<Button-1>", lambda e, u=url: webbrowser.open(u))
+            Tooltip(lk, url)
+        w.bind("<Escape>", lambda e: w.destroy())
+        self.suivre()
+
+    def texte(self, parent, t, color="#555"):
+        return ttk.Label(parent, text=t, foreground=color, wraplength=ech(640), justify="left")
+
+    def section(self, parent, titre):
+        lf = ttk.LabelFrame(parent, text=f"  {titre}  ", padding=8)
+        lf.pack(fill="x", pady=(0, 8))
+        return lf
+
+    def ligne(self, g, n, texte, bouton, fn):
+        ttk.Button(g, text=bouton, width=28, command=fn).grid(row=n, column=0, sticky="w", pady=2)
+        ttk.Label(g, text=texte).grid(row=n, column=1, sticky="w", padx=(10, 0))
+
+    def pays_change(self):
+        p = list(self.pays)[self.cb_pays.current()]
+        self.cb_reg.configure(values=[self.TOUT] + [region_texte(r) for r in self.pays[p]])
+        self.cb_reg.current(0)
+        if hasattr(self, "lbl_radio"):
+            self.montre_radio(p)
+        else:
+            self.win.after_idle(lambda: self.montre_radio(p))
+
+    def montre_radio(self, p):
+        if p in HORS_EUROPE:
+            self.lbl_radio.configure(text="⚠ Les réglages radio tout prêts de TiltoCore sont faits pour l'Europe (868 et 433 MHz). "
+                                          "Dans ce pays, choisis les fréquences de ton réseau local avant d'émettre.")
+            self.lbl_radio.pack(anchor="w", pady=(4, 0))
+        else:
+            self.lbl_radio.pack_forget()
+
+    def region(self):
+        i, j = self.cb_pays.current(), self.cb_reg.current()
+        if i < 0:
+            return self.reg0
+        p = list(self.pays)[i]
+        return self.pays[p][j - 1] if j > 0 else p
+
+    def suivre(self):
+        """État du compagnon, tenu à jour tant que la fenêtre est ouverte."""
+        app = self.app
+        try:
+            if app.connected:
+                t, c = f"✔ Connecté : {app.my_name}", "#1a7f37"
+            elif app.worker.want:
+                t, c = "Connexion en cours…", "#b26b00"
+            else:
+                t, c = "Aucun compagnon connecté pour le moment.", "#555"
+            self.lbl_comp.configure(text=t, foreground=c)
+            self.win.after(1000, self.suivre)
+        except tk.TclError:
+            pass
+
+    # ------------------------------------------------------------ actions
+    def appliquer(self, fini=False):
+        """Enregistre les réponses. Les actions n'enregistrent que la région, dont elles ont besoin."""
+        cfg, r = self.app.cfg, self.region()
+        if r != str(cfg.get("region_attendue") or "").lstrip("#").lower() or cfg.get("bienvenue"):
+            cfg["region_attendue"] = cfg["region_defaut"] = r
+        if fini:
+            if self.v_sources.get() != self.sources0:        # inchangé : garde le détail choisi dans Réglages
+                cfg["relais_on8ar"] = cfg["cles_carte"] = self.v_sources.get()
+            cfg["carte_publier"] = self.v_carte.get()
+            cfg["bienvenue"] = False
+        save_config(cfg)
+
+    def connecter(self):
+        self.appliquer()
+        LiaisonWindow.open(self.app, scan=not (self.app.connected or self.app.worker.want))
+
+    def installer(self, role):
+        self.appliquer()
+        open_prepare(self.app, role)
+
+    def terminer(self):
+        premier, carte = self.app.cfg.get("bienvenue"), self.app.cfg.get("carte_publier")
+        self.appliquer(fini=True)
+        log.info("Bienvenue : région %s, sources publiques %s, carte %s", self.app.cfg.get("region_attendue"),
+                 "oui" if self.v_sources.get() else "non", "oui" if self.v_carte.get() else "non")
+        self.win.destroy()
+        if premier and self.app.cfg.get("cles_carte"):
+            self.app.map_keys_now()                          # attendait la réponse
+        if self.v_carte.get() and not carte and self.app.connected:
+            self.app.map_publish_now()
 
 
 # ---------------------------------------------------------------- modèles « Canaux et contacts »

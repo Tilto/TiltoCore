@@ -23,6 +23,7 @@ réseau, d'administration des répéteurs et de mise à jour des firmwares.
 ## Les questions auxquelles TiltoCore répond
 
 - **Par où est passé ce message ?** La liste des relais traversés, avec la distance entre chacun.
+  Un relais inconnu est cherché dans tes autres compagnons, sur la carte officielle MeshCore, puis sur ON8AR.
 - **D'où émet ce contact ?** Les répéteurs qui reçoivent ses messages en premier.
 - **À qui appartient ce répéteur ?** Les nœuds qui l'utilisent comme premier relais, et son
   « propriétaire » s'il l'a renseigné.
@@ -92,8 +93,9 @@ Bluetooth fiable.
 4. **Configuration** : nom, mot de passe admin, **modèle de configuration** (`modeles_config.json`,
    type répéteur ou compagnon), modèle de région, radio, position GPS (lue sur le module ou celle du
    PC, avec liens vers la carte), propriétaire.
-5. **Désactiver pour le stockage** (facultatif) : éteint un répéteur en gardant sa configuration.
-6. **Suivi** : journal, puis « Module prêt : il peut être mis en place ».
+5. **Extraire la configuration** : copie gardée sur ton PC, clés comprises, pour refaire le module un jour.
+6. **Désactiver pour le stockage** (facultatif) : éteint un répéteur en gardant sa configuration.
+7. **Suivi** : journal, puis « Module prêt : il peut être mis en place ».
 
 Un répéteur peut aussi **changer de firmware** (MeshCore officiel ↔ [ZephCore](https://github.com/liquidraver/ZephCore),
 non officiel) en gardant sa clé et sa configuration : TiltoCore les lit en USB, installe l'autre firmware, puis
@@ -121,7 +123,8 @@ intégrée.
 2. Double-clic sur `Installer.bat` (une seule fois). Il cherche un Python 3.10 à 3.13 ; s'il n'y en a
    pas, il installe Python 3.12 tout seul (winget). Il crée l'environnement, installe les librairies
    testées et met un raccourci « TiltoCore » sur le bureau.
-3. Lance **TiltoCore** : dans « Liaison compagnon », clique « Ajouter un compagnon… » et choisis ton compagnon.
+3. Lance **TiltoCore** : la fenêtre « Bienvenue » demande ton pays, puis propose de connecter ton compagnon
+   ou d'en installer un.
 
 ### Linux (Debian, Ubuntu, Raspberry Pi OS…)
 

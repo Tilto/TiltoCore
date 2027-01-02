@@ -3,7 +3,7 @@ paquets radio, notes, positions (PC, distances), bulles d'aide (Tooltip), liens 
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, worker, config…) y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.13.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.14.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -597,6 +597,8 @@ def foreign_nodes():
 def foreign_lookup(name=None, prefix=None):
     """Cherche un nœud (par nom ou par début de clé) dans les autres modules et les journaux radio.
     Un résultat par clé publique, le plus récent."""
+    if _xcache.get("off"):                     # source décochée dans les réglages
+        return []
     name_l = (name or "").lower()
     pre = (prefix or "").lower()
     best = {}
@@ -609,6 +611,11 @@ def foreign_lookup(name=None, prefix=None):
         if k not in best or it["derniere"] > best[k]["derniere"]:
             best[k] = it
     return sorted(best.values(), key=lambda x: x["derniere"], reverse=True)
+
+
+def regler_sources(cfg):
+    """Réglage « Tes autres compagnons et les journaux radio de ce PC »."""
+    _xcache["off"] = not cfg.get("source_compagnons", True)
 
 
 def foreign_names(prefix):
@@ -1204,21 +1211,101 @@ class PathWindow:
         self.win = reuse_window(app, wkey)
         if self.win:                           # déjà ouverte pour le même objet
             return
-        self.app = app
+        self.app, self.m, self.possibles = app, m, {}
         self.sender = m["de"]
-        nb = app.worker.nb
-        nodes, _, _, _ = nb.snapshot()
         w = self.win = tk.Toplevel(app.root)
         register_window(app, wkey, w)
         w.title("TiltoCore — chemin du message")
         w.transient(app.root)
-        f = ttk.Frame(w, padding=10)
+        self.f = None
+        self.montrer()
+        self.chercher(auto=True)
+
+    def chercher(self, auto=False):
+        """Relais inconnus de ce chemin : recherche en arrière-plan dans toutes les sources cochées. Par le bouton, la carte
+        MeshCore est retéléchargée si sa copie a plus d'un jour."""
+        app, ch, nb = self.app, self.m["chemin"], self.app.worker.nb
+        on8ar, carte = app.cfg.get("relais_on8ar", True), app.cfg.get("cles_carte", True)
+        vus = app.__dict__.setdefault("_relais_cherches", {})         # {id: (heure, (noms possibles, source) ou None)}
+        inc = list(relais_inconnus(nb, [ch]))
+        self.possibles.update({h: vus[h][1] for h in inc if h in vus and vus[h][1]})
+        if auto:
+            if self.possibles:
+                self.montrer()
+            inc = [h for h in inc if time.time() - vus.get(h, (0, 0))[0] > 6 * 3600] if on8ar or carte else []
+        if not inc:
+            return
+
+        def dire(t):
+            def fait():
+                try:
+                    self.etat.configure(text=t)
+                except tk.TclError:                  # fenêtre fermée entre-temps
+                    pass
+            app.ui_queue.put(("call", {"fn": fait}))
+        dire("Recherche des relais inconnus…")
+        self.b_cherche.configure(state="disabled")
+
+        def run():
+            poss = {}
+            try:
+                ok, poss, pannes = chercher_relais(nb, [ch], on8ar=on8ar, carte=carte)
+                age = carte_relais_age()
+                if carte and not auto and (age is None or age > 24) and relais_inconnus(nb, [ch]):
+                    dire("Téléchargement de la carte MeshCore…")
+                    try:
+                        sync_map_keys(nb, None, progress=lambda o: dire(f"Lecture de la carte MeshCore… {o >> 20} Mo"))
+                        ok2, p2, _ = chercher_relais(nb, [ch], on8ar=False)
+                        ok.update(ok2)
+                        poss = {h: x for h, x in {**p2, **poss}.items() if h not in ok}
+                    except Exception as e:
+                        log.warning("Carte MeshCore : %s", e)
+                        pannes.append("carte")
+                if not pannes:                       # une source en panne : nouvel essai à la prochaine ouverture
+                    for h in inc:
+                        vus[h] = (time.time(), poss.get(h))
+                lieux = ([] if _xcache.get("off") else ["tes autres compagnons"]) + [
+                    SOURCES_WEB[s] for s, oui in (("carte", carte and carte_relais_age() is not None), ("on8ar", on8ar))
+                    if oui and s not in pannes]
+                reste = len(relais_inconnus(nb, [ch])) - len(poss)
+                txt = [f"Trouvé : {', '.join(f'{n} ({s})' for n, s in ok.values())}."] if ok else []
+                if poss:
+                    txt.append("Pas assez sûr : voir « à vérifier ».")
+                if reste > 0:
+                    txt.append((f"Encore {reste} inconnu{'s' if reste > 1 else ''}" if ok or poss else "Rien trouvé")
+                               + (f", cherché dans : {', '.join(lieux)}." if lieux else "."))
+                if pannes:
+                    txt.append(f"Pas de réponse de : {', '.join(SOURCES_WEB[s] for s in pannes)}.")
+                txt = " ".join(txt)
+            except Exception as e:
+                log.exception("Relais inconnus")
+                txt = f"Recherche impossible : {e}"
+
+            def fini():
+                try:
+                    if self.win.winfo_exists():
+                        self.possibles.update(poss)
+                        self.montrer()
+                        self.etat.configure(text=txt)
+                except tk.TclError:
+                    pass
+            app.ui_queue.put(("call", {"fn": fini}))
+        threading.Thread(target=run, daemon=True).start()
+
+    def montrer(self):
+        """(Re)construit le contenu de la fenêtre."""
+        app, m, w = self.app, self.m, self.win
+        nb = app.worker.nb
+        nodes, _, _, _ = nb.snapshot()
+        if self.f is not None:
+            self.f.destroy()
+        f = self.f = ttk.Frame(w, padding=10)
         f.pack(fill="both", expand=True)
         when = m["envoi"].strftime("%d/%m %H:%M")
         ttk.Label(f, text=f"{m['de']} — {when}", font=(UI_FONT, 10, "bold")).pack(anchor="w")
         ttk.Label(f, text=m["texte"][:120], foreground="#555", wraplength=ech(520)).pack(anchor="w", pady=(0, 8))
         cols = (("n", "#", 30), ("id", "ID", 60), ("nom", "Nœud", 240), ("type", "Type", 80),
-                ("dist", "Distance", 80), ("info", "", 280))
+                ("dist", "Distance", 80), ("src", "Source", 150), ("info", "", 280))
         t = self.tree = ttk.Treeview(f, columns=[c[0] for c in cols], show="headings",
                                      height=min(12, len(m["chemin"]) + 2))
         for cid, title, width in cols:
@@ -1236,7 +1323,7 @@ class PathWindow:
             nodes = nb.snapshot()[0]
             src = [n for n in nodes.values() if n.get("nom") == m["de"]]
         points = [pos(src[0]) if len(src) == 1 else None]     # expéditeur, répéteurs…, mon module
-        rows = [("src", ("", "", f"{m['de']}  (expéditeur)", "", ""))]
+        rows = [("src", ("", "", f"{m['de']}  (expéditeur)", "", "", ""))]
         hops = m["chemin"]
         self.hop_ids = {str(i): h for i, h in enumerate(hops, 1)}
         self.hop_names = {}
@@ -1258,17 +1345,21 @@ class PathWindow:
             else:
                 fn = foreign_names(hid)              # inconnu ici : connu par un autre module ?
                 name, typ = (" / ".join(fn[:3]), "autre compagnon") if fn else ("(inconnu)", "")
+                if not fn and self.possibles.get(hid.lower()):
+                    name, typ = " / ".join(self.possibles[hid.lower()][0][:3]), "à vérifier"
             info = ""
+            orig = origine(cands[0][1]) if len(cands) == 1 else (
+                self.possibles[hid.lower()][1] if typ == "à vérifier" else "")
             if i == len(hops):
                 info = "dernier saut → ton compagnon"
                 if m.get("snr") is not None:
                     info += f" (SNR {m['snr']:g}" + (f", RSSI {m['rssi']}" if m.get("rssi") is not None else "") + ")"
             self.hop_names[str(i)] = name if name != "(inconnu)" else f"relais {hid}"
-            rows.append((str(i), (i, hid, name, typ, info)))
+            rows.append((str(i), (i, hid, name, typ, orig, info)))
         si = (app.worker.mc.self_info or {}) if app.worker.mc else {}
         points.append((float(si["adv_lat"]), float(si["adv_lon"]))
                       if si.get("adv_lat") and si.get("adv_lon") else None)
-        rows.append(("me", ("", "", f"{app.my_name}  (ton compagnon)", "", "")))
+        rows.append(("me", ("", "", f"{app.my_name}  (ton compagnon)", "", "", "")))
         # distances à vol d'oiseau entre étapes successives dont la position est connue
         # (un nœud sans position est sauté : distance depuis la dernière position connue, marquée *)
         total, last, jumped = 0.0, None, False
@@ -1303,7 +1394,16 @@ class PathWindow:
             "Ordre : du premier répéteur (près de l'expéditeur) au dernier (près de toi). "
             "Double-clic sur l'expéditeur, un répéteur connu ou ton compagnon : sa fiche. Clic droit : menu "
             "(infos, message privé, émetteurs partis par ce relais, même inconnu…).")).pack(anchor="w", pady=(6, 0))
-        ttk.Button(f, text="Fermer", command=w.destroy).pack(anchor="e", pady=(6, 0))
+        bas = ttk.Frame(f)
+        bas.pack(fill="x", pady=(6, 0))
+        ttk.Button(bas, text="Fermer", command=w.destroy).pack(side="right")
+        self.b_cherche = ttk.Button(bas, text="Chercher les inconnus", command=self.chercher)
+        Tooltip(self.b_cherche, "Cherche les relais inconnus de ce chemin dans toutes les sources cochées (Réglages >\n"
+                                "Sources d'info). La carte MeshCore (60 Mo) est relue si sa copie a plus d'un jour.")
+        if relais_inconnus(nb, [hops]):
+            self.b_cherche.pack(side="left")
+        self.etat = ttk.Label(bas, text="", foreground="#555", wraplength=ech(420), justify="left")
+        self.etat.pack(side="left", padx=8)
 
     def open_node(self, e):
         self.show_info(self.tree.identify_row(e.y))

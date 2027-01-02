@@ -1,5 +1,15 @@
-TiltoCore 1.13.0 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
+TiltoCore 1.14.0 - (c) 2026 Tilto / Pascal Duc (https://tchiniss.net/) - licence CC BY-NC-SA 4.0 (voir LICENCE.txt)
 Site du projet : https://wiki.liegehacker.space/books/developpements/page/client-meshcore-tiltocore
+
+NOUVEAUTES 1.14.0 : Fenetre "Bienvenue" au premier lancement (et dans Outils) : pays et region,
+  connecter ou installer un compagnon, installer un repeteur, echange d'informations. Chemins des
+  messages : le nom des relais inconnus est cherche dans les autres compagnons, sur la carte
+  officielle MeshCore puis sur ON8AR ; bouton "Chercher les inconnus" et colonne "Source".
+  Reglages : onglet "Sources d'info" (ce qui entre) et onglet "Partage" (ce qui sort).
+  "Installer un module" : etape "Extraire la configuration" (compagnons USB compris), et modeles
+  adaptes au pays choisi. Module extrait : nom de ceux qui ont un droit d'acces, cliquable.
+  Voisins : voisins directs et liste limites a ce que la radio a vraiment entendu. Corrige : un
+  plantage possible dans "Installer un module".
 
 NOUVEAUTES 1.13.0 : Protection contre un blocage : TiltoCore pouvait se figer sans se fermer. Si la
   fenetre ne repond plus, "Quitter" et "Redemarrer" de l'icone le ferment de force (12 s) et le
@@ -169,10 +179,13 @@ NOUVEAUTES 1.11.0 : Outils > "Preparer un module..." (devenu "Installer un modul
   PC ; liens Google Maps / OpenStreetMap), proprietaire (tchiniss.net par defaut).
   Configuration et regions sont expliquees en clair ; leurs commandes se voient avec les boutons
   "Selectionner...".
-  5. Desactiver pour le stockage (facultatif, repeteur et room server) : eteint le module
+  5. Extraire la configuration (repeteur, room server, compagnon USB) : la configuration, la cle publique
+  et la cle privee sont gardees sur ce PC (modules_extraits.json, cles_privees.json), tout seul apres
+  "Envoyer la configuration", ou avec "Extraire maintenant". Liste dans Outils > "Modules extraits...".
+  6. Desactiver pour le stockage (facultatif, repeteur et room server) : eteint le module
   (poweroff), sa configuration est gardee ; a rallumer sur place (reset ou alimentation).
   Le bouton est actif des qu'un module est branche en USB ; il le detecte lui-meme si besoin.
-  6. Suivi : journal, puis "Module pret : il peut etre mis en place". Boite "Modele de
+  7. Suivi : journal, puis "Module pret : il peut etre mis en place". Boite "Modele de
   region" partagee avec la configuration d'un repeteur. Liaison module : clic droit sur un
   profil = Utiliser, Se deconnecter, Supprimer (deplace dans modules_supprimes/).
 
@@ -319,8 +332,14 @@ TiltoCore - messages sur les canaux # via le module MeshCore en Bluetooth
 
 INSTALLATION
 1. Double-clic sur Installer.bat (une seule fois).
-2. Lance "TiltoCore" (raccourci sur le bureau) : la fenetre "Liaison compagnon" s'ouvre ;
-   clique "Ajouter un compagnon...", choisis ton compagnon (Bluetooth ou USB).
+2. Lance "TiltoCore" (raccourci sur le bureau) : au tout premier lancement, la fenetre
+   "Bienvenue" demande ton pays et ta region, propose de connecter ton compagnon ou d'en
+   installer un, d'installer un repeteur, et de participer a l'echange d'informations
+   (recevoir des sources publiques ; partager sur la carte MeshCore, decoche au depart).
+   "Plus tard" : elle revient au prochain lancement. Elle se retrouve dans Outils >
+   "Bienvenue...". La region choisie sert aussi aux modeles de "Installer un module".
+   Pour connecter un compagnon : "Le connecter...", ou la fenetre "Liaison compagnon" >
+   "Ajouter un compagnon...", puis choisis ton compagnon (Bluetooth ou USB).
    Ensuite l'appli se reconnecte toute seule au demarrage et reessaie chaque minute
    si le module est occupe ou absent. Le bouton "Deconnecter" coupe et met en pause.
    Le Bluetooth du PC est verifie avant chaque recherche et chaque essai : s'il est
@@ -411,9 +430,9 @@ AFFICHAGE
   noms_canaux.json sur GitHub et AJOUTE au fichier local les noms qu'il n'a pas encore ;
   les noms locaux ne sont jamais retires. Les canaux inconnus sont alors reessayes avec ces
   nouveaux noms. Les noms de regions (noms_regions.json) sont synchronises en meme temps,
-  de la meme facon. Reglages > Partage > "Donnees partagees (GitHub)" : case a cocher,
-  date et resultat de la derniere synchro, "Synchroniser maintenant", etat de la table des
-  localites et "Retelecharger la table des localites".
+  de la meme facon. Reglages > "Sources d'info" > "Donnees du projet TiltoCore (GitHub)" : case a cocher,
+  date et resultat de la derniere synchro, "Synchroniser maintenant". La table des localites est
+  verifiee en meme temps, et reprise seulement si elle a change.
   Si localites.json.gz ou noms_canaux.json manque, TiltoCore le reprend tout seul sur
   GitHub (depot de TiltoCore) ; sans Internet, noms_canaux.json est recree avec la liste
   par defaut.
@@ -434,14 +453,24 @@ AFFICHAGE
   ("Vu aussi sous" dans la fiche) : si un AUTRE noeud annonce plus tard ce nom avec sa
   propre cle, le nom est detache et les messages suivants vont au bon noeud (les compteurs
   deja additionnes ne sont pas repartis).
-  Cles manquantes via la carte publique MeshCore (map.meshcore.io) : Reglages > Mises a
-  jour > "Cles manquantes" (case cochee par defaut, tous les 3 jours, bouton "Synchroniser
-  les cles maintenant"). TiltoCore lit la liste publique des noeuds (lecture seule, ~60 Mo)
+  Cles manquantes via la carte publique MeshCore (map.meshcore.io) : Reglages >
+  "Sources d\'info" (case cochee par defaut, tous les 3 jours, bouton "Chercher maintenant"). TiltoCore lit la liste publique des noeuds (lecture seule, ~60 Mo)
   et rattache la cle a une fiche sans cle si le nom correspond a un seul noeud de la carte
   (ou un seul a moins de 150 km). Seuls les noeuds ajoutes a la carte y figurent. La fiche
   recoit aussi le type et la position publies ; source « carte ».
-- Reglages > onglet "Partage" : liste commune des canaux, table des localites, cles
-  manquantes (ci-dessus) et "Publier mes modules sur la carte MeshCore" : comme « Add me
+- Relais inconnu dans le chemin d'un message (identifiant de 2 octets ou plus) : TiltoCore le cherche
+  a l'ouverture du chemin, puis une fois par jour pour les chemins des 14 derniers jours : d'abord
+  dans la carte officielle MeshCore (il en garde une copie, carte_relais.json.gz, refaite tous les 3
+  jours), puis sur analyzer.on8ar.eu (CoreScope d'ON8AR ; seuls les identifiants inconnus sont
+  envoyes). Le relais est enregistre (nom, cle, position, source) s'il n'y en a qu'un possible a
+  moins de 150 km de ses voisins dans le chemin ; sinon les noms possibles sont affiches "a
+  verifier". Bouton "Chercher les inconnus" dans le chemin : toutes les sources
+  cochees, et la carte est relue si sa copie a plus d'un jour ; case dans Reglages > "Sources d'info".
+- Reglages > onglet "Sources d'info" (ce qui rentre) : une case par source utilisee pour trouver le nom
+  et la cle publique des noeuds (ecoute radio, autres compagnons, carte officielle MeshCore, ON8AR),
+  donnees du projet TiltoCore (GitHub). La fiche d'un noeud et le chemin d'un message
+  disent si l'info vient de l'ecoute radio ou d'une recherche web.
+- Reglages > onglet "Partage" (ce qui sort) : "Publier mes modules sur la carte MeshCore" : comme « Add me
   to the Map » de l'appli mobile, TiltoCore envoie a map.meshcore.io l'annonce signee de ce
   compagnon et de "mes repeteurs" (ceux ou tu t'es connecte en administrateur, liste
   modifiable), avec les reglages radio ; la demande est signee par le module (sa cle
@@ -1065,9 +1094,10 @@ ARCHIVES (Reglages > onglet "Archives") - 0 = garder tout
     historique ; le canal reste connu). Par defaut 0 = jamais.
   Voisins directs : non entendus depuis N jours (30 par defaut), ils quittent la liste des directs mais restent
     dans les noeuds entendus. Verifie au demarrage puis toutes les 10 minutes.
-  Noeuds entendus : non entendus depuis N jours, oublies (voisins.json ; 0 = jamais, par defaut). Jamais oublies : ceux
-    qui ont une note ou une configuration extraite, ceux ajoutes a la main (QR code, lien, cle), les voisins directs actuels et les noeuds connus seulement par
-    les contacts du compagnon.
+  Noeuds entendus : tous ceux recus un jour par la radio, meme s'ils ne sont plus dans les contacts du
+    compagnon (un noeud qui change de nom garde sa fiche grace a sa cle). Non entendus depuis N jours
+    (0 = sans limite, par defaut) : plus affiches dans "Voisins", mais leur fiche est gardee, et le
+    filtre les retrouve. Les noeuds connus seulement par une recherche web n'y figurent pas.
   Canaux detectes : canaux non revus depuis N jours oublies (canaux_detectes.json).
   Journal tiltocore.log : au-dela de N Mo (5 par defaut), renomme en tiltocore-old.log au
     demarrage et a chaque nettoyage (automatique ou "Nettoyer maintenant") : la limite tient

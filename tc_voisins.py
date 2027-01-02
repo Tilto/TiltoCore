@@ -3,7 +3,7 @@ dans voisins.json.
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, config…) et des autres modules y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.13.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.14.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -44,6 +44,37 @@ def name_norm(s):
     return "".join(c for c in (s or "").lower() if c.isalnum())
 
 
+SOURCES_WEB = {"on8ar": "ON8AR", "carte": "MeshCore"}      # noms courts affichés
+
+
+def source_texte(s):
+    """Source d'une fiche, en clair : écoute radio ou recherche web."""
+    if s in SOURCES_WEB:
+        return f"{SOURCES_WEB[s]} (recherche web)"
+    return {"annonce": "annonce (écoute radio)", "message": "message (écoute radio)",
+            "contact": "contact du compagnon"}.get(s, s)
+
+
+def entendu(n):
+    """Nœud entendu par ce compagnon (annonce, message, contact) ou ajouté à la main ; faux s'il vient seulement du web ou
+    d'un autre compagnon."""
+    ss = n.get("sources") or []
+    return not ss or any(s not in SOURCES_WEB and not s.startswith("repris") for s in ss)
+
+
+def origine(n):
+    """Meilleure source d'un nœud, en deux ou trois mots : ce qui est entendu passe avant le web."""
+    ss = n.get("sources") or []
+    if "annonce" in ss or "message" in ss:
+        return "écoute radio"
+    if "contact" in ss:
+        return "contact du compagnon"
+    web = next((SOURCES_WEB[s] for s in ss if s in SOURCES_WEB), None)
+    if web:
+        return web
+    return "autre compagnon" if any(s.startswith("repris") for s in ss) else (ss[0] if ss else "")
+
+
 class Neighbours:
     """Nœuds entendus par le module (annonces, paquets relayés, contacts, messages)."""
     JOURS_DIRECTS = 30       # réglage arch_directs_jours (0 = jamais oubliés)
@@ -61,9 +92,9 @@ class Neighbours:
             with open(NB_FILE, encoding="utf-8") as f:
                 d = json.load(f)
             self.nodes = d.get("noeuds", {})
-            # ne garde que les identifiants à la bonne taille (les autres seront recréés)
+            # ne garde que les identifiants à la bonne taille (les autres seront recréés), entendus par la radio
             self.direct = {k: v for k, v in d.get("voisins_directs", {}).items()
-                           if k.startswith("nom:") or len(k) == 2 * self.hb}
+                           if (k.startswith("nom:") or len(k) == 2 * self.hb) and v.get("paquets")}
             self.since = d.get("depuis", self.since)
         except Exception:
             pass
@@ -146,9 +177,15 @@ class Neighbours:
         """Oublie les voisins directs non entendus depuis JOURS_DIRECTS jours ; leurs fiches restent dans les nœuds entendus."""
         lim = self.limite_directs()
         with self.lock:
+            faux = [k for k, d in self.direct.items() if not d.get("paquets")]       # jamais entendus par la radio
+            for k in faux:
+                del self.direct[k]
             old = [k for k, d in self.direct.items() if d.get("derniere") and d["derniere"] < lim]
             for k in old:
                 del self.direct[k]
+        if faux:
+            self.save(force=True)
+            log.info("%d faux voisin(s) direct(s) retiré(s) : jamais entendus sans relais", len(faux))
         if old:
             self.save(force=True)
             log.info("%d voisin(s) direct(s) oublié(s) (pas entendus depuis %s jours)", len(old), self.JOURS_DIRECTS)
@@ -176,22 +213,6 @@ class Neighbours:
         cle = (n.get("cle") or "").lower()
         return bool((cle and cle in extraits) or has_note(cle or None, None if cle else k, n.get("nom"))
                     or any(has_note(None, None, o) for o in n.get("anciens_noms") or []))
-
-    def purge(self, cutoff):
-        """Oublie les nœuds non entendus depuis `cutoff`, sauf ceux qui sont ajoutés à la main, ont une note ou une
-        configuration extraite, et les voisins directs actuels."""
-        lim = cutoff.strftime(DT_FMT)
-        extraits = {k.lower() for k in extraits_lire()}      # illisible : erreur, rien n'est effacé
-        with self.lock:
-            directs = tuple(d for d in self.direct if len(d) >= 4 and not d.startswith("nom:"))
-            old = [k for k, n in self.nodes.items() if n.get("derniere") and n["derniere"] < lim
-                   and not (directs and (n.get("cle") or "").startswith(directs)) and "nom:" + (n.get("nom") or "") not in self.direct
-                   and not self.a_garder(k, n, extraits)]
-            for k in old:
-                del self.nodes[k]
-        if old:
-            self.save(force=True)
-        return len(old)
 
     def snapshot(self):
         with self.lock:
@@ -421,16 +442,12 @@ class Neighbours:
                         n[field] = datetime.datetime.fromtimestamp(ts).strftime(DT_FMT)
                     except Exception:
                         pass
-            if c.get("out_path_len") == 0 and n.get("derniere_annonce", "") >= self.limite_directs():
-                # le module joint ce contact en direct : c'est un voisin direct
-                pid = key[:2 * self.hb]
-                when = n.get("derniere_annonce", "")
-                d = self.direct.setdefault(pid, {"id": pid, "premiere": when, "paquets": 0,
-                                                 "snr_total": 0.0, "snr_nb": 0})
+            # une « route directe » du compagnon ne prouve pas qu'il entend ce nœud (essai à 0 saut resté enregistré) :
+            # elle est seulement notée sur un voisin déjà entendu par la radio sans relais
+            d = self.direct.get(key[:2 * self.hb])
+            if d and d.get("paquets"):
                 d["nom"] = n.get("nom") or d.get("nom")
-                d["route_directe"] = True
-                if when and when > d.get("derniere", ""):
-                    d["derniere"] = when
+                d["route_directe"] = c.get("out_path_len") == 0
             if "contact" not in n.setdefault("sources", []):
                 n["sources"].append("contact")
         self.save()

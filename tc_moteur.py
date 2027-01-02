@@ -3,7 +3,7 @@ la console et le serveur de commandes TCP. Tout tourne dans un fil à part (Mesh
 
 Module séparé de tiltocore.pyw (le fichier à lancer). Les fonctions et classes communes de
 tiltocore.pyw (fenêtres, config…) et des autres modules y sont reliées au démarrage par tiltocore.pyw.
-Fait partie de TiltoCore 1.13.0 — à garder avec tiltocore.pyw de la même version.
+Fait partie de TiltoCore 1.14.0 — à garder avec tiltocore.pyw de la même version.
 (c) Tilto / Pascal Duc — https://tchiniss.net/ — licence CC BY-NC-SA 4.0
 """
 from tc_commun import *  # noqa: F401,F403
@@ -552,15 +552,6 @@ class MeshWorker:
             n = self.nb.purge_directs()
             if n:
                 res.append(f"{n} voisin(s) direct(s)")
-            c = cut("arch_voisins_jours")
-            if c:
-                try:
-                    n = self.nb.purge(c)
-                except Exception:
-                    log.exception("Nettoyage des nœuds entendus : rien effacé")
-                    n = 0
-                if n:
-                    res.append(f"{n} nœud(s)")
             c = cut("arch_detectes_jours")
             if c:
                 n = self.scan.purge(c)
@@ -731,7 +722,7 @@ class MeshWorker:
         else:
             reglages = secrets_fichier(mj.get("reglages", {}), tc_commun.debrouiller)
         for k in MODULE_KEYS:
-            v = reglages.get(k, DEFAULT_CONFIG.get(k))
+            v = reglages.get(k, defaut_module(cfg, k))
             cfg[k] = json.loads(json.dumps(v)) if v is not None else None
             if v is None:
                 cfg.pop(k, None)
@@ -782,7 +773,7 @@ class MeshWorker:
         mj = read_module_json(path)
         reglages = secrets_fichier(mj.get("reglages", {}), tc_commun.debrouiller)
         for k in MODULE_KEYS:
-            v = reglages.get(k, DEFAULT_CONFIG.get(k))
+            v = reglages.get(k, defaut_module(cfg, k))
             cfg[k] = json.loads(json.dumps(v)) if v is not None else None
             if v is None:
                 cfg.pop(k, None)
@@ -1324,7 +1315,7 @@ class MeshWorker:
                 except Exception:
                     log.exception("Modules extraits illisibles : fiche gardée")
                     garder = True
-                if not n["sources"] and not n.get("paquets") and not garder:
+                if not n["sources"] and not n.get("paquets") and not n.get("derniere_annonce") and not garder:
                     self.nb.nodes.pop(key, None)            # connu seulement par ce contact
         self.nb.save(force=True)
         log.info("Contact supprimé du compagnon : %s", key[:8])
